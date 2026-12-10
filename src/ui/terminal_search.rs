@@ -267,7 +267,7 @@ impl TerminalView {
                     Button::new("search-prev")
                         .ghost()
                         .icon(IconName::ChevronUp)
-                        .xsmall()
+                        .small()
                         .tooltip("Previous match")
                         .on_click(cx.listener(|this, _, _window, cx| this.step_search(false, cx))),
                 )
@@ -275,7 +275,7 @@ impl TerminalView {
                     Button::new("search-next")
                         .ghost()
                         .icon(IconName::ChevronDown)
-                        .xsmall()
+                        .small()
                         .tooltip("Next match")
                         .on_click(cx.listener(|this, _, _window, cx| this.step_search(true, cx))),
                 )
@@ -283,7 +283,7 @@ impl TerminalView {
                     Button::new("search-close")
                         .ghost()
                         .icon(IconName::Close)
-                        .xsmall()
+                        .small()
                         .tooltip("Close")
                         .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
                 )

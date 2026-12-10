@@ -102,6 +102,16 @@ pub fn link(id: impl Into<ElementId>, label: &'static str) -> Button {
     Button::new(id).ghost().xsmall().child(label)
 }
 
+/// The label of a main button that Enter in the field above also presses.
+pub fn enter_label(label: &'static str) -> Div {
+    h_flex().gap(rems_from_px(6.)).child(label).child(
+        Icon::empty()
+            .path("icons/corner-down-left.svg")
+            .size(rems_from_px(13.))
+            .opacity(0.6),
+    )
+}
+
 /// What shows while the vault is being created or opened.
 pub fn working(label: impl Into<SharedString>, cx: &App) -> AnyElement {
     v_flex()

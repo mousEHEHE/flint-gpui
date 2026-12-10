@@ -328,7 +328,7 @@ impl CreateVaultView {
             .child(
                 Button::new("create-vault")
                     .primary()
-                    .child("Create vault")
+                    .child(lock_screen::enter_label("Create vault"))
                     .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
             .child(lock_screen::links().child(
@@ -469,7 +469,7 @@ impl CreateVaultView {
     ) -> Button {
         Button::new(id)
             .primary()
-            .child(label)
+            .child(lock_screen::enter_label(label))
             .on_click(cx.listener(|this, _, window, cx| this.submit_account(window, cx)))
     }
 

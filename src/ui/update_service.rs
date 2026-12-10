@@ -383,6 +383,11 @@ impl UpdateService {
         true
     }
 
+    /// When the last check that reached the server was made.
+    pub fn checked_at(&self) -> Option<SystemTime> {
+        self.last_check.as_ref()?.as_ref().ok().copied()
+    }
+
     /// The line beside Check now on the About page.
     pub fn result_line(&self, is_automatic: bool) -> String {
         if self.is_checking {

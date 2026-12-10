@@ -1,10 +1,10 @@
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, FocusHandle, Focusable, Window};
+use gpui::{div, AnyElement, App, Context, Entity, FocusHandle, Focusable, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
+    h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    ActiveTheme as _, Disableable as _, Icon,
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _,
 };
 use secrecy::SecretString;
 use zeroize::Zeroizing;
@@ -533,39 +533,54 @@ impl UnlockView {
     }
 
     fn render_password_form(&self, cx: &mut Context<Self>) -> AnyElement {
+        let can_use_touch_id = self.can_use_touch_id(cx);
         lock_screen::column()
             .child(lock_screen::header("Unlock vault", None, cx))
-            .child(Input::new(&self.password).mask_toggle())
-            .when(self.can_offer_touch_id(cx), |el| {
-                el.child(
-                    Checkbox::new("unlock-enable-touch-id")
-                        .checked(self.is_touch_id_wanted)
-                        .label(format!("Use {METHOD_NAME} next time"))
-                        .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                            this.is_touch_id_wanted = *checked;
-                            cx.notify();
-                        })),
-                )
-            })
+            .child(
+                h_flex()
+                    .gap(rems_from_px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&self.password).mask_toggle()),
+                    )
+                    .when(can_use_touch_id, |el| {
+                        el.child(
+                            touch_id_button()
+                                .tooltip(format!("Unlock with {METHOD_NAME}"))
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.unlock_with_touch_id(window, cx)
+                                })),
+                        )
+                    })
+                    // Not set up yet: the same button turns it on for next time.
+                    .when(!can_use_touch_id && self.can_offer_touch_id(cx), |el| {
+                        el.child(
+                            touch_id_button()
+                                .selected(self.is_touch_id_wanted)
+                                .when(self.is_touch_id_wanted, |button| {
+                                    button.text_color(cx.theme().primary)
+                                })
+                                .tooltip(if self.is_touch_id_wanted {
+                                    format!("{METHOD_NAME} will open the vault next time. Click to cancel.")
+                                } else {
+                                    format!("Open the vault with {METHOD_NAME} next time")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.is_touch_id_wanted = !this.is_touch_id_wanted;
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(
                 Button::new("unlock-vault")
                     .primary()
-                    .child("Unlock")
+                    .child(lock_screen::enter_label("Unlock"))
                     .on_click(cx.listener(|this, _, window, cx| this.submit_password(window, cx))),
             )
-            .when(self.can_use_touch_id(cx), |el| {
-                el.child(
-                    Button::new("unlock-touch-id")
-                        .icon(Icon::empty().path("icons/fingerprint-pattern.svg"))
-                        .child(format!("Unlock with {METHOD_NAME}"))
-                        .on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.unlock_with_touch_id(window, cx)
-                            }),
-                        ),
-                )
-            })
             .child(lock_screen::links().child(
                 lock_screen::link("to-recovery", "Forgot password? Use recovery phrase").on_click(
                     cx.listener(|this, _, window, cx| {
@@ -613,7 +628,7 @@ impl UnlockView {
             .child(
                 Button::new("recover")
                     .primary()
-                    .child("Recover")
+                    .child(lock_screen::enter_label("Recover"))
                     .disabled(problem.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.submit_recovery(cx))),
             )
@@ -709,6 +724,13 @@ impl Render for UnlockView {
 
         lock_screen::screen(content, window, cx)
     }
+}
+
+fn touch_id_button() -> Button {
+    Button::new("unlock-touch-id")
+        .icon(Icon::empty().path("icons/fingerprint-pattern.svg"))
+        // The icon has no label, so the hint must not make people wait.
+        .tooltip_show_delay(std::time::Duration::from_millis(150))
 }
 
 #[cfg(test)]

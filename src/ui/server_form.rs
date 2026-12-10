@@ -13,7 +13,7 @@ use gpui_component::{
     checkbox::Checkbox,
     dialog::DialogHeader,
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    input::{Enter, Input, InputEvent, InputState, Textarea, TextareaState},
     radio::{Radio, RadioGroup},
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
@@ -28,7 +28,7 @@ use crate::ui::dialog_max_height;
 use crate::ui::rems_from_px;
 
 use crate::connection::{is_loopback_bind, ForwardKind};
-use crate::ssh_target::{find_saved_jump_host, parse_host_field};
+use crate::ssh_target::{find_saved_jump_host, parse_host_field, web_link_host, SshTarget};
 use crate::ui::VaultState;
 use crate::vault::{
     AuthMethod, HostSnippet, PortForward, ServerEntry, ServerEntrySummary, VaultError,
@@ -274,7 +274,7 @@ impl ServerFormView {
         });
         let host_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("example.com, or paste user@host:port")
+                .placeholder("example.com or user@host:port")
                 .default_value(SharedString::from(host))
         });
 
@@ -322,10 +322,16 @@ impl ServerFormView {
             window,
             |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.split_pasted_host(window, cx);
+                    this.split_pasted_host(false, window, cx);
                 }
             },
         )
+        .detach();
+        // Typed in full once focus leaves, so it is safe to split then.
+        let host_focus = host_input.read(cx).focus_handle(cx);
+        cx.on_blur(&host_focus, window, |this, window, cx| {
+            this.split_pasted_host(true, window, cx);
+        })
         .detach();
         let last_host_value = host_input.read(cx).value().to_string();
 
@@ -469,10 +475,10 @@ impl ServerFormView {
     /// Pasting `ssh user@host -p 2222` or `user@host:2222` into the host field
     /// moves each part to its own field. Typed text is left alone: splitting
     /// `host:2` mid-word would send the rest of the port into the host name.
-    fn split_pasted_host(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn split_pasted_host(&mut self, is_done: bool, window: &mut Window, cx: &mut Context<Self>) {
         let value = self.host_input.read(cx).value().to_string();
         let previous = std::mem::replace(&mut self.last_host_value, value.clone());
-        if inserted_char_count(&previous, &value) < 2 {
+        if !is_done && inserted_char_count(&previous, &value) < 2 {
             return;
         }
         let Some(target) = parse_host_field(&value) else {
@@ -641,6 +647,17 @@ impl ServerFormView {
         }
     }
 
+    /// Enter in the tag field: the highlighted suggestion, or else the typed text.
+    fn accept_tag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let highlighted = self
+            .tag_highlight
+            .and_then(|i| self.tag_suggestions(cx).get(i).cloned());
+        match highlighted {
+            Some(name) => self.add_tag(name, window, cx),
+            None => self.commit_tag(window, cx),
+        }
+    }
+
     /// Keyboard control for the tag suggestion popup. Down enters/steps the list,
     /// Up steps back and out the top, Enter accepts the highlighted tag (or, with
     /// nothing highlighted, commits the typed text), Esc leaves the list.
@@ -673,14 +690,7 @@ impl ServerFormView {
                 cx.notify();
             }
             "enter" | "return" => {
-                match self.tag_highlight {
-                    Some(i) => {
-                        if let Some(name) = self.tag_suggestions(cx).get(i).cloned() {
-                            self.add_tag(name, window, cx);
-                        }
-                    }
-                    None => self.commit_tag(window, cx),
-                }
+                self.accept_tag(window, cx);
                 cx.stop_propagation();
             }
             "escape" if self.tag_highlight.is_some() => {
@@ -726,6 +736,12 @@ impl ServerFormView {
         })
     }
 
+    /// `user@host:port` or a web link typed into the host field by hand: a paste
+    /// is split at once, typed text only here. It wins over the user and port fields.
+    fn typed_target(&self, cx: &App) -> Option<SshTarget> {
+        parse_host_field(self.host_input.read(cx).value().trim())
+    }
+
     fn submit(&mut self, cx: &mut Context<Self>) {
         if !self.is_valid(cx) {
             return;
@@ -734,7 +750,11 @@ impl ServerFormView {
         // Pasted values often carry invisible whitespace (stray \r, \n, spaces).
         // Host/port/username can never legitimately contain any whitespace, so
         // strip all of it; the display name only gets leading/trailing trimmed.
-        let host = strip_whitespace(&self.host_input.read(cx).value());
+        let typed = self.typed_target(cx);
+        let host = match &typed {
+            Some(target) => target.host.clone(),
+            None => strip_whitespace(&self.host_input.read(cx).value()),
+        };
         // Without a name the host is saved under its address. The vault and
         // its messages expect a name, so it is filled in rather than left
         // empty; the form shows it empty again (see `new`), so it follows the
@@ -743,10 +763,16 @@ impl ServerFormView {
             "" => host.clone(),
             name => name.to_string(),
         };
-        let port: u16 = strip_whitespace(&self.port_input.read(cx).value())
-            .parse()
-            .unwrap_or(22);
-        let username = strip_whitespace(&self.user_input.read(cx).value());
+        let port: u16 = match typed.as_ref().and_then(|target| target.port) {
+            Some(port) => port,
+            None => strip_whitespace(&self.port_input.read(cx).value())
+                .parse()
+                .unwrap_or(22),
+        };
+        let username = match typed.and_then(|target| target.user) {
+            Some(user) => user,
+            None => strip_whitespace(&self.user_input.read(cx).value()),
+        };
 
         let auth = match self.auth_mode {
             AuthMode::Password => {
@@ -987,6 +1013,7 @@ impl Render for ServerFormView {
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
         let danger = theme.danger;
+        let accent = theme.primary;
         let list_hover = crate::theme::field();
         let inner_radius = rems_from_px(6.);
 
@@ -1072,8 +1099,17 @@ impl Render for ServerFormView {
         let group_field = v_flex()
             .gap(rems_from_px(6.))
             .capture_key_down(cx.listener(Self::on_group_key))
-            .child(field_label("Group", cx))
-            .child(Input::new(&self.group_input))
+            // Enter is a key binding, so it never reaches the key handler above;
+            // unhandled, it would go on to the dialog and close the form.
+            .on_action(cx.listener(|this, _: &Enter, window, cx| {
+                let highlighted = this
+                    .group_highlight
+                    .and_then(|i| this.group_suggestions(cx).get(i).cloned());
+                if let Some(value) = highlighted {
+                    this.set_group(value, window, cx);
+                }
+            }))
+            .child(Input::new(&self.group_input).appearance(false).px_0())
             .when(group_focused && !group_suggestions.is_empty(), |el| {
                 el.child(
                     v_flex()
@@ -1163,9 +1199,10 @@ impl Render for ServerFormView {
         let tags_field = v_flex()
             .gap(rems_from_px(6.))
             .capture_key_down(cx.listener(Self::on_tag_key))
-            .child(field_label("Tags", cx))
+            // The same as for the group field: Enter comes as an action.
+            .on_action(cx.listener(|this, _: &Enter, window, cx| this.accept_tag(window, cx)))
             .when(!self.tag_names.is_empty(), |el| el.child(chips))
-            .child(Input::new(&self.tag_input))
+            .child(Input::new(&self.tag_input).appearance(false).px_0())
             .when(
                 tag_focused
                     && (!tag_suggestions.is_empty() || (!tag_text.is_empty() && !exact_match)),
@@ -1224,11 +1261,17 @@ impl Render for ServerFormView {
                 },
             );
 
+        let auth_label = match self.auth_mode {
+            AuthMode::Password => "Password",
+            AuthMode::PrivateKey => "SSH key",
+            AuthMode::Agent => "Agent",
+        };
         let auth_body: gpui::AnyElement = match self.auth_mode {
-            AuthMode::Password => {
-                labeled("Password", cx, Input::new(&self.pass_input).mask_toggle())
-                    .into_any_element()
-            }
+            AuthMode::Password => Input::new(&self.pass_input)
+                .mask_toggle()
+                .appearance(false)
+                .px_0()
+                .into_any_element(),
 
             AuthMode::PrivateKey => {
                 let display_label = match self.selected_key_id {
@@ -1249,7 +1292,6 @@ impl Render for ServerFormView {
 
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label("SSH key", cx))
                     .child(dropdown_trigger(
                         "key-dropdown-btn",
                         display_label,
@@ -1295,6 +1337,7 @@ impl Render for ServerFormView {
             }
 
             AuthMode::Agent => div()
+                .py(rems_from_px(5.))
                 .text_size(rems_from_px(12.))
                 .text_color(muted_fg)
                 .child(if cfg!(windows) {
@@ -1324,66 +1367,94 @@ impl Render for ServerFormView {
             },
         );
 
-        // User @ host : port, the order ssh writes it in. A pasted
-        // `user@host:port` in the host field is split across the three.
-        let address_row = h_flex()
-            .gap(rems_from_px(8.))
-            .items_end()
+        // Host first: it is the one field every host needs, and a pasted
+        // `user@host:port` there is split across the three.
+        let is_address_focused = [&self.user_input, &self.host_input, &self.port_input]
+            .iter()
+            .any(|input| input.read(cx).focus_handle(cx).is_focused(window));
+        let address_cell = |label: &'static str, input: &Entity<InputState>| {
+            v_flex()
+                .px(rems_from_px(12.))
+                .pt(rems_from_px(7.))
+                .child(
+                    div()
+                        .text_size(rems_from_px(11.))
+                        .text_color(crate::theme::text_dim())
+                        .child(label),
+                )
+                .child(Input::new(input).appearance(false).px_0())
+        };
+        let address_bar = h_flex()
+            .flex_none()
+            .items_stretch()
+            .rounded(rems_from_px(9.))
+            .border_1()
+            .border_color(if is_address_focused {
+                accent
+            } else {
+                crate::theme::border()
+            })
+            .bg(crate::theme::chrome())
+            .child(address_cell("Host", &self.host_input).flex_1().min_w_0())
             .child(
-                labeled("User", cx, Input::new(&self.user_input))
-                    .w(rems_from_px(150.))
-                    .flex_shrink(1.),
+                address_cell("User", &self.user_input)
+                    .w(rems_from_px(132.))
+                    .flex_none()
+                    .border_l_1()
+                    .border_color(crate::theme::border()),
             )
-            .child(address_separator("@"))
             .child(
-                labeled("Host", cx, Input::new(&self.host_input))
-                    .flex_1()
-                    .min_w(rems_from_px(120.)),
-            )
-            .child(address_separator(":"))
-            .child(
-                labeled("Port", cx, Input::new(&self.port_input))
+                address_cell("Port", &self.port_input)
                     .w(rems_from_px(76.))
-                    .flex_none(),
+                    .flex_none()
+                    .border_l_1()
+                    .border_color(crate::theme::border()),
             );
 
-        let advanced_summary = self.advanced_summary(cx);
         let is_advanced_open = self.is_advanced_open;
-        let advanced_toggle = h_flex()
+        let toggle_advanced = cx.listener(|this: &mut Self, _: &gpui::ClickEvent, _, cx| {
+            this.is_advanced_open = !this.is_advanced_open;
+            // A panel left open would hang where its field used to be.
+            this.close_dropdowns(cx);
+        });
+        let chip_icons = [
+            "icons/route.svg",
+            "icons/arrow-left-right.svg",
+            "icons/square-terminal.svg",
+        ];
+        let advanced_chips = h_flex()
             .id("advanced-toggle")
-            .w_full()
-            .h(rems_from_px(32.))
-            .gap(rems_from_px(8.))
-            .items_center()
+            .flex_none()
+            .flex_wrap()
+            .gap(rems_from_px(6.))
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.is_advanced_open = !this.is_advanced_open;
-                // A panel left open would hang where its field used to be.
-                this.close_dropdowns(cx);
-            }))
-            .child(
-                Icon::new(if is_advanced_open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(rems_from_px(14.))
-                .text_color(muted_fg),
+            .on_click(toggle_advanced)
+            .children(
+                self.advanced_summary(cx)
+                    .into_iter()
+                    .enumerate()
+                    .map(|(ix, part)| summary_chip(chip_icons.get(ix).copied(), part, muted_fg)),
             )
-            .child(div().flex_none().child(section_title(
-                "Advanced: jump host, port forwarding, startup",
-                cx,
-            )))
-            .when(!is_advanced_open, |el| {
-                el.child(
-                    div()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(rems_from_px(12.))
-                        .text_color(crate::theme::text_dim())
-                        .child(advanced_summary),
-                )
-            });
+            .child(
+                h_flex()
+                    .h(rems_from_px(26.))
+                    .px(rems_from_px(8.))
+                    .gap(rems_from_px(4.))
+                    .items_center()
+                    .rounded(rems_from_px(6.))
+                    .text_size(rems_from_px(12.))
+                    .text_color(muted_fg)
+                    .hover(|s| s.bg(crate::theme::element_hover()))
+                    .child(if is_advanced_open { "Less" } else { "More" })
+                    .child(
+                        Icon::new(if is_advanced_open {
+                            IconName::ChevronUp
+                        } else {
+                            IconName::ChevronDown
+                        })
+                        .size(rems_from_px(12.)),
+                    ),
+            );
 
         let fields = v_flex()
             .id("server-form-fields")
@@ -1393,59 +1464,51 @@ impl Render for ServerFormView {
             // An open panel stays where its field was and is not clipped by
             // the dialog, so it closes rather than float over the header.
             .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_dropdowns(cx)))
-            .px(rems_from_px(16.))
-            .pt(rems_from_px(4.))
-            .pb(rems_from_px(16.))
-            .gap(rems_from_px(20.))
+            .pb(rems_from_px(14.))
+            .gap(rems_from_px(12.))
+            .child(address_bar)
             .child(
-                v_flex()
-                    .gap(rems_from_px(12.))
-                    .child(section_title("Connection", cx))
-                    .child(address_row)
-                    .child(labeled("Name", cx, Input::new(&self.name_input))),
+                form_card()
+                    .p_0()
+                    .gap_0()
+                    .child(form_row(
+                        "Name",
+                        true,
+                        Input::new(&self.name_input).appearance(false).px_0(),
+                    ))
+                    .child(form_row("Sign in", false, h_flex().child(auth_switch)))
+                    .child(form_row(auth_label, false, auth_body))
+                    .child(form_row("Group", false, group_field))
+                    .child(form_row("Tags", false, tags_field)),
             )
-            .child(
-                v_flex()
-                    .gap(rems_from_px(12.))
-                    .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(section_title("Authentication", cx))
-                            .child(auth_switch),
-                    )
-                    .child(auth_body),
-            )
-            .child(
-                v_flex()
-                    .gap(rems_from_px(12.))
-                    .child(section_title("Organize", cx))
-                    .child(
-                        h_flex()
-                            .gap(rems_from_px(12.))
-                            .items_start()
-                            .child(group_field.flex_1().min_w_0())
-                            .child(tags_field.flex_1().min_w_0()),
-                    ),
-            )
-            .child(v_flex().gap(rems_from_px(12.)).child(advanced_toggle).when(
-                is_advanced_open,
-                |el| {
-                    el.child(
-                        h_flex()
-                            .gap(rems_from_px(12.))
-                            .items_start()
-                            .child(div().flex_1().min_w_0().child(jump_field))
-                            .child(div().flex_1().min_w_0().child(startup_field)),
-                    )
-                    .when(self.startup == Startup::Command, |el| {
-                        el.child(self.render_startup_command(cx))
-                    })
-                    .child(self.render_proxy_command(cx))
-                    .child(self.render_agent_forwarding(cx))
-                    .child(self.render_forwards_section(cx))
-                },
-            ));
+            .child(advanced_chips)
+            .when(is_advanced_open, |el| {
+                el.child(
+                    form_card()
+                        .child(
+                            h_flex()
+                                .gap(rems_from_px(12.))
+                                .items_start()
+                                .child(div().flex_1().min_w_0().child(jump_field))
+                                .child(div().flex_1().min_w_0().child(startup_field)),
+                        )
+                        .when(self.startup == Startup::Command, |el| {
+                            el.child(self.render_startup_command(cx))
+                        })
+                        .child(self.render_proxy_command(cx))
+                        .child(self.render_agent_forwarding(cx))
+                        .child(self.render_forwards_section(cx)),
+                )
+            });
+
+        let preview_title = [
+            self.name_input.read(cx).value().trim().to_string(),
+            self.typed_host(cx),
+        ]
+        .into_iter()
+        .find(|text| !text.is_empty())
+        .unwrap_or_else(|| if is_edit { "Edit host" } else { "New host" }.to_string());
+        let preview_line = self.preview_line(cx);
 
         let footer_note = footer_message.or_else(|| {
             self.missing_hint(cx)
@@ -1473,20 +1536,48 @@ impl Render for ServerFormView {
                 }
             }))
             .child(
-                div()
-                    .flex_none()
-                    .px(rems_from_px(16.))
-                    .pt(rems_from_px(14.))
-                    .pb(rems_from_px(12.))
-                    .child(
-                        DialogHeader::new().child(
-                            div()
-                                .text_size(rems_from_px(15.))
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(fg)
-                                .child(if is_edit { "Edit host" } else { "New host" }),
-                        ),
+                div().flex_none().pb(rems_from_px(14.)).child(
+                    DialogHeader::new().child(
+                        h_flex()
+                            .gap(rems_from_px(12.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(rems_from_px(36.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(rems_from_px(9.))
+                                    .bg(crate::theme::chrome())
+                                    .child(
+                                        svg()
+                                            .path("icons/server.svg")
+                                            .size(rems_from_px(18.))
+                                            .text_color(accent),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(rems_from_px(15.))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(fg)
+                                            .child(preview_title),
+                                    )
+                                    .child(
+                                        div()
+                                            .truncate()
+                                            .text_size(rems_from_px(12.))
+                                            .text_color(crate::theme::text_dim())
+                                            .child(preview_line),
+                                    ),
+                            ),
                     ),
+                ),
             )
             .child(fields)
             .child(
@@ -1496,8 +1587,7 @@ impl Render for ServerFormView {
                     .gap(rems_from_px(8.))
                     .justify_between()
                     .items_center()
-                    .px(rems_from_px(16.))
-                    .py(rems_from_px(12.))
+                    .pt(rems_from_px(12.))
                     .border_t_1()
                     .border_color(crate::theme::border())
                     .child(
@@ -1546,7 +1636,7 @@ impl ServerFormView {
     }
 
     /// What the folded "Advanced" section holds, in one line.
-    fn advanced_summary(&self, cx: &App) -> String {
+    fn advanced_summary(&self, cx: &App) -> Vec<String> {
         let vault = self.vault_state.read(cx).manager();
         // The same lookup as the jump field, so the two never disagree.
         let edited_id = match self.mode {
@@ -1582,17 +1672,49 @@ impl ServerFormView {
                 .map(|snippet| format!("runs {}", snippet.name))
                 .unwrap_or_else(|| "a removed snippet".to_string()),
         };
-        let agent = if self.forward_agent && !self.is_team_host(cx) {
-            " · forwards the agent"
+        let agent = (self.forward_agent && !self.is_team_host(cx)).then_some("Forwards the agent");
+        let proxy_command = self.proxy_command(cx).is_some().then_some("ProxyCommand");
+        [jump, capitalized(&forwards), capitalized(&startup)]
+            .into_iter()
+            .chain(agent.map(str::to_string))
+            .chain(proxy_command.map(str::to_string))
+            .collect()
+    }
+
+    /// The host as typed; a plain address has nothing to split, so it is not a target.
+    fn typed_host(&self, cx: &App) -> String {
+        self.typed_target(cx)
+            .map(|target| target.host)
+            .unwrap_or_else(|| self.host_input.read(cx).value().trim().to_string())
+    }
+
+    /// The header's second line: where the host connects and how it signs in.
+    fn preview_line(&self, cx: &App) -> String {
+        let host = self.typed_host(cx);
+        if host.is_empty() {
+            return "Type or paste an address".to_string();
+        }
+        let target = self.typed_target(cx);
+        let user = target
+            .as_ref()
+            .and_then(|target| target.user.clone())
+            .unwrap_or_else(|| self.user_input.read(cx).value().trim().to_string());
+        let port = target
+            .and_then(|target| target.port)
+            .map(|port| port.to_string())
+            .unwrap_or_else(|| self.port_input.read(cx).value().trim().to_string());
+        let port = if port.is_empty() || port == "22" {
+            String::new()
         } else {
-            ""
+            format!(":{port}")
         };
-        let proxy_command = if self.proxy_command(cx).is_some() {
-            " · ProxyCommand"
-        } else {
-            ""
+        let auth = match self.auth_mode {
+            AuthMode::Password => "password",
+            AuthMode::PrivateKey => "SSH key",
+            AuthMode::Agent => "agent",
         };
-        format!("{jump} · {forwards} · {startup}{agent}{proxy_command}")
+        let at = if user.is_empty() { "" } else { "@" };
+        format!("{user}{at}{host}{port} · {auth}")
     }
 
     fn proxy_command(&self, cx: &App) -> Option<String> {
@@ -1668,7 +1790,8 @@ impl ServerFormView {
         if strip_whitespace(&self.host_input.read(cx).value()).is_empty() {
             return Some("Enter the host.");
         }
-        if strip_whitespace(&self.user_input.read(cx).value()).is_empty() {
+        let has_typed_user = self.typed_target(cx).is_some_and(|t| t.user.is_some());
+        if !has_typed_user && strip_whitespace(&self.user_input.read(cx).value()).is_empty() {
             return Some("Enter the user.");
         }
         let port = strip_whitespace(&self.port_input.read(cx).value());
@@ -1752,8 +1875,8 @@ impl ServerFormView {
             .id("addkey-form")
             .max_h(dialog_max_height(window))
             .overflow_y_scroll()
-            .p(rems_from_px(16.))
-            .gap(rems_from_px(8.))
+            .pb(rems_from_px(4.))
+            .gap(rems_from_px(10.))
             .child(
                 h_flex()
                     .items_center()
@@ -1905,6 +2028,7 @@ impl ServerFormView {
         let name = self.forward_name.read(cx).value().trim().to_string();
         let bind_port = strip_whitespace(&self.forward_bind_port.read(cx).value());
         let target_host = strip_whitespace(&self.forward_target_host.read(cx).value());
+        let target_host = web_link_host(&target_host).unwrap_or(target_host);
         let target_port = strip_whitespace(&self.forward_target_port.read(cx).value());
 
         // A row cannot clash with itself while it is being edited.
@@ -2438,8 +2562,8 @@ impl ServerFormView {
             .id("forward-form")
             .max_h(dialog_max_height(window))
             .overflow_y_scroll()
-            .p(rems_from_px(16.))
-            .gap(rems_from_px(8.))
+            .pb(rems_from_px(4.))
+            .gap(rems_from_px(10.))
             .child(
                 h_flex()
                     .items_center()
@@ -2712,24 +2836,68 @@ fn export_key_button(host: Uuid, key: Uuid, cx: &mut Context<ServerFormView>) ->
 }
 
 /// Heading of one part of the form.
-fn section_title(text: &'static str, cx: &App) -> impl IntoElement {
-    div()
-        .text_size(rems_from_px(13.))
-        .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(cx.theme().foreground)
+/// The box around one section of the form.
+fn form_card() -> gpui::Div {
+    v_flex()
+        .flex_none()
+        .p(rems_from_px(12.))
+        .gap(rems_from_px(12.))
+        .rounded(rems_from_px(10.))
+        .border_1()
+        .border_color(crate::theme::border())
+        .bg(crate::theme::card())
+}
+
+/// One line of the form's main card: what it is on the left, the control on the right.
+fn form_row(label: &'static str, is_first: bool, value: impl IntoElement) -> gpui::Div {
+    h_flex()
+        .items_start()
+        .px(rems_from_px(12.))
+        .gap(rems_from_px(12.))
+        .when(!is_first, |row| {
+            row.border_t_1().border_color(crate::theme::border())
+        })
+        .child(
+            div()
+                .w(rems_from_px(92.))
+                .flex_none()
+                .h(rems_from_px(40.))
+                .flex()
+                .items_center()
+                .text_size(rems_from_px(12.))
+                .text_color(crate::theme::text_dim())
+                .child(label),
+        )
+        .child(div().flex_1().min_w_0().py(rems_from_px(4.)).child(value))
+}
+
+/// One fact about the folded advanced settings.
+fn summary_chip(icon: Option<&'static str>, text: String, fg: gpui::Hsla) -> gpui::Div {
+    h_flex()
+        .h(rems_from_px(26.))
+        .px(rems_from_px(9.))
+        .gap(rems_from_px(6.))
+        .items_center()
+        .rounded(rems_from_px(6.))
+        .bg(crate::theme::element())
+        .hover(|s| s.bg(crate::theme::element_hover()))
+        .text_size(rems_from_px(12.))
+        .text_color(fg)
+        .children(icon.map(|path| {
+            Icon::empty()
+                .path(path)
+                .size(rems_from_px(13.))
+                .text_color(crate::theme::text_dim())
+        }))
         .child(text)
 }
 
-/// The `@` and `:` between user, host and port, level with the fields.
-fn address_separator(text: &'static str) -> impl IntoElement {
-    div()
-        .flex_none()
-        .h(rems_from_px(32.))
-        .flex()
-        .items_center()
-        .text_size(rems_from_px(14.))
-        .text_color(crate::theme::text_dim())
-        .child(text)
+fn capitalized(text: &str) -> String {
+    let mut chars = text.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 /// A row of options of which one is chosen, drawn as one segmented control.

@@ -691,14 +691,11 @@ impl ServersView {
         };
         let button = h_flex()
             .id("sync-hosts")
-            .size(rems_from_px(28.))
+            .size(rems_from_px(24.))
             .flex_none()
             .items_center()
             .justify_center()
-            .rounded(rems_from_px(7.))
-            .border_1()
-            .border_color(flint_theme::border())
-            .bg(flint_theme::field())
+            .rounded(rems_from_px(5.))
             .when(!is_spinning, |el| {
                 el.cursor_pointer()
                     .hover(|s| s.bg(flint_theme::element_hover()))
@@ -742,6 +739,13 @@ impl ServersView {
             .px(rems_from_px(4.))
             .gap(rems_from_px(6.))
             .items_center()
+            .when(group.is_some(), |header| {
+                header.child(
+                    Icon::new(IconName::Folder)
+                        .size(rems_from_px(13.))
+                        .text_color(flint_theme::text_dim()),
+                )
+            })
             .child(
                 div()
                     .text_size(rems_from_px(12.5))
@@ -783,8 +787,8 @@ impl ServersView {
         card.into_any_element()
     }
 
-    /// One host in a card: the system's mark with the session dot, name,
-    /// address, OS, tags, and when it was last opened. The "more" menu takes
+    /// One host in a card: the system's mark with the session dot, the name
+    /// with its tags over the address and OS, and when it was last opened. The "more" menu takes
     /// the place of the time while the row is hovered.
     fn server_row(
         &self,
@@ -810,17 +814,22 @@ impl ServersView {
             entry.label.clone()
         };
         let addr = crate::ui::ssh_address(&entry.username, &entry.host, entry.port);
-        let last_opened = entry
-            .last_opened_at
-            .map(|at| crate::ui::sidebar::relative_time(at, now))
-            .unwrap_or_default();
         // Detected OS (filled on connect); nothing shows until then.
         let os = entry.os.clone().filter(|os| !os.trim().is_empty());
+        let detail = match &os {
+            Some(os) => format!("{addr} \u{00B7} {os}"),
+            None => addr,
+        };
         let tag_names = entry.tag_names.clone();
         let team_name = entry.team_name.clone();
         let is_menu_open = self.open_menu_for == Some(id);
         let is_selected = self.selected.contains(&id);
         let is_connected = self.connected_ids.contains(&id.to_string());
+        let (state, state_color) = match entry.last_opened_at {
+            _ if is_connected => ("Connected".to_string(), flint_theme::status_online()),
+            Some(at) => (crate::ui::sidebar::relative_time(at, now), text_dim),
+            None => ("Never opened".to_string(), text_dim),
+        };
         let dragged = DraggedHosts(self.hosts_for_row(id));
         let drag_label: SharedString = match dragged.0.len() {
             1 => name.clone().into(),
@@ -833,7 +842,7 @@ impl ServersView {
             .group(group_id.clone())
             .relative()
             .w_full()
-            .h(rems_from_px(44.))
+            .h(rems_from_px(48.))
             .px(rems_from_px(12.))
             .gap(rems_from_px(12.))
             .items_center()
@@ -875,59 +884,46 @@ impl ServersView {
                 flint_theme::card(),
                 TILE_SIZE,
             ))
-            // Fixed widths keep the columns lined up from row to row; the
-            // spare room collects in the tags column, not between the texts.
             .child(
-                div()
-                    .w(rems_from_px(200.))
-                    .flex_shrink(1.)
-                    .min_w(rems_from_px(96.))
-                    .text_size(rems_from_px(13.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(fg)
-                    .truncate()
-                    .child(name),
-            )
-            .child(
-                div()
-                    .w(rems_from_px(240.))
-                    .flex_shrink(1.)
-                    .min_w(rems_from_px(96.))
-                    .font_family(flint_theme::MONO_FONT)
-                    .text_size(rems_from_px(12.))
-                    .text_color(text_dim)
-                    .truncate()
-                    .child(addr),
-            )
-            .child(
-                div()
-                    .w(rems_from_px(130.))
-                    .flex_shrink(1.)
-                    .min_w(rems_from_px(60.))
-                    .text_size(rems_from_px(12.))
-                    .text_color(text_dim)
-                    .truncate()
-                    .children(os),
-            )
-            .child(
-                h_flex()
+                v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(rems_from_px(6.))
-                    .items_center()
-                    .overflow_hidden()
-                    .children(tag_names.into_iter().map(|t| {
+                    .gap(rems_from_px(1.))
+                    .child(
+                        h_flex()
+                            .gap(rems_from_px(6.))
+                            .items_center()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_size(rems_from_px(13.))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(fg)
+                                    .truncate()
+                                    .child(name),
+                            )
+                            .children(tag_names.into_iter().map(|t| {
+                                div()
+                                    .flex_none()
+                                    .px(rems_from_px(6.))
+                                    .rounded(rems_from_px(5.))
+                                    .border_1()
+                                    .border_color(flint_theme::border())
+                                    .bg(row_hover)
+                                    .text_size(rems_from_px(11.))
+                                    .text_color(muted_fg)
+                                    .child(format!("#{t}"))
+                            })),
+                    )
+                    .child(
                         div()
-                            .flex_none()
-                            .px(rems_from_px(6.))
-                            .rounded(rems_from_px(5.))
-                            .border_1()
-                            .border_color(flint_theme::border())
-                            .bg(row_hover)
+                            .font_family(flint_theme::MONO_FONT)
                             .text_size(rems_from_px(11.5))
-                            .text_color(muted_fg)
-                            .child(format!("#{t}"))
-                    })),
+                            .text_color(text_dim)
+                            .truncate()
+                            .child(detail),
+                    ),
             )
             .children(team_name.map(|team| {
                 h_flex()
@@ -943,7 +939,7 @@ impl ServersView {
             .child(
                 div()
                     .relative()
-                    .w(rems_from_px(64.))
+                    .w(rems_from_px(92.))
                     .flex_none()
                     .flex()
                     .justify_end()
@@ -951,11 +947,11 @@ impl ServersView {
                     .child(
                         div()
                             .text_size(rems_from_px(12.))
-                            .text_color(text_dim)
+                            .text_color(state_color)
                             .whitespace_nowrap()
                             .when(is_menu_open, |el| el.invisible())
                             .group_hover(group_id.clone(), |s| s.invisible())
-                            .child(last_opened),
+                            .child(state),
                     )
                     .child(
                         div()
@@ -1020,7 +1016,6 @@ impl Render for ServersView {
         let accent_active = theme.primary_active;
         let accent_ink = theme.primary_foreground;
         let field = flint_theme::field();
-        let selected_chip = flint_theme::element();
 
         let sync_button = self.render_sync_button(cx);
 
@@ -1084,7 +1079,7 @@ impl Render for ServersView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(&self.search_input).appearance(false)),
+                    .child(Input::new(&self.search_input).appearance(false).px_0()),
             );
 
         // Filled and outlined at rest, so it reads as a button before the
@@ -1134,22 +1129,37 @@ impl Render for ServersView {
             )
             .child(div().flex_1())
             .child(search_field)
-            .children(sync_button)
             .child(
-                import_btn("import-hosts-header")
+                h_flex()
+                    .flex_none()
+                    .h(rems_from_px(28.))
+                    .px(px(1.))
+                    .gap(px(1.))
+                    .items_center()
+                    .rounded(rems_from_px(7.))
+                    .border_1()
+                    .border_color(flint_theme::border())
+                    .bg(field)
+                    .children(sync_button)
                     .child(
-                        Icon::empty()
-                            .path("icons/download.svg")
-                            .size(rems_from_px(14.)),
-                    )
-                    .child("Import"),
+                        import_btn("import-hosts-header")
+                            .h(rems_from_px(24.))
+                            .rounded(rems_from_px(5.))
+                            .border_0()
+                            .child(
+                                Icon::empty()
+                                    .path("icons/download.svg")
+                                    .size(rems_from_px(14.)),
+                            )
+                            .child("Import"),
+                    ),
             )
             .child(add_server_btn("add-server-header"));
 
         // "All" resets, one group at a time, tags stack.
         let filter_bar = (!all_groups.is_empty() || !all_tags.is_empty()).then(|| {
             // Every chip has a fill and an outline, so the bar reads as a row
-            // of buttons; the chosen one is a step lighter.
+            // of buttons; the chosen one takes the accent tint.
             let chip = |active: bool| {
                 h_flex()
                     .h(rems_from_px(26.))
@@ -1163,9 +1173,9 @@ impl Render for ServersView {
                     .cursor_pointer()
                     .map(move |el| {
                         if active {
-                            el.bg(selected_chip)
-                                .border_color(selected_chip)
-                                .text_color(fg)
+                            el.bg(flint_theme::accent_soft())
+                                .border_color(flint_theme::accent_soft())
+                                .text_color(accent)
                         } else {
                             el.bg(field)
                                 .border_color(flint_theme::border())

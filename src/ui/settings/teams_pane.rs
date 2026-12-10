@@ -571,7 +571,7 @@ impl TeamsPane {
         row = row.child(div().flex_1()).child(
             Button::new(SharedString::from(format!("hosts-toggle-{vault_id}")))
                 .ghost()
-                .xsmall()
+                .small()
                 .child(if is_choosing {
                     "Done"
                 } else {
@@ -599,7 +599,7 @@ impl TeamsPane {
             .child(
                 Button::new(access_id.clone())
                     .ghost()
-                    .xsmall()
+                    .small()
                     .child("Who sees it…")
                     .loading(self.is_spinning(&access_id, cx))
                     .disabled(is_busy)
@@ -611,7 +611,7 @@ impl TeamsPane {
             .child(
                 Button::new(rename_id.clone())
                     .ghost()
-                    .xsmall()
+                    .small()
                     .child("Rename")
                     .loading(self.is_spinning(&rename_id, cx))
                     .disabled(is_busy)
@@ -630,7 +630,7 @@ impl TeamsPane {
             row = row.child(
                 Button::new(delete_id)
                     .ghost()
-                    .xsmall()
+                    .small()
                     .child("Delete")
                     .disabled(is_busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -1020,7 +1020,7 @@ impl Render for TeamsPane {
             .child(
                 Button::new("teams-refresh")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(Icon::empty().path("icons/rotate-cw.svg"))
                     .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
                     .loading(is_refreshing)
@@ -1074,13 +1074,16 @@ impl Render for TeamsPane {
                 (false, true) => "admin",
                 (false, false) => "member",
             };
-            let mut card = v_flex().gap(rems_from_px(6.)).mt(rems_from_px(6.)).child(
-                h_flex()
-                    .gap(rems_from_px(6.))
-                    .items_center()
-                    .child(heading(team.name.clone()))
-                    .child(caption(role.into())),
-            );
+            let mut card = super::view::group_card()
+                .gap(rems_from_px(6.))
+                .mt(rems_from_px(6.))
+                .child(
+                    h_flex()
+                        .gap(rems_from_px(6.))
+                        .items_center()
+                        .child(heading(team.name.clone()))
+                        .child(caption(role.into())),
+                );
 
             for (user_id, login, member_role) in team.members.clone() {
                 let is_me = user_id == team.me;
@@ -1110,7 +1113,7 @@ impl Render for TeamsPane {
                         ))
                         .child(
                             Button::new(id.clone())
-                                .xsmall()
+                                .small()
                                 .danger()
                                 .child("Hand over")
                                 .loading(is_spinning(&id))
@@ -1125,7 +1128,7 @@ impl Render for TeamsPane {
                             Button::new(SharedString::from(format!(
                                 "keep-owner-{team_id}-{user_id}"
                             )))
-                            .xsmall()
+                            .small()
                             .child("Cancel")
                             .on_click(cx.listener(
                                 |this, _, _, cx| {
@@ -1145,7 +1148,7 @@ impl Render for TeamsPane {
                         .child(
                             Button::new(role_id.clone())
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .child(role_label)
                                 .loading(is_spinning(&role_id))
                                 .disabled(is_busy)
@@ -1161,7 +1164,7 @@ impl Render for TeamsPane {
                         .child(
                             Button::new(SharedString::from(format!("owner-{team_id}-{user_id}")))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .child("Make owner…")
                                 .disabled(is_busy)
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -1181,7 +1184,7 @@ impl Render for TeamsPane {
                     row = row.child(
                         Button::new(id.clone())
                             .ghost()
-                            .xsmall()
+                            .small()
                             .child("Remove")
                             .loading(is_spinning(&id))
                             .disabled(is_busy)
@@ -1217,7 +1220,7 @@ impl Render for TeamsPane {
                         .child(line(format!("@{login} asks to join")))
                         .child(
                             Button::new(id.clone())
-                                .xsmall()
+                                .small()
                                 .primary()
                                 .icon(IconName::Check)
                                 .child("Accept")
@@ -1255,7 +1258,7 @@ impl Render for TeamsPane {
                         .child(
                             Button::new(SharedString::from(format!("copy-{invite_id}")))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .child("Copy link")
                                 .on_click(cx.listener(move |_, _, _, cx| {
                                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
@@ -1264,7 +1267,7 @@ impl Render for TeamsPane {
                         .child(
                             Button::new(id.clone())
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .child("Revoke")
                                 .loading(is_spinning(&id))
                                 .disabled(is_busy)
@@ -1383,10 +1386,7 @@ impl Render for TeamsPane {
 
         let create_id = SharedString::from("team-create");
         let join_id = SharedString::from("team-join");
-        let mut forms = v_flex()
-            .gap(rems_from_px(8.))
-            .mt(rems_from_px(6.))
-            .w(rems_from_px(340.));
+        let mut forms = v_flex().gap(rems_from_px(8.)).w(rems_from_px(340.));
         if needs_first_password {
             forms = forms
                 .child(caption(
@@ -1396,42 +1396,45 @@ impl Render for TeamsPane {
                 ))
                 .child(Input::new(&self.first_password).small().mask_toggle());
         }
-        pane.child(
-            forms
-                .child(
-                    h_flex()
-                        .gap(rems_from_px(8.))
-                        .child(Input::new(&self.team_name).small())
+        pane.child(heading("Create or join a team".into()).mt(rems_from_px(6.)))
+            .child(
+                super::view::group_card().child(
+                    forms
                         .child(
-                            Button::new(create_id.clone())
-                                .small()
-                                .primary()
-                                .icon(IconName::Plus)
-                                .child("Create team")
-                                .loading(is_spinning(&create_id))
-                                .disabled(is_busy)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.create_team(window, cx)),
+                            h_flex()
+                                .gap(rems_from_px(8.))
+                                .child(Input::new(&self.team_name).small())
+                                .child(
+                                    Button::new(create_id.clone())
+                                        .small()
+                                        .primary()
+                                        .icon(IconName::Plus)
+                                        .child("Create team")
+                                        .loading(is_spinning(&create_id))
+                                        .disabled(is_busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.create_team(window, cx)
+                                        })),
                                 ),
-                        ),
-                )
-                .child(
-                    h_flex()
-                        .gap(rems_from_px(8.))
-                        .child(Input::new(&self.invite_link).small())
+                        )
                         .child(
-                            Button::new(join_id.clone())
-                                .small()
-                                .icon(IconName::ArrowRight)
-                                .child("Join")
-                                .loading(is_spinning(&join_id))
-                                .disabled(is_busy)
-                                .on_click(
-                                    cx.listener(|this, _, window, cx| this.join_team(window, cx)),
+                            h_flex()
+                                .gap(rems_from_px(8.))
+                                .child(Input::new(&self.invite_link).small())
+                                .child(
+                                    Button::new(join_id.clone())
+                                        .small()
+                                        .icon(IconName::ArrowRight)
+                                        .child("Join")
+                                        .loading(is_spinning(&join_id))
+                                        .disabled(is_busy)
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.join_team(window, cx)
+                                        })),
                                 ),
                         ),
                 ),
-        )
+            )
     }
 }
 

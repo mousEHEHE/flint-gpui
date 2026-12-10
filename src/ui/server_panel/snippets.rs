@@ -57,7 +57,7 @@ impl ServerPanel {
             .child(section_title("This host"))
             .child(
                 Button::new("server-snippet-add")
-                    .xsmall()
+                    .small()
                     .ghost()
                     .icon(IconName::Plus)
                     .child("Add")

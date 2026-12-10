@@ -7,7 +7,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogHeader,
     h_flex,
-    input::{Textarea, TextareaState},
+    input::{Enter, Textarea, TextareaState},
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
 };
 
@@ -49,7 +49,7 @@ impl FeedbackView {
         let message = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(8)
-                .placeholder("What happened, or what would you like to see?")
+                .placeholder(placeholder(FeedbackKind::Bug))
         });
         message.update(cx, |state, cx| state.focus(window, cx));
         Self {
@@ -159,11 +159,24 @@ fn kind_switch(selected: FeedbackKind, cx: &mut Context<FeedbackView>) -> impl I
                         .hover(move |s| s.text_color(fg))
                 })
                 .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .on_click(cx.listener(move |this, _, window, cx| {
                     this.kind = kind;
+                    this.message.update(cx, |state, cx| {
+                        state.set_placeholder(placeholder(kind), window, cx);
+                        state.focus(window, cx);
+                    });
                     cx.notify();
                 }))
         }))
+}
+
+/// What to write differs by kind, so the empty field asks for the right thing.
+fn placeholder(kind: FeedbackKind) -> &'static str {
+    match kind {
+        FeedbackKind::Bug => "What happened, and what did you expect instead?",
+        FeedbackKind::Idea => "What would you like flint to do?",
+        FeedbackKind::Other => "What is on your mind?",
+    }
 }
 
 fn send_problem(error: &ApiError) -> String {
@@ -185,12 +198,6 @@ impl Render for FeedbackView {
             theme.danger,
             theme.success,
         );
-        let caption = |text: &'static str| {
-            div()
-                .text_size(rems_from_px(11.5))
-                .text_color(theme::text_dim())
-                .child(text)
-        };
         let close = |label: &'static str, cx: &mut Context<Self>| {
             Button::new("feedback-close")
                 .small()
@@ -199,15 +206,24 @@ impl Render for FeedbackView {
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(FeedbackEvent::Closed)))
         };
 
-        let body = v_flex().p(rems_from_px(8.)).gap(rems_from_px(12.)).child(
-            DialogHeader::new().child(
-                div()
-                    .text_size(rems_from_px(15.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(fg)
-                    .child("Write to the developer"),
-            ),
-        );
+        let body = v_flex()
+            .gap(rems_from_px(12.))
+            // Plain Enter is a new line here, so sending gets the modified one.
+            .capture_action(cx.listener(|this, action: &Enter, _, cx| {
+                if action.secondary {
+                    this.send(cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                DialogHeader::new().child(
+                    div()
+                        .text_size(rems_from_px(15.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(fg)
+                        .child("Write to the developer"),
+                ),
+            );
 
         if self.session_token(cx).is_none() {
             return body
@@ -229,30 +245,38 @@ impl Render for FeedbackView {
 
         let is_sending = matches!(self.status, Status::Sending);
 
+        let note = match &self.status {
+            Status::Failed(problem) => div().text_color(danger).child(problem.clone()),
+            _ => div()
+                .text_color(theme::text_dim())
+                .child("Sent with your GitHub login, the app version and your OS."),
+        };
+        let send_keys = if cfg!(target_os = "macos") {
+            "\u{2318}\u{21b5}"
+        } else {
+            "Ctrl+\u{21b5}"
+        };
+
         body.child(h_flex().child(kind_switch(self.kind, cx)))
             .child(Textarea::new(&self.message).h(rems_from_px(160.)))
-            .child(caption(
-                "Sent with your GitHub login, the app version and your OS.",
-            ))
-            .children(match &self.status {
-                Status::Failed(problem) => Some(
-                    div()
-                        .text_size(rems_from_px(12.))
-                        .text_color(danger)
-                        .child(problem.clone()),
-                ),
-                _ => None,
-            })
             .child(
                 h_flex()
+                    .pt(rems_from_px(12.))
                     .gap(rems_from_px(8.))
-                    .justify_end()
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .child(note.flex_1().min_w_0().text_size(rems_from_px(11.5)))
                     .child(close("Cancel", cx).disabled(is_sending))
                     .child(
                         Button::new("feedback-send")
                             .small()
                             .primary()
-                            .child("Send")
+                            .child(
+                                h_flex()
+                                    .gap(rems_from_px(6.))
+                                    .child("Send")
+                                    .child(div().opacity(0.6).child(send_keys)),
+                            )
                             .loading(is_sending)
                             .disabled(is_sending)
                             .on_click(cx.listener(|this, _, _, cx| this.send(cx))),

@@ -62,19 +62,21 @@ impl PaneKind {
 /// least useful first, so file names never get squeezed onto a second line.
 #[derive(Clone, Copy, PartialEq, Default)]
 struct VisibleColumns {
-    type_col: bool,
-    perms: bool,
     size: bool,
     modified: bool,
+    /// Toolbar buttons that give way to the path in a narrow pane. Each has
+    /// a shortcut or a menu item, so nothing is lost with them.
+    history_buttons: bool,
+    extra_buttons: bool,
 }
 
-fn visible_columns(width: Pixels, is_remote: bool) -> VisibleColumns {
+fn visible_columns(width: Pixels) -> VisibleColumns {
     let w: f32 = width.into();
     VisibleColumns {
         size: w >= 200.,
         modified: w >= 290.,
-        perms: is_remote && w >= 380.,
-        type_col: w >= 450.,
+        history_buttons: w >= 420.,
+        extra_buttons: w >= 340.,
     }
 }
 
@@ -87,16 +89,6 @@ fn kind_rank(k: EntryKind) -> u8 {
         EntryKind::File => 1,
         EntryKind::Symlink => 2,
         EntryKind::Other => 3,
-    }
-}
-
-/// Label shown in the TYPE column.
-fn kind_label(k: EntryKind) -> &'static str {
-    match k {
-        EntryKind::Folder => "Folder",
-        EntryKind::File => "File",
-        EntryKind::Symlink => "Link",
-        EntryKind::Other => "Other",
     }
 }
 
@@ -875,7 +867,7 @@ impl FilePane {
         EntryDragPreview {
             entry: self.entries.iter().find(|e| e.name == name).cloned(),
             count,
-            cols: visible_columns(self.list_width, self.kind.is_remote()),
+            cols: visible_columns(self.list_width),
             width: self.list_width / px(1.) - 2. * LIST_INSET,
         }
     }
@@ -2121,7 +2113,7 @@ impl FilePane {
                             Button::new("close-preview")
                                 .ghost()
                                 .icon(Icon::empty().path("icons/x.svg"))
-                                .xsmall()
+                                .small()
                                 .tooltip("Close preview (Space)")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_preview(window, cx)
@@ -2313,19 +2305,19 @@ impl FilePane {
         let muted = crate::theme::text_dim();
         let fg = cx.theme().foreground;
         let active = self.sort_key == key;
-        let arrow = if active {
-            match self.sort_dir {
-                SortDir::Asc => " \u{25B2}",
-                SortDir::Desc => " \u{25BC}",
-            }
-        } else {
-            ""
-        };
+        let arrow = active.then(|| {
+            Icon::new(match self.sort_dir {
+                SortDir::Asc => IconName::ChevronUp,
+                SortDir::Desc => IconName::ChevronDown,
+            })
+            .size(rems_from_px(12.))
+        });
 
         let mut el = div()
             .id(id)
             .flex()
             .items_center()
+            .gap(rems_from_px(3.))
             .cursor_pointer()
             .text_color(if active { fg } else { muted })
             .hover(move |s| s.text_color(fg))
@@ -2334,7 +2326,7 @@ impl FilePane {
             Some(w) => el.w(rems_from_px(w)).flex_shrink_0().justify_end(),
             None => el.flex_1().min_w_0(),
         };
-        el.child(format!("{label}{arrow}")).into_any_element()
+        el.child(label).children(arrow).into_any_element()
     }
 }
 
@@ -2361,7 +2353,6 @@ impl Render for FilePane {
         let muted_fg = cx.theme().muted_foreground;
         let fg = cx.theme().foreground;
         let field = crate::theme::field();
-        let is_remote = self.kind.is_remote();
         // The pane the keys go to shows it with an accent icon in its header
         // and an accent selection.
         let has_focus = self.focus_handle.contains_focused(window, cx);
@@ -2403,15 +2394,18 @@ impl Render for FilePane {
                 .id("path-display")
                 .flex_1()
                 .min_w_0()
-                .px(rems_from_px(5.))
-                .py(rems_from_px(2.))
-                .rounded(rems_from_px(5.))
+                .h(rems_from_px(26.))
+                .px(rems_from_px(8.))
+                .flex()
+                .items_center()
+                .rounded(rems_from_px(6.))
+                .bg(field)
                 .font_family(crate::theme::MONO_FONT)
                 .text_size(rems_from_px(12.))
                 .text_color(muted_fg)
                 .truncate()
                 .cursor_pointer()
-                .hover(move |s| s.bg(field).text_color(fg))
+                .hover(move |s| s.bg(crate::theme::element_hover()).text_color(fg))
                 .active(|s| s.bg(crate::theme::element_active()))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_edit_path(window, cx);
@@ -2440,9 +2434,9 @@ impl Render for FilePane {
                     // Column breakpoints are in 100% units.
                     let w = bounds.size.width / crate::theme::ui_scale(app);
                     view.update(app, |this, cx| {
-                        let was = visible_columns(this.list_width, is_remote);
+                        let was = visible_columns(this.list_width);
                         this.list_width = w;
-                        if visible_columns(w, is_remote) != was {
+                        if visible_columns(w) != was {
                             cx.notify();
                         }
                     });
@@ -2453,7 +2447,7 @@ impl Render for FilePane {
             .size_full()
         };
 
-        let cols = visible_columns(self.list_width, is_remote);
+        let cols = visible_columns(self.list_width);
 
         v_flex()
             .track_focus(&self.focus_handle)
@@ -2475,78 +2469,88 @@ impl Render for FilePane {
                     .pr(rems_from_px(6.))
                     .gap(rems_from_px(4.))
                     .items_center()
-                    .child(pill)
-                    .child(
+                    .children(cols.history_buttons.then(|| {
                         Button::new("go-back")
                             .ghost()
                             .icon(Icon::empty().path("icons/arrow-left.svg"))
-                            .xsmall()
+                            .small()
                             .disabled(!self.history.can_go_back())
                             .tooltip(keymap::with_label("Back", "files.back", cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
-                    )
-                    .child(
+                            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+                    }))
+                    .children(cols.history_buttons.then(|| {
                         Button::new("go-forward")
                             .ghost()
                             .icon(Icon::empty().path("icons/arrow-right.svg"))
-                            .xsmall()
+                            .small()
                             .disabled(!self.history.can_go_forward())
                             .tooltip(keymap::with_label("Forward", "files.forward", cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx))),
-                    )
+                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
+                    }))
+                    .child(pill)
                     .child(path_area)
                     .children(filter_field)
                     .child(
-                        Button::new("filter")
-                            .ghost()
-                            .icon(IconName::Search)
-                            .xsmall()
-                            .selected(self.is_filtering)
-                            .tooltip("Filter files")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)),
+                        h_flex()
+                            .flex_none()
+                            // The same height as the path field beside it.
+                            .h(rems_from_px(26.))
+                            .px(rems_from_px(1.))
+                            .gap(rems_from_px(2.))
+                            .rounded(rems_from_px(6.))
+                            .bg(field)
+                            .child(
+                                Button::new("filter")
+                                    .ghost()
+                                    .icon(IconName::Search)
+                                    .small()
+                                    .selected(self.is_filtering)
+                                    .tooltip("Filter files")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_filter(window, cx)
+                                    })),
+                            )
+                            .children(cols.extra_buttons.then(|| {
+                                Button::new("show-hidden")
+                                    .ghost()
+                                    .icon(IconName::Eye)
+                                    .small()
+                                    .selected(self.show_hidden)
+                                    .tooltip(if self.show_hidden {
+                                        "Hide hidden files"
+                                    } else {
+                                        "Show hidden files"
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx)))
+                            }))
+                            .children(cols.extra_buttons.then(|| {
+                                Button::new("new-folder")
+                                    .ghost()
+                                    .icon(Icon::empty().path("icons/folder-plus.svg"))
+                                    .small()
+                                    .tooltip("New folder")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.open_new_folder_dialog(window, cx)
+                                    }))
+                            }))
+                            .child(
+                                Button::new("go-up")
+                                    .ghost()
+                                    .icon(Icon::empty().path("icons/arrow-up.svg"))
+                                    .small()
+                                    .tooltip("Parent folder")
+                                    .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
+                            )
+                            .child(
+                                Button::new("refresh")
+                                    .ghost()
+                                    .icon(Icon::empty().path("icons/rotate-cw.svg"))
+                                    .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
+                                    .loading(self.is_animating)
+                                    .small()
+                                    .tooltip("Refresh")
+                                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                             ),
-                    )
-                    .child(
-                        Button::new("show-hidden")
-                            .ghost()
-                            .icon(IconName::Eye)
-                            .xsmall()
-                            .selected(self.show_hidden)
-                            .tooltip(if self.show_hidden {
-                                "Hide hidden files"
-                            } else {
-                                "Show hidden files"
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx))),
-                    )
-                    .child(
-                        Button::new("new-folder")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/folder-plus.svg"))
-                            .xsmall()
-                            .tooltip("New folder")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_folder_dialog(window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("go-up")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/arrow-up.svg"))
-                            .xsmall()
-                            .tooltip("Parent folder")
-                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
-                    )
-                    .child(
-                        Button::new("refresh")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/rotate-cw.svg"))
-                            .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
-                            .loading(self.is_animating)
-                            .xsmall()
-                            .tooltip("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
             .child(
@@ -2557,19 +2561,9 @@ impl Render for FilePane {
                     .gap(rems_from_px(8.))
                     .items_center()
                     .text_size(rems_from_px(11.5))
+                    .border_b_1()
+                    .border_color(crate::theme::border())
                     .child(self.sort_header("hdr-name", "Name", SortKey::Name, None, cx))
-                    .when(cols.type_col, |el| {
-                        el.child(self.sort_header("hdr-type", "Type", SortKey::Type, Some(56.), cx))
-                    })
-                    .when(cols.perms, |el| {
-                        el.child(self.sort_header(
-                            "hdr-perms",
-                            "Perms",
-                            SortKey::Perms,
-                            Some(72.),
-                            cx,
-                        ))
-                    })
                     .when(cols.size, |el| {
                         el.child(self.sort_header("hdr-size", "Size", SortKey::Size, Some(76.), cx))
                     })
@@ -2643,7 +2637,7 @@ impl Render for FilePane {
                         let pane_path = this.path.clone();
                         let kind = this.kind;
                         let is_loading = this.is_loading;
-                        let cols = visible_columns(this.list_width, kind.is_remote());
+                        let cols = visible_columns(this.list_width);
                         let visible = this.visible_indices();
                         let mut out = Vec::with_capacity(range.len());
                         for ix in range {
@@ -2860,12 +2854,6 @@ fn render_parent_row(
                 .text_color(muted_fg)
                 .child(".."),
         )
-        .when(cols.type_col, |el| {
-            el.child(div().w(rems_from_px(56.)).flex_shrink_0())
-        })
-        .when(cols.perms, |el| {
-            el.child(div().w(rems_from_px(72.)).flex_shrink_0())
-        })
         .when(cols.size, |el| {
             el.child(div().w(rems_from_px(76.)).flex_shrink_0())
         })
@@ -2974,16 +2962,16 @@ fn entry_row(
     let danger = cx.theme().danger;
     let primary = cx.theme().primary;
 
-    let is_dir = entry.is_dir;
     let opens_as_folder = entry.opens_as_folder();
-    let icon = if opens_as_folder {
-        IconName::FolderClosed
-    } else {
-        IconName::File
+    let icon = match (opens_as_folder, entry.link_target.is_some()) {
+        (true, false) => "icons/folder-closed.svg",
+        (true, true) => "icons/folder-symlink.svg",
+        (false, false) => "icons/file.svg",
+        (false, true) => "icons/file-symlink.svg",
     };
     let icon_color = if opens_as_folder { primary } else { dim_fg };
     let size_str: SharedString = if opens_as_folder || entry.is_link_broken {
-        "--".into()
+        "".into()
     } else {
         fmt_size(entry.size).into()
     };
@@ -3026,7 +3014,8 @@ fn entry_row(
         .items_center()
         .rounded(rems_from_px(6.))
         .child(
-            Icon::new(icon)
+            Icon::empty()
+                .path(icon)
                 .size(rems_from_px(15.))
                 .flex_shrink_0()
                 .text_color(icon_color),
@@ -3077,36 +3066,6 @@ fn entry_row(
                 .into_any_element(),
         })
         .children(sync_elem)
-        .when(cols.type_col, |el| {
-            el.child(
-                div()
-                    .w(rems_from_px(56.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .text_size(rems_from_px(12.))
-                    .text_color(dim_fg)
-                    .child(kind_label(entry.kind)),
-            )
-        })
-        .when(cols.perms, |el| {
-            let perms_str: SharedString = entry
-                .permissions
-                .map(|m| unix_mode_string(m, is_dir))
-                .unwrap_or_else(|| "--".to_string())
-                .into();
-            el.child(
-                div()
-                    .w(rems_from_px(72.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .font_family(crate::theme::MONO_FONT)
-                    .text_size(rems_from_px(11.))
-                    .text_color(dim_fg)
-                    .child(perms_str),
-            )
-        })
         .when(cols.size, |el| {
             el.child(
                 div()
@@ -3740,14 +3699,6 @@ mod tests {
         v.sort_by(|a, b| cmp_entries(a, b, SortKey::Size, SortDir::Desc));
         let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["dir", "big", "small"]);
-    }
-
-    #[test]
-    fn type_labels() {
-        assert_eq!(kind_label(EntryKind::Folder), "Folder");
-        assert_eq!(kind_label(EntryKind::File), "File");
-        assert_eq!(kind_label(EntryKind::Symlink), "Link");
-        assert_eq!(kind_label(EntryKind::Other), "Other");
     }
 
     #[test]

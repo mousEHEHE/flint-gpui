@@ -793,7 +793,7 @@ impl ServerSession {
         h_flex()
             .h(rems_from_px(SESSION_HEADER_HEIGHT))
             .flex_none()
-            .pl(rems_from_px(16.))
+            .pl(rems_from_px(12.))
             .pr(rems_from_px(8.))
             .gap(rems_from_px(10.))
             .items_center()
@@ -801,6 +801,12 @@ impl ServerSession {
             .border_color(theme::border())
             // On a narrow window the address goes first, then the name and the
             // running tasks; the switches on the right always stay whole.
+            .child(crate::ui::host_icon::host_icon(
+                self.os.as_deref(),
+                false,
+                cx.theme().background,
+                22.,
+            ))
             .child(
                 div()
                     .flex_shrink(1.)

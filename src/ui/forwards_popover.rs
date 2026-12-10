@@ -147,7 +147,7 @@ impl ServerSession {
                 Button::new("forwards-close")
                     .ghost()
                     .icon(IconName::Close)
-                    .xsmall()
+                    .small()
                     .on_click(cx.listener(|this, _, _, cx| this.close_forwards(cx))),
             )
             .into_any_element()

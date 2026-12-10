@@ -270,7 +270,7 @@ impl SyncPane {
                 .child(
                     h_flex().child(
                         Button::new("devices-retry")
-                            .xsmall()
+                            .small()
                             .child("Retry")
                             .on_click(cx.listener(|this, _, _, cx| this.load_devices(None, cx))),
                     ),
@@ -314,7 +314,7 @@ impl SyncPane {
             } else {
                 row.child(
                     Button::new(SharedString::from(format!("device-{id}")))
-                        .xsmall()
+                        .small()
                         .ghost()
                         .child("Sign out")
                         .loading(self.signing_out == Some(id))
@@ -464,7 +464,7 @@ impl Render for SyncPane {
         };
 
         let sign_in_error = service.sign_in_error.clone().map(problem);
-        let body = v_flex().gap(rems_from_px(8.));
+        let body = super::view::group_card().gap(rems_from_px(8.));
 
         let body = match (&service.sign_in, account) {
             (SignIn::Browser, _) => body
@@ -555,7 +555,8 @@ impl Render for SyncPane {
                     (None, _, Some(at)) => caption(format!("Synced {}.", ago(at))),
                     (None, _, None) => caption("Not synced yet.".into()),
                 };
-                body.child(heading(format!("Signed in as @{login}")))
+                let account = body
+                    .child(heading(format!("Signed in as @{login}")))
                     .child(caption(
                         "Changes sync on their own within a couple of minutes. Signing out keeps \
                          every record in this vault and in the account."
@@ -576,7 +577,10 @@ impl Render for SyncPane {
                                     })),
                             )
                             .child(sign_out_button("Sign out", cx)),
-                    )
+                    );
+                v_flex()
+                    .gap(rems_from_px(12.))
+                    .child(account)
                     .child(self.render_devices(cx))
                     .child(self.render_delete(cx))
             }

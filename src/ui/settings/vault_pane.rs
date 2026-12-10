@@ -20,7 +20,7 @@ use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::VaultState;
 
-use super::view::radio_row;
+use super::view::{group_card, radio_row};
 use crate::vault::{NewPasswordSlot, VaultError, VaultManager};
 
 #[cfg(target_os = "macos")]
@@ -722,7 +722,7 @@ impl Render for VaultPane {
             .pb(rems_from_px(20.))
             .gap(rems_from_px(12.))
             .child(heading("Lock"))
-            .child(caption(
+            .child(group_card().child(caption(
                 "Locks flint right away. Open sessions keep running.",
             ))
             .child(
@@ -745,24 +745,23 @@ impl Render for VaultPane {
                                 .child(lock),
                         )
                     }),
-            )
+            ))
             .when(
                 self.is_touch_id_available || Preferences::is_touch_id_enabled(cx),
                 |el| {
                     el.child(heading(METHOD_NAME).mt(rems_from_px(6.)))
-                        .child(caption(TOUCH_ID_CAPTION))
-                        .child(self.render_touch_id(cx))
+                        .child(group_card().child(caption(TOUCH_ID_CAPTION)).child(self.render_touch_id(cx)))
                 },
             )
             .child(heading("Remember unlock").mt(rems_from_px(6.)))
-            .child(caption(
+            .child(group_card().child(caption(
                 "From your next unlock, flint starts without asking for the password until \
                  the time runs out. Until then, anyone who can use your account on this \
                  computer can open your hosts and keys. Locking the vault ends it.",
             ))
-            .child(self.render_remember_unlock(cx))
+            .child(self.render_remember_unlock(cx)))
             .child(heading("Master password").mt(rems_from_px(6.)))
-            .child(caption(
+            .child(group_card().child(caption(
                 "Your recovery phrase keeps working. Other synced devices will ask you to \
                  sign in again.",
             ))
@@ -791,9 +790,9 @@ impl Render for VaultPane {
                                 })),
                         ),
                     ),
-            )
+            ))
             .child(heading("Recovery phrase").mt(rems_from_px(6.)))
-            .child(caption(
+            .child(group_card().child(caption(
                 "Makes a new 24-word phrase. The old one stops working everywhere.",
             ))
             .child(
@@ -819,13 +818,13 @@ impl Render for VaultPane {
                                 })),
                         ),
                     ),
-            )
+            ))
             .child(heading("Delete vault").mt(rems_from_px(6.)))
-            .child(caption(
+            .child(group_card().child(caption(
                 "Deletes every host, key and snippet on this device and closes all sessions. A \
                  synced account keeps its copy. Without sync this cannot be undone.",
             ))
-            .child(self.render_delete(cx))
+            .child(self.render_delete(cx)))
     }
 }
 

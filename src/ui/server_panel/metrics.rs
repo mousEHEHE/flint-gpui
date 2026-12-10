@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_component::{chart::AreaChart, h_flex, v_flex, ActiveTheme as _, StyledExt as _};
 
-use super::{format_bytes, info_row, note, section_title, share, Reading, ServerPanel, TICK};
+use super::{format_bytes, info_row, note, share, Reading, ServerPanel, TICK};
 use crate::preferences::{PanelSection, Preferences};
 use crate::server_stats::SystemInfo;
 use crate::theme;
@@ -72,11 +72,13 @@ impl ServerPanel {
             .as_ref()
             .filter(|s| !s.disks.is_empty() && is_shown(PanelSection::Disks));
         if let Some(sample) = disks {
-            details = details.child(section_title("Disks")).children(
-                sample
-                    .disks
-                    .iter()
-                    .map(|disk| disk_row(&disk.mount, disk.used, disk.size, cx)),
+            details = details.child(
+                list_card("Disks", cx).gap(rems_from_px(10.)).children(
+                    sample
+                        .disks
+                        .iter()
+                        .map(|disk| disk_row(&disk.mount, disk.used, disk.size, cx)),
+                ),
             );
         }
         let mut rows = Vec::new();
@@ -98,11 +100,13 @@ impl ServerPanel {
         if rows.is_empty() {
             return details;
         }
-        details.child(section_title("System")).children(
-            rows.into_iter()
-                .filter(|(_, value)| !value.is_empty())
-                .enumerate()
-                .map(|(ix, (key, value))| info_row(ix, key, value, cx)),
+        details.child(
+            list_card("System", cx).gap(rems_from_px(2.)).children(
+                rows.into_iter()
+                    .filter(|(_, value)| !value.is_empty())
+                    .enumerate()
+                    .map(|(ix, (key, value))| info_row(ix, key, value, cx)),
+            ),
         )
     }
 
@@ -417,6 +421,25 @@ fn legend_item(name: &'static str, rate: f64, color: Hsla) -> Div {
         .text_color(theme::text_dim())
         .child(div().size(rems_from_px(6.)).rounded_full().bg(color))
         .child(format!("{name} {rate}"))
+}
+
+/// A card like the graphs' own, for a section that is a list of rows.
+fn list_card(title: &'static str, cx: &Context<ServerPanel>) -> Div {
+    v_flex()
+        .flex_none()
+        .p(rems_from_px(10.))
+        .rounded(rems_from_px(8.))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::card())
+        .child(
+            div()
+                .pb(rems_from_px(6.))
+                .text_size(rems_from_px(11.5))
+                .font_medium()
+                .text_color(cx.theme().muted_foreground)
+                .child(title),
+        )
 }
 
 fn disk_row(mount: &str, used: u64, size: u64, cx: &Context<ServerPanel>) -> Div {

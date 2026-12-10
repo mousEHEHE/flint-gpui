@@ -647,8 +647,9 @@ fn apply_theme(cx: &mut App) {
     t.secondary_active     = p.element_active;
     t.secondary_foreground = p.text;
 
-    // gpui-component's "accent" is a surface, not our accent blue.
-    t.accent            = p.surface;
+    // gpui-component's "accent" is its hover fill, not our accent blue. Ghost
+    // buttons show it at half strength, so a plain surface colour vanished on dialogs.
+    t.accent            = p.element_hover;
     t.accent_foreground = p.text;
 
     t.popover            = p.surface_float;

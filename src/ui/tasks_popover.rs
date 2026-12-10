@@ -250,7 +250,7 @@ impl ServerSession {
                 Button::new("tasks-close")
                     .ghost()
                     .icon(IconName::Close)
-                    .xsmall()
+                    .small()
                     .on_click(cx.listener(|this, _, _, cx| this.close_tasks(cx))),
             )
             .into_any_element()

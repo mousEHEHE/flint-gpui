@@ -147,7 +147,7 @@ impl Sidebar {
 
         let label_color = if is_dimmed { text_muted } else { text };
 
-        let dot = status_dot(status, cx);
+        let dot = host_mark(entry.os.as_deref(), status, cx);
 
         h_flex()
             .id(("sidebar-host", ui_idx))
@@ -228,7 +228,7 @@ impl Sidebar {
                         row.child(
                             div()
                                 .id(("sidebar-host-close", ui_idx))
-                                .size(rems_from_px(16.))
+                                .size(rems_from_px(20.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -251,7 +251,7 @@ impl Sidebar {
                                         cx.emit(SidebarEvent::CloseServer(entry_id));
                                     }),
                                 )
-                                .child(Icon::new(IconName::Close).size(rems_from_px(10.))),
+                                .child(Icon::new(IconName::Close).size(rems_from_px(12.))),
                         )
                     })
                     .when(hint.is_none(), |row| {
@@ -338,7 +338,7 @@ impl Sidebar {
                         row.child(
                             div()
                                 .id(("sidebar-local-close", ui_idx))
-                                .size(rems_from_px(16.))
+                                .size(rems_from_px(20.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -358,7 +358,7 @@ impl Sidebar {
                                         cx.emit(SidebarEvent::CloseTab(close_id.clone()));
                                     }),
                                 )
-                                .child(Icon::new(IconName::Close).size(rems_from_px(10.))),
+                                .child(Icon::new(IconName::Close).size(rems_from_px(12.))),
                         )
                     }),
             )
@@ -393,7 +393,7 @@ impl Sidebar {
         };
         div()
             .id(("sidebar-host-pin", ui_idx))
-            .size(rems_from_px(16.))
+            .size(rems_from_px(20.))
             .flex()
             .items_center()
             .justify_center()
@@ -413,7 +413,7 @@ impl Sidebar {
                     cx.notify();
                 }),
             )
-            .child(Icon::empty().path(icon).size(rems_from_px(11.)))
+            .child(Icon::empty().path(icon).size(rems_from_px(13.)))
     }
 
     /// The "more" trigger and its dropdown for a host row. The [`PopoverMenu`]
@@ -441,7 +441,7 @@ impl Sidebar {
         // control clearly reacts; the row owns hover/visibility reveal.
         let trigger = div()
             .id(("sidebar-host-more-btn", ui_idx))
-            .size(rems_from_px(16.))
+            .size(rems_from_px(20.))
             .flex()
             .items_center()
             .justify_center()
@@ -476,7 +476,7 @@ impl Sidebar {
                     cx.notify();
                 }),
             )
-            .child(Icon::new(IconName::Ellipsis).size(rems_from_px(12.)));
+            .child(Icon::new(IconName::Ellipsis).size(rems_from_px(14.)));
 
         let sharing_items: Vec<ContextMenuItem> =
             host_sharing::menu_choices(&self.vault_state, entry_id, cx)
@@ -660,11 +660,39 @@ fn status_dot(status: HostStatus, cx: &gpui::App) -> gpui::Div {
         .bg(color)
 }
 
+/// The host's system mark, with the session's state in its corner while
+/// there is one.
+fn host_mark(os: Option<&str>, status: HostStatus, cx: &gpui::App) -> gpui::Div {
+    let tile = crate::ui::host_icon::host_icon(os, false, flint_theme::chrome(), 18.);
+    div()
+        .relative()
+        .flex_none()
+        .child(tile)
+        .when(status != HostStatus::Offline, |mark| {
+            // A plate under the dot, not a border on it: gpui lets the dot's
+            // own colour show through a border's edge.
+            mark.child(
+                div()
+                    .absolute()
+                    .right(rems_from_px(-3.))
+                    .bottom(rems_from_px(-3.))
+                    .size(rems_from_px(10.))
+                    .rounded_full()
+                    .bg(flint_theme::chrome())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(status_dot(status, cx)),
+            )
+        })
+}
+
 /// A pinned host on the move. Its preview is the hovered row, lifted.
 #[derive(Clone)]
 struct DraggedPin {
     id: Uuid,
     label: SharedString,
+    os: Option<String>,
     status: HostStatus,
     has_session: bool,
     has_team: bool,
@@ -677,7 +705,7 @@ impl Render for DraggedPin {
         let text_dim = flint_theme::text_dim();
         let control = |icon: Icon| {
             div()
-                .size(rems_from_px(16.))
+                .size(rems_from_px(20.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -699,7 +727,7 @@ impl Render for DraggedPin {
             .shadow_md()
             .font_family(flint_theme::UI_FONT)
             .text_size(rems_from_px(13.))
-            .child(status_dot(self.status, cx))
+            .child(host_mark(self.os.as_deref(), self.status, cx))
             .child(
                 h_flex()
                     .flex_1()
@@ -732,13 +760,13 @@ impl Render for DraggedPin {
                     .child(control(
                         Icon::empty()
                             .path("icons/star-filled.svg")
-                            .size(rems_from_px(11.)),
+                            .size(rems_from_px(13.)),
                     ))
                     .when(self.has_session, |el| {
-                        el.child(control(Icon::new(IconName::Close).size(rems_from_px(10.))))
+                        el.child(control(Icon::new(IconName::Close).size(rems_from_px(12.))))
                     })
                     .child(control(
-                        Icon::new(IconName::Ellipsis).size(rems_from_px(12.)),
+                        Icon::new(IconName::Ellipsis).size(rems_from_px(14.)),
                     )),
             )
     }
@@ -756,6 +784,7 @@ fn pin_drag_target(
     let pin = DraggedPin {
         id: entry.id,
         label: host_label(entry),
+        os: entry.os.clone(),
         status: status.unwrap_or(HostStatus::Offline),
         has_session: status.is_some(),
         has_team: entry.team_name.is_some(),
@@ -863,10 +892,11 @@ impl Sidebar {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(rems_from_px(7.))
+            .rounded(rems_from_px(6.))
             .text_color(muted)
             .cursor_pointer()
-            .hover(move |s| s.bg(flint_theme::field()).text_color(text))
+            // The footer's plate is the field colour already.
+            .hover(move |s| s.bg(flint_theme::element()).text_color(text))
             .active(|s| s.bg(flint_theme::element_active()))
             .tooltip(move |window, cx| {
                 let tip = Tooltip::new(tooltip);
@@ -1134,10 +1164,14 @@ impl Render for Sidebar {
             )
             .child(
                 h_flex()
-                    .h(rems_from_px(46.))
-                    .px(rems_from_px(8.))
-                    .gap(rems_from_px(4.))
+                    .flex_none()
+                    .mx(rems_from_px(8.))
+                    .mb(rems_from_px(8.))
+                    .p(rems_from_px(2.))
+                    .gap(rems_from_px(2.))
                     .items_center()
+                    .rounded(rems_from_px(8.))
+                    .bg(flint_theme::field())
                     .child(
                         h_flex()
                             .id("sb-btn-new-host")
@@ -1148,8 +1182,7 @@ impl Render for Sidebar {
                             .gap(rems_from_px(6.))
                             .items_center()
                             .justify_center()
-                            .rounded(rems_from_px(7.))
-                            .bg(flint_theme::field())
+                            .rounded(rems_from_px(6.))
                             .text_size(rems_from_px(13.))
                             .text_color(text)
                             .cursor_pointer()
@@ -1167,6 +1200,14 @@ impl Render for Sidebar {
                                     cx.emit(SidebarEvent::AddServerRequested)
                                 }),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(1.))
+                            .h(rems_from_px(16.))
+                            .mx(rems_from_px(2.))
+                            .bg(flint_theme::border()),
                     )
                     .when(Preferences::is_feedback_button_shown(cx), |el| {
                         el.child(self.footer_icon_button(

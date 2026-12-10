@@ -107,9 +107,18 @@ pub fn host_icon(os: Option<&str>, is_connected: bool, ring: Hsla, tile_size: f3
                     .bottom(rems_from_px(-2.))
                     .size(rems_from_px(10.))
                     .rounded_full()
-                    .border_2()
-                    .border_color(ring)
-                    .bg(theme::status_online()),
+                    .bg(ring)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    // A plate under the dot, not a border on it: gpui lets
+                    // the dot's own colour show through a border's edge.
+                    .child(
+                        div()
+                            .size(rems_from_px(6.))
+                            .rounded_full()
+                            .bg(theme::status_online()),
+                    ),
             )
         })
         .into_any_element()

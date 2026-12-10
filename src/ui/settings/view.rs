@@ -70,6 +70,8 @@ pub enum SettingsViewEvent {
     RunSnippet(Uuid),
     /// Put this key's public half into `authorized_keys` on a host the user picks.
     AddKeyToHost(Uuid),
+    /// Show the dialog of the newer build.
+    ViewUpdate,
 }
 
 #[derive(Clone, PartialEq)]
@@ -617,6 +619,7 @@ impl SettingsView {
     fn save_proxy(&mut self, cx: &mut Context<Self>) {
         let name = self.proxy_name.read(cx).value().trim().to_string();
         let host = self.proxy_host.read(cx).value().trim().to_string();
+        let host = crate::ssh_target::web_link_host(&host).unwrap_or(host);
         let port_str = self.proxy_port.read(cx).value().trim().to_string();
         let user = self.proxy_user.read(cx).value().to_string();
         let pass = self.proxy_pass.read(cx).value().to_string();
@@ -792,12 +795,7 @@ impl SettingsView {
             );
 
         let profile_rows: gpui::AnyElement = if proxies.is_empty() {
-            div()
-                .py(rems_from_px(18.))
-                .text_size(rems_from_px(13.))
-                .text_color(muted_fg)
-                .child("No proxies yet. Add one to route hosts through it.")
-                .into_any_element()
+            empty_note("No proxies yet. Add one to route hosts through it.").into_any_element()
         } else {
             let count = proxies.len();
             list_card()
@@ -1284,23 +1282,22 @@ impl SettingsView {
             .gap(rems_from_px(12.))
             .child(group_title("Theme", cx))
             .child(
-                v_flex()
-                    .gap(rems_from_px(4.))
-                    .children(choices.into_iter().enumerate().map(|(ix, pref)| {
-                        radio_row(("theme-choice", ix), pref.label(), pref == current, cx).on_click(
-                            cx.listener(move |_, _, window, cx| {
+                group_card().child(h_flex().flex_wrap().gap(rems_from_px(4.)).children(
+                    choices.into_iter().enumerate().map(|(ix, pref)| {
+                        select_chip(("theme-choice", ix), pref.label(), pref == current, cx)
+                            .on_click(cx.listener(move |_, _, window, cx| {
                                 set_theme_preference(pref, window, cx);
                                 cx.notify();
-                            }),
-                        )
-                    })),
+                            }))
+                    }),
+                )),
             )
             .child(group_title("Interface size", cx).mt(rems_from_px(6.)))
-            .child(render_ui_scale_chips(cx))
+            .child(group_card().child(render_ui_scale_chips(cx)))
             .child(group_title("Sidebar", cx).mt(rems_from_px(6.)))
-            .child(self.render_sidebar_options(cx))
+            .child(group_card().child(self.render_sidebar_options(cx)))
             .child(group_title("Server panel", cx).mt(rems_from_px(6.)))
-            .child(render_panel_section_options(cx))
+            .child(group_card().child(render_panel_section_options(cx)))
     }
 
     fn render_sidebar_options(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1388,15 +1385,15 @@ impl SettingsView {
             .pb(rems_from_px(20.))
             .gap(rems_from_px(12.))
             .child(group_title("Font size", cx))
-            .child(self.render_terminal_font_size(cx))
+            .child(group_card().child(self.render_terminal_font_size(cx)))
             .child(group_title("Font", cx).mt(rems_from_px(6.)))
-            .child(self.render_terminal_fonts(cx))
+            .child(group_card().child(self.render_terminal_fonts(cx)))
             .child(group_title("Color scheme", cx).mt(rems_from_px(6.)))
-            .child(self.render_terminal_schemes(cx))
+            .child(group_card().child(self.render_terminal_schemes(cx)))
             .child(group_title("Typing", cx).mt(rems_from_px(6.)))
-            .child(self.render_terminal_typing(cx))
+            .child(group_card().child(self.render_terminal_typing(cx)))
             .child(group_title("Editing remote files", cx).mt(rems_from_px(6.)))
-            .child(self.render_terminal_editor(cx))
+            .child(group_card().child(self.render_terminal_editor(cx)))
     }
 
     fn render_terminal_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1688,12 +1685,13 @@ impl SettingsView {
             .gap(rems_from_px(12.))
             .child(group_title("About flint", cx))
             .child(
-                v_flex()
+                group_card()
+                    .gap(rems_from_px(2.))
                     .child(kv("Version", version))
                     .child(kv("License", "GPL-3.0-only".to_string()))
                     .child(kv("Log file", log_file)),
             )
-            .children(updates)
+            .children(updates.map(|updates| group_card().child(updates)))
             .child(
                 h_flex()
                     .gap(rems_from_px(10.))
@@ -1725,7 +1723,8 @@ impl SettingsView {
                             .on_click(|_, _, cx| cx.open_url(crate::logging::REPOSITORY_URL)),
                     ),
             )
-            .child(
+            .child(group_card()
+.child(
                 h_flex()
                     .gap(rems_from_px(6.))
                     .flex_wrap()
@@ -1760,7 +1759,7 @@ impl SettingsView {
                         "Diagnostics are just the version and your OS. The log file has host and \
                          user names, so look through it before you attach it.",
                     ),
-            )
+            ))
             .child(
                 div()
                     .text_size(rems_from_px(12.))
@@ -1775,9 +1774,21 @@ impl SettingsView {
         let muted_fg = cx.theme().muted_foreground;
         let is_automatic = Preferences::update_checks(cx) == Some(UpdateChecks::OnStart);
         let service = UpdateService::global(cx);
-        let (is_checking, result) = {
+        let (is_checking, result, has_update, checked) = {
             let service = service.read(cx);
-            (service.is_checking, service.result_line(is_automatic))
+            // Only after a check that went well: an error line needs no "when".
+            let checked = service
+                .checked_at()
+                .filter(|_| !service.is_checking)
+                .and_then(|at| at.elapsed().ok())
+                .and_then(|passed| std::time::Instant::now().checked_sub(passed))
+                .map(|at| format!(" \u{b7} checked {}", super::ago(at)));
+            (
+                service.is_checking,
+                service.result_line(is_automatic),
+                service.release.is_some(),
+                checked.unwrap_or_default(),
+            )
         };
 
         v_flex()
@@ -1826,8 +1837,19 @@ impl SettingsView {
                             .min_w_0()
                             .text_size(rems_from_px(12.))
                             .text_color(muted_fg)
-                            .child(result),
-                    ),
+                            .child(format!("{result}{checked}")),
+                    )
+                    .when(has_update, |row| {
+                        row.child(
+                            Button::new("about-view-update")
+                                .small()
+                                .primary()
+                                .child("View update")
+                                .on_click(cx.listener(|_, _, _, cx| {
+                                    cx.emit(SettingsViewEvent::ViewUpdate)
+                                })),
+                        )
+                    }),
             )
     }
 
@@ -1914,7 +1936,10 @@ impl SettingsView {
             } else {
                 "No keys match the filter."
             };
-            empty_note(msg).into_any_element()
+            div()
+                .px(rems_from_px(20.))
+                .child(empty_note(msg))
+                .into_any_element()
         } else {
             let count = filtered.len();
             list_card()
@@ -2172,7 +2197,7 @@ impl SettingsView {
             .child(
                 Button::new("pub-copy")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .icon(IconName::Copy)
                     .child("Copy")
                     .on_click(cx.listener(move |_, _, _, cx| {
@@ -2472,12 +2497,14 @@ impl SettingsView {
             );
 
         let rows: gpui::AnyElement = if snippets.is_empty() {
-            empty_note(if total == 0 {
-                "No snippets yet."
-            } else {
-                "No snippets match the filter."
-            })
-            .into_any_element()
+            div()
+                .px(rems_from_px(20.))
+                .child(empty_note(if total == 0 {
+                    "No snippets yet."
+                } else {
+                    "No snippets match the filter."
+                }))
+                .into_any_element()
         } else {
             let count = snippets.len();
             list_card()
@@ -2724,7 +2751,7 @@ impl SettingsView {
         let edit_button = in_view.then(|| {
             Button::new("snip-edit")
                 .ghost()
-                .xsmall()
+                .small()
                 .icon(Icon::empty().path("icons/pen-line.svg"))
                 .child("Edit")
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -3467,6 +3494,18 @@ fn render_ui_scale_chips(cx: &mut Context<SettingsView>) -> gpui::Div {
     )
 }
 
+/// The box around one group of settings, under its title.
+pub(super) fn group_card() -> gpui::Div {
+    v_flex()
+        .flex_none()
+        .p(rems_from_px(14.))
+        .gap(rems_from_px(10.))
+        .rounded(rems_from_px(CARD_RADIUS - 2.))
+        .border_1()
+        .border_color(crate::theme::border())
+        .bg(crate::theme::card())
+}
+
 fn group_title(text: &'static str, cx: &App) -> gpui::Div {
     div()
         .text_size(rems_from_px(13.))
@@ -3549,9 +3588,9 @@ fn fmt_relative(timestamp: u64) -> String {
 
 /// What a list page says when it has no rows to show.
 pub(super) fn empty_note(text: &'static str) -> impl IntoElement {
-    div()
-        .mx(rems_from_px(20.))
-        .py(rems_from_px(24.))
+    group_card()
+        .py(rems_from_px(28.))
+        .items_center()
         .text_size(rems_from_px(13.))
         .text_color(crate::theme::text_dim())
         .child(text)

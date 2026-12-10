@@ -1429,6 +1429,10 @@ impl Render for TerminalView {
             .size_full()
             .px(px(SIDE_PADDING))
             .bg(background)
+            // gpui does not clip to the rounded card around the session, so the
+            // background rounds its own bottom corners.
+            // shortcut: a split's inner corners round too, pass the corners in if that shows.
+            .rounded_b(rems_from_px(crate::ui::PANEL_RADIUS - 1.))
             // Anchor for the search bar, which pins itself to the top-right.
             .relative()
             .on_action(cx.listener(Self::on_tab))

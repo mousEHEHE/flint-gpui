@@ -183,7 +183,7 @@ impl ShortcutsPane {
                         el.child(
                             Button::new(("shortcut-reset", ix))
                                 .ghost()
-                                .xsmall()
+                                .small()
                                 .child("Reset")
                                 .on_click(
                                     cx.listener(move |this, _, _, cx| this.reset(Some(id), cx)),
@@ -279,7 +279,7 @@ impl ShortcutsPane {
             .child(
                 Button::new("shortcut-conflict-cancel")
                     .ghost()
-                    .xsmall()
+                    .small()
                     .child("Cancel")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.conflict = None;
@@ -290,7 +290,7 @@ impl ShortcutsPane {
                 el.child(
                     Button::new("shortcut-conflict-replace")
                         .primary()
-                        .xsmall()
+                        .small()
                         .child("Replace")
                         .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                 )
@@ -339,7 +339,11 @@ impl Render for ShortcutsPane {
                 .min_h_0()
                 .overflow_y_scroll()
                 .when(groups.is_empty(), |el| {
-                    el.child(empty_note("No shortcuts match the filter."))
+                    el.child(
+                        div()
+                            .px(rems_from_px(20.))
+                            .child(empty_note("No shortcuts match the filter.")),
+                    )
                 })
                 .children(groups),
         )

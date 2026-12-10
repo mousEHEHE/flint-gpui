@@ -46,23 +46,26 @@ impl Render for UpdateConsentView {
         let (fg, muted_fg) = (theme.foreground, theme.muted_foreground);
 
         v_flex()
-            .p(rems_from_px(12.))
-            .gap(rems_from_px(8.))
+            .gap(rems_from_px(12.))
             .child(DialogHeader::new().child(DialogTitle::new().child("Check for updates?")))
-            .child(div().text_size(rems_from_px(12.)).text_color(fg).child(
+            .child(div().text_size(rems_from_px(12.5)).text_color(fg).child(
                 "flint can check for a new version on start and every 6 hours. \
                  It sends only your OS name.",
             ))
             .child(
-                div()
-                    .text_size(rems_from_px(11.))
-                    .text_color(muted_fg)
-                    .child("You can change it later in Settings → About."),
-            )
-            .child(
                 h_flex()
+                    .pt(rems_from_px(12.))
                     .gap(rems_from_px(8.))
-                    .justify_end()
+                    .border_t_1()
+                    .border_color(crate::theme::border())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(rems_from_px(11.5))
+                            .text_color(muted_fg)
+                            .child("Change it later in Settings, About."),
+                    )
                     .child(Self::answer_button(
                         "update-consent-manual",
                         "Don't check",

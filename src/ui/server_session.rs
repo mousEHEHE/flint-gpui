@@ -769,6 +769,8 @@ async fn drive_connection(
 pub struct ServerSession {
     pub server_id: String,
     pub conn_info: Connection,
+    /// The remote system, once the probe after connect has named it.
+    pub(crate) os: Option<String>,
     pub connection: Option<SshConnection>,
     pub browser: Option<Entity<SftpBrowser>>,
     /// One per shell, all on the same connection. Empty until connected.
@@ -1006,6 +1008,7 @@ impl ServerSession {
         Self {
             server_id,
             conn_info: stored_conn,
+            os: None,
             connection: Some(ssh_conn),
             browser: None,
             terminals: Vec::new(),
@@ -1088,6 +1091,7 @@ impl ServerSession {
         let mut local = Self {
             server_id,
             conn_info,
+            os: None,
             connection: None,
             browser: None,
             terminals: Vec::new(),
@@ -1398,8 +1402,10 @@ impl ServerSession {
         self.probe_task = Some(cx.spawn(async move |this, cx| {
             let executor = cx.background_executor().clone();
             if let Some(os) = detect_os(&conn, &executor).await {
-                this.update(cx, |_session, cx| {
-                    cx.emit(ServerSessionEvent::OsDetected(os))
+                this.update(cx, |session, cx| {
+                    session.os = Some(os.clone());
+                    cx.emit(ServerSessionEvent::OsDetected(os));
+                    cx.notify();
                 })
                 .ok();
             }
@@ -2191,8 +2197,8 @@ fn modal_overlay(color: gpui::Hsla) -> Div {
         .absolute()
         .inset_0()
         // The working area is a rounded card; gpui does not clip to its
-        // corners, so the overlay rounds its own top ones.
-        .rounded_t(rems_from_px(crate::ui::PANEL_RADIUS - 1.))
+        // corners, so the overlay rounds its own.
+        .rounded(rems_from_px(crate::ui::PANEL_RADIUS - 1.))
         .bg(color)
         .flex()
         .items_center()

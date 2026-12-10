@@ -489,6 +489,10 @@ impl AppView {
                         cx.notify();
                     }
                     SettingsViewEvent::LockRequested => this.lock_vault(window, cx),
+                    SettingsViewEvent::ViewUpdate => {
+                        this.settings_view = None;
+                        this.show_update_dialog(window, cx);
+                    }
                     SettingsViewEvent::AddKeyToHost(key_id) => {
                         this.settings_view = None;
                         this.show_host_picker_for_key(*key_id, window, cx);
@@ -2531,7 +2535,8 @@ impl AppView {
 
     /// The dialog with the newer build's notes and its download.
     fn show_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.new(UpdateView::new);
+        let open_sessions = self.tabs.len();
+        let view = cx.new(|cx| UpdateView::new(open_sessions, cx));
         cx.subscribe_in(
             &view,
             window,
@@ -2557,24 +2562,45 @@ impl AppView {
         let service = UpdateService::global(cx);
         let service = service.read(cx);
         let version = &service.release.as_ref()?.version;
-        let text = match service.download {
-            Download::Running { percent } => format!("Downloading {percent}%"),
-            Download::Installing => "Installing\u{2026}".into(),
-            Download::Installed { .. } => "Restart to update".into(),
-            _ => format!("Update {version}"),
-        };
         let theme = cx.theme();
-        let (bg, fg, hover_bg, active_bg) = (
+        let danger = theme.danger;
+        let soft = (
             crate::theme::accent_soft(),
             theme.primary,
             crate::theme::accent_soft_press(),
-            crate::theme::accent_soft_press(),
         );
+        // (label, icon, fill, text, hover fill)
+        let (text, icon, (bg, fg, hover_bg)) = match service.download {
+            Download::Running { percent } => (
+                format!("Downloading {percent}%"),
+                "icons/download.svg",
+                soft,
+            ),
+            Download::Installing => ("Installing\u{2026}".into(), "icons/download.svg", soft),
+            // The one state that waits for the user, so it is the loud one.
+            Download::Installed { .. } => (
+                "Restart to update".into(),
+                "icons/rotate-cw.svg",
+                (theme.primary, theme.primary_foreground, theme.primary_hover),
+            ),
+            Download::Failed(_) | Download::Done { .. } => (
+                "Update failed".into(),
+                "icons/download.svg",
+                (danger.opacity(0.16), danger, danger.opacity(0.24)),
+            ),
+            Download::Idle => (format!("Update {version}"), "icons/download.svg", soft),
+        };
+        let progress = match service.download {
+            Download::Running { percent } => Some(f32::from(percent) / 100.),
+            _ => None,
+        };
 
         Some(
             h_flex()
                 .id("titlebar-update")
                 .flex_none()
+                .relative()
+                .overflow_hidden()
                 .h(rems_from_px(22.))
                 .px(rems_from_px(8.))
                 .gap(rems_from_px(4.))
@@ -2585,10 +2611,19 @@ impl AppView {
                 .text_color(fg)
                 .cursor_pointer()
                 .hover(move |s| s.bg(hover_bg))
-                .active(move |s| s.bg(active_bg))
+                // The chip fills up as the download goes.
+                .children(progress.map(|done| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .bottom_0()
+                        .left_0()
+                        .w(gpui::relative(done))
+                        .bg(crate::theme::accent_soft_press())
+                }))
                 .child(
                     Icon::empty()
-                        .path("icons/download.svg")
+                        .path(icon)
                         .size(rems_from_px(11.))
                         .text_color(fg),
                 )
@@ -2765,6 +2800,9 @@ impl AppView {
         window.open_dialog(&mut *cx, move |dialog, _, cx| {
             dialog_chrome(dialog)
                 .w(scaled_px(DIALOG_FORM, cx))
+                // Enter saves through the form, which closes the dialog itself;
+                // the dialog's own Enter would close an unfinished form.
+                .on_ok(|_, _, _| false)
                 .child(form_for_dialog.clone())
         });
         // A new host starts from its address; pasting `user@host:port` there
