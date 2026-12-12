@@ -2,7 +2,8 @@
 #
 # Started by hand:
 #   gh workflow run release.yml
-# The zip stays on the run as an artifact, named with the version from Cargo.toml.
+# The zip (what the updater installs) and the setup.exe (Inno Setup, unsigned)
+# stay on the run as one artifact, named with the version from Cargo.toml.
 name: release
 
 on:
@@ -52,8 +53,24 @@ jobs:
               assets/fonts/CascadiaCode-LICENSE.txt, assets/fonts/CaskaydiaMono-LICENSE.txt, assets/icons/LUCIDE-LICENSE.txt `
             -DestinationPath "Flint-$version-windows-x86_64.zip"
 
+      # Inno Setup 6 comes with the runner image. choco is the fallback if an image drops it.
+      - name: Installer
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $iscc = (Get-Command ISCC.exe).Source
+          }
+          & $iscc "/DAppVersion=$version" installer\windows\flint.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: actions/upload-artifact@v7
         with:
           name: windows-x86_64
-          path: flint-gpui/Flint-*.zip
+          path: |
+            flint-gpui/Flint-*.zip
+            flint-gpui/Flint-*-setup.exe
           if-no-files-found: error
