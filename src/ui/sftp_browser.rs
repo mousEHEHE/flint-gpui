@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    div, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     Subscription, Task, Window,
 };
 use gpui_component::{
@@ -3160,11 +3160,12 @@ impl Render for SftpBrowser {
         // Next to the terminal the panes are narrow, so they go one above
         // the other.
         let is_stacked = Preferences::terminal_position(cx) == TerminalPosition::Beside;
-        let divider = div().flex_none().bg(theme::border());
+        let seam = rems_from_px(theme::border_width());
+        let divider = div().flex_none().bg(theme::seam());
         let (root, divider) = if is_stacked {
-            (root.flex_col(), divider.h(px(1.)).w_full())
+            (root.flex_col(), divider.h(seam).w_full())
         } else {
-            (root.flex_row(), divider.w(px(1.)).h_full())
+            (root.flex_row(), divider.w(seam).h_full())
         };
         root.child(left)
             .child(divider)
@@ -3187,9 +3188,10 @@ impl SftpBrowser {
             cx.emit(BrowserEvent::LeftSourcePickerRequested);
         }));
         let header = h_flex()
-            .h(rems_from_px(38.))
+            .h(rems_from_px(36.))
             .flex_none()
-            .px(rems_from_px(6.))
+            .pl(rems_from_px(14.))
+            .pr(rems_from_px(10.))
             .items_center()
             .child(source_pill(
                 source_icon(PaneKind::Peer),
@@ -3243,7 +3245,6 @@ impl SftpBrowser {
                 .child(
                     h_flex().gap_2().child(use_local).child(
                         Button::new("peer-retry")
-                            .primary()
                             .small()
                             .child(if *was_connected { "Reconnect" } else { "Retry" })
                             .on_click(cx.listener(|this, _, _, cx| this.request_peer_retry(cx))),

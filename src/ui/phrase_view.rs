@@ -3,16 +3,13 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{div, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Task, Window};
-use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex, ActiveTheme as _,
-};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
 use crate::ui::phrase_panel::{phrase_file_text, phrase_panel};
 use crate::ui::rems_from_px;
-use crate::ui::{lock_screen, VaultState};
+use crate::ui::{controls, lock_screen, VaultState};
 
 const COPIED_LABEL_DURATION: Duration = Duration::from_secs(2);
 const CLIPBOARD_CLEAR_DELAY: Duration = Duration::from_secs(60);
@@ -225,14 +222,16 @@ impl Render for PhraseView {
                 .child(
                     h_flex()
                         .gap_2()
+                        .justify_center()
                         .child(
-                            Button::new("copy-phrase")
-                                .child(if self.is_copied { "Copied" } else { "Copy" })
+                            controls::quiet_button(
+                                "copy-phrase",
+                                if self.is_copied { "Copied" } else { "Copy" },
+                            )
                                 .on_click(cx.listener(|this, _, _, cx| this.copy_phrase(cx))),
                         )
                         .child(
-                            Button::new("save-phrase")
-                                .child("Save as text file")
+                            controls::quiet_button("save-phrase", "Save as text file")
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.save_phrase(window, cx)),
                                 ),
@@ -244,13 +243,12 @@ impl Render for PhraseView {
                     theme.muted_foreground,
                 ))
                 .child(
-                    Button::new("confirm-phrase")
-                        .primary()
+                    lock_screen::primary_button("confirm-phrase")
                         .child("I have saved this phrase")
                         .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                 ),
+            None,
             window,
-            cx,
         )
         .into_any_element()
     }

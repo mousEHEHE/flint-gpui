@@ -11,6 +11,7 @@
 use std::cell::Cell;
 use std::panic::Location;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
@@ -27,8 +28,11 @@ pub struct ContextMenuItem {
     id: ElementId,
     pub(crate) label: SharedString,
     icon: Option<SharedString>,
+    avatar: Option<Arc<gpui::Image>>,
     shortcut: Option<SharedString>,
     danger: bool,
+    is_header: bool,
+    is_separator: bool,
     on_click: ClickHandler,
     /// Shown to the right while the row is hovered; the row itself does nothing.
     pub(crate) submenu: Vec<ContextMenuItem>,
@@ -44,10 +48,34 @@ impl ContextMenuItem {
             id: id.into(),
             label: label.into(),
             icon: None,
+            avatar: None,
             shortcut: None,
             danger: false,
+            is_header: false,
+            is_separator: false,
             on_click: Box::new(on_click),
             submenu: Vec::new(),
+        }
+    }
+
+    /// A dim line that does nothing when clicked.
+    pub fn header(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Self {
+        Self {
+            is_header: true,
+            ..Self::new(id, label, |_, _, _| {})
+        }
+    }
+
+    /// A round picture before a header's label.
+    pub fn avatar(mut self, image: Option<Arc<gpui::Image>>) -> Self {
+        self.avatar = image;
+        self
+    }
+
+    pub fn separator(id: impl Into<ElementId>) -> Self {
+        Self {
+            is_separator: true,
+            ..Self::new(id, "", |_, _, _| {})
         }
     }
 
@@ -93,12 +121,8 @@ fn menu_panel(
     let fg = cx.theme().foreground;
     let danger = cx.theme().danger;
     let muted = cx.theme().muted_foreground;
-    let radius = cx.theme().radius;
-    let inner_radius = (radius - px(4.)).max(px(0.));
-    let bg = cx.theme().popover;
-    let border_c = crate::theme::border_focused();
-    let hover_bg = cx.theme().list_hover;
-    let active_bg = cx.theme().list_active;
+    let hover_bg = crate::theme::row_hover();
+    let active_bg = crate::theme::row_selected();
     let has_icons = items.iter().any(|item| item.icon.is_some());
     // The row whose submenu is open. It stays open until another row of this
     // panel is hovered; a submenu's own rows leave it alone.
@@ -110,6 +134,40 @@ fn menu_panel(
 
     let mut rows = Vec::with_capacity(items.len());
     for (ix, item) in items.into_iter().enumerate() {
+        if item.is_separator {
+            rows.push(
+                div()
+                    .id(item.id)
+                    .my(rems_from_px(MENU_PADDING))
+                    .h(px(crate::theme::border_width()))
+                    .bg(crate::theme::seam()),
+            );
+            continue;
+        }
+        if item.is_header {
+            rows.push(
+                div()
+                    .id(item.id)
+                    .h(rems_from_px(24.))
+                    .px(rems_from_px(8.))
+                    .flex()
+                    .items_center()
+                    .text_size(rems_from_px(12.))
+                    .gap(rems_from_px(6.))
+                    .text_color(crate::theme::text_dim())
+                    .when_some(item.avatar, |el, image| {
+                        el.child(
+                            gpui::img(image)
+                                .flex_none()
+                                .size(rems_from_px(18.))
+                                .rounded_full()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        )
+                    })
+                    .child(div().min_w_0().truncate().child(item.label)),
+            );
+            continue;
+        }
         let item_fg = if item.danger { danger } else { fg };
         let has_submenu = !item.submenu.is_empty();
         let is_open = has_submenu && open_ix == Some(ix);
@@ -133,7 +191,7 @@ fn menu_panel(
                 {
                     let (anchor_point, flip_x) = (anchor_point.clone(), flip_x.clone());
                     move |row: Bounds<Pixels>, window, _| {
-                        let padding = rems_from_px(2.).to_pixels(window.rem_size());
+                        let padding = rems_from_px(MENU_PADDING).to_pixels(window.rem_size());
                         anchor_point
                             .set(point(row.right() + padding, row.top() - padding - px(1.)));
                         flip_x.set(row.left() - padding);
@@ -165,13 +223,13 @@ fn menu_panel(
             div()
                 .id(item.id)
                 .relative()
-                .h(rems_from_px(22.))
-                .px(rems_from_px(6.))
-                .rounded(inner_radius)
+                .h(rems_from_px(28.))
+                .px(rems_from_px(8.))
+                .rounded(rems_from_px(crate::theme::row_radius()))
                 .flex()
                 .items_center()
-                .gap(rems_from_px(6.))
-                .text_size(rems_from_px(12.))
+                .gap(rems_from_px(8.))
+                .text_size(rems_from_px(13.))
                 .text_color(item_fg)
                 .cursor_pointer()
                 .when(is_open, |el| el.bg(hover_bg))
@@ -208,8 +266,8 @@ fn menu_panel(
                     div()
                         .ml_auto()
                         .pl(rems_from_px(16.))
-                        .text_size(rems_from_px(10.5))
-                        .text_color(muted)
+                        .text_size(rems_from_px(11.5))
+                        .text_color(crate::theme::text_dim())
                         .child(shortcut)
                 }))
                 .when(has_submenu, |el| {
@@ -238,15 +296,17 @@ fn menu_panel(
                 on_dismiss(event, window, cx)
             }
         })
-        .bg(bg)
-        .border_1()
-        .border_color(border_c)
-        .rounded(radius)
-        .shadow_md()
-        .p(rems_from_px(2.))
-        .min_w(rems_from_px(140.))
+        .map(crate::ui::float_chrome)
+        .p(rems_from_px(MENU_PADDING))
+        .min_w(rems_from_px(160.))
+        .flex()
+        .flex_col()
+        .gap(rems_from_px(crate::theme::row_gap()))
         .children(rows)
 }
+
+/// The space between a menu's edge and its rows.
+const MENU_PADDING: f32 = 4.;
 
 /// A menu pinned to a window-absolute point. Use it for right-click context
 /// menus, where the cursor location is the anchor.
@@ -310,6 +370,8 @@ pub struct PopoverMenu {
     /// Which corner of the menu pins to the trigger. `TopRight` (default) drops
     /// the menu below the trigger, right edges aligned.
     anchor: Anchor,
+    /// A fixed menu width, in the px that `rems_from_px` takes.
+    width: Option<f32>,
     items: Vec<ContextMenuItem>,
     on_dismiss: DismissHandler,
 }
@@ -321,6 +383,7 @@ impl PopoverMenu {
             open,
             trigger: trigger.into_any_element(),
             anchor: Anchor::TopRight,
+            width: None,
             items: Vec::new(),
             on_dismiss: Box::new(|_, _, _| {}),
         }
@@ -328,6 +391,11 @@ impl PopoverMenu {
 
     pub fn anchor(mut self, anchor: Anchor) -> Self {
         self.anchor = anchor;
+        self
+    }
+
+    pub fn width(mut self, width: f32) -> Self {
+        self.width = Some(width);
         self
     }
 
@@ -400,7 +468,8 @@ impl RenderOnce for PopoverMenu {
                 false,
                 window,
                 cx,
-            );
+            )
+            .when_some(self.width, |panel, width| panel.w(rems_from_px(width)));
             wrapper = wrapper.child(deferred(AnchoredToTrigger {
                 anchor,
                 anchor_point,

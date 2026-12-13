@@ -156,6 +156,129 @@ impl ServerSession {
             .into_any_element()
     }
 
+    /// One quiet line under the files while a transfer runs, its progress
+    /// drawn along the bottom edge. A click opens the transfers popover.
+    pub(crate) fn render_transfer_strip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let transfer = self
+            .transfers
+            .iter()
+            .find(|t| !t.is_queued)
+            .or(self.transfers.first())?;
+        let id = transfer.id;
+        let verb = match transfer.kind {
+            TransferKind::Upload => "Uploading",
+            TransferKind::Download => "Downloading",
+            TransferKind::Copy => "Copying",
+        };
+        let pace = live_pace_text(transfer, std::time::Instant::now());
+        let others = self.transfers.len() - 1;
+        let fraction = if transfer.total > 0 {
+            transfer.pct() as f32 / 100.
+        } else {
+            0.
+        };
+        let accent = theme::accent();
+        let separator = || div().child("\u{b7}");
+        Some(
+            h_flex()
+                .id("transfer-strip")
+                .relative()
+                .h(rems_from_px(26.))
+                .flex_none()
+                .pl(rems_from_px(20.))
+                .pr(rems_from_px(10.))
+                .gap(rems_from_px(7.))
+                .items_center()
+                .border_t(rems_from_px(theme::border_width()))
+                .border_color(theme::seam())
+                .whitespace_nowrap()
+                .text_size(rems_from_px(12.))
+                .text_color(theme::text_dim())
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::row_hover()))
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_tasks(cx)))
+                .child(direction_icon(transfer.kind).text_color(accent))
+                .child(
+                    div()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(cx.theme().foreground)
+                        .child(verb),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .font_family(theme::mono_font())
+                        .text_size(rems_from_px(11.5))
+                        .text_color(cx.theme().muted_foreground)
+                        .child(transfer.name.clone()),
+                )
+                .child(separator())
+                .child(
+                    div()
+                        .text_color(cx.theme().foreground)
+                        .child(transfer_value_text(transfer)),
+                )
+                .when_some(pace, |el, pace| el.child(separator()).child(pace))
+                .child(div().flex_1())
+                .when(others > 0, |el| el.child(format!("+{others} more")))
+                .child(
+                    div()
+                        .id("transfer-strip-cancel")
+                        .size(rems_from_px(20.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded(rems_from_px(theme::row_radius()))
+                        .hover(|s| s.bg(theme::element_hover()))
+                        // Mouse-down, so the strip under it does not open the popover.
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.cancel_transfer(id, cx);
+                            }),
+                        )
+                        .child(Icon::empty().path("icons/x.svg").size(rems_from_px(12.))),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .bottom_0()
+                        .h(rems_from_px(2.))
+                        .w(gpui::relative(fraction))
+                        .bg(accent),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// "↑ 1.2 MB/s  ↓ 18 KB/s" from the running transfers, `None` while
+    /// nothing moves. A copy between servers counts as neither.
+    pub(crate) fn transfer_speeds_text(&self) -> Option<String> {
+        let now = std::time::Instant::now();
+        let (mut up, mut down) = (0, 0);
+        for transfer in self.transfers.iter().filter(|t| !t.is_queued) {
+            let Some(rate) = transfer.rate.bytes_per_sec(now) else {
+                continue;
+            };
+            match transfer.kind {
+                TransferKind::Upload => up += rate,
+                TransferKind::Download => down += rate,
+                TransferKind::Copy => {}
+            }
+        }
+        let parts: Vec<String> = [("\u{2191}", up), ("\u{2193}", down)]
+            .into_iter()
+            .filter(|(_, rate)| *rate > 0)
+            .map(|(arrow, rate)| format!("{arrow} {}", speed_text(rate)))
+            .collect();
+        (!parts.is_empty()).then(|| parts.join("  "))
+    }
+
     pub fn render_tasks_popover(&self, cx: &Context<Self>) -> Option<AnyElement> {
         if !self.tasks_open {
             return None;
@@ -178,9 +301,9 @@ impl ServerSession {
         if queued_seen > QUEUED_ROWS_SHOWN {
             body.push(
                 div()
-                    .px(rems_from_px(7.))
+                    .px(rems_from_px(8.))
                     .py(rems_from_px(4.))
-                    .text_size(rems_from_px(11.))
+                    .text_size(rems_from_px(11.5))
                     .text_color(theme::text_dim())
                     .child(format!("+{} queued", queued_seen - QUEUED_ROWS_SHOWN))
                     .into_any_element(),
@@ -199,11 +322,7 @@ impl ServerSession {
             .right(rems_from_px(8.))
             .top(rems_from_px(SESSION_HEADER_HEIGHT + 4.))
             .w(rems_from_px(POPOVER_W))
-            .bg(theme::pop_surface())
-            .border_1()
-            .border_color(theme::border_focused())
-            .rounded(rems_from_px(6.))
-            .shadow_lg()
+            .map(crate::ui::float_chrome)
             .overflow_hidden()
             .child(self.render_popover_head(cx))
             .child(
@@ -211,8 +330,8 @@ impl ServerSession {
                     .id("tasks-pop-body")
                     .max_h(rems_from_px(360.))
                     .overflow_y_scroll()
-                    .p(rems_from_px(3.))
-                    .child(v_flex().gap(px(1.)).children(body)),
+                    .p(rems_from_px(6.))
+                    .child(v_flex().gap(rems_from_px(theme::row_gap())).children(body)),
             );
 
         Some(popover.into_any_element())
@@ -222,25 +341,24 @@ impl ServerSession {
         let active = self.transfers.len();
 
         h_flex()
-            .h(rems_from_px(28.))
-            .pl(rems_from_px(11.))
+            .h(rems_from_px(36.))
+            .pl(rems_from_px(14.))
             .pr(rems_from_px(6.))
             .items_center()
             .gap(rems_from_px(8.))
-            .border_b_1()
+            .border_b(rems_from_px(theme::border_width()))
             .border_color(cx.theme().border)
-            .bg(theme::sunken_soft())
             .child(
                 div()
-                    .text_size(rems_from_px(10.))
+                    .text_size(rems_from_px(11.))
                     .font_semibold()
-                    .text_color(theme::muted_gray())
+                    .text_color(theme::text_dim())
                     .child("TASKS"),
             )
             .when(active > 0, |el| {
                 el.child(
                     div()
-                        .text_size(rems_from_px(10.5))
+                        .text_size(rems_from_px(11.))
                         .text_color(theme::text_dim())
                         .child(SharedString::from(active.to_string())),
                 )
@@ -265,12 +383,12 @@ impl ServerSession {
         h_flex()
             .items_center()
             .gap(rems_from_px(8.))
-            .px(rems_from_px(7.))
-            .pt(rems_from_px(6.))
-            .pb(rems_from_px(3.))
+            .px(rems_from_px(8.))
+            .pt(rems_from_px(10.))
+            .pb(rems_from_px(4.))
             .child(
                 div()
-                    .text_size(rems_from_px(10.))
+                    .text_size(rems_from_px(11.))
                     .font_semibold()
                     .text_color(theme::text_dim())
                     .child(label),
@@ -281,12 +399,12 @@ impl ServerSession {
                     div()
                         .id("tasks-clear")
                         .flex_none()
-                        .h(rems_from_px(18.))
+                        .h(rems_from_px(20.))
                         .px(rems_from_px(6.))
                         .flex()
                         .items_center()
-                        .rounded(rems_from_px(3.))
-                        .text_size(rems_from_px(10.5))
+                        .rounded(rems_from_px(theme::control_radius()))
+                        .text_size(rems_from_px(11.5))
                         .text_color(theme::text_dim())
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::element_hover()).text_color(theme::text()))
@@ -328,11 +446,11 @@ impl ServerSession {
         let detail = t.expanded.then(|| transfer_detail_panel(t, cx));
 
         let row = h_flex()
-            .h(rems_from_px(26.))
-            .px(rems_from_px(7.))
+            .h(rems_from_px(32.))
+            .px(rems_from_px(8.))
             .gap(rems_from_px(8.))
             .items_center()
-            .rounded(rems_from_px(3.))
+            .rounded(rems_from_px(theme::row_radius()))
             .child(expand_chevron(
                 ("tr-row-chev", id as usize),
                 t.expanded,
@@ -358,8 +476,7 @@ impl ServerSession {
                             .min_w(px(0.))
                             .truncate()
                             .text_ellipsis_middle()
-                            .text_size(rems_from_px(12.))
-                            .font_semibold()
+                            .text_size(rems_from_px(13.))
                             .text_color(cx.theme().foreground)
                             .child(t.name.clone()),
                     ),
@@ -370,8 +487,7 @@ impl ServerSession {
                 div()
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_size(rems_from_px(10.5))
-                    .font_semibold()
+                    .text_size(rems_from_px(11.5))
                     .text_color(cx.theme().foreground)
                     .child(SharedString::from(value)),
             )
@@ -379,19 +495,19 @@ impl ServerSession {
                 div()
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_size(rems_from_px(10.))
+                    .text_size(rems_from_px(11.))
                     .text_color(theme::text_dim())
                     .child(SharedString::from(pace)),
             )
             .child(
                 div()
                     .id(("tr-stop", id as usize))
-                    .w(rems_from_px(18.))
-                    .h(rems_from_px(18.))
+                    .w(rems_from_px(20.))
+                    .h(rems_from_px(20.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .rounded(rems_from_px(3.))
+                    .rounded(rems_from_px(theme::control_radius()))
                     .text_color(theme::text_dim())
                     .cursor_pointer()
                     .hover(|s| s.bg(theme::element_hover()).text_color(theme::run_red()))
@@ -443,11 +559,11 @@ impl ServerSession {
             div()
                 .id(("tr-retry", id as usize))
                 .px(rems_from_px(6.))
-                .h(rems_from_px(18.))
+                .h(rems_from_px(20.))
                 .flex()
                 .items_center()
-                .rounded(rems_from_px(3.))
-                .text_size(rems_from_px(10.5))
+                .rounded(rems_from_px(theme::control_radius()))
+                .text_size(rems_from_px(11.5))
                 .text_color(cx.theme().foreground)
                 .cursor_pointer()
                 .hover(|s| s.bg(theme::element_hover()))
@@ -461,14 +577,14 @@ impl ServerSession {
 
         let row = h_flex()
             .id(("tr-hrow", id as usize))
-            .h(rems_from_px(26.))
-            .px(rems_from_px(7.))
+            .h(rems_from_px(32.))
+            .px(rems_from_px(8.))
             .gap(rems_from_px(8.))
             .items_center()
-            .rounded(rems_from_px(3.))
+            .rounded(rems_from_px(theme::row_radius()))
             .cursor_pointer()
-            .hover(|s| s.bg(theme::element_hover()))
-            .active(|s| s.bg(theme::element_active()))
+            .hover(|s| s.bg(theme::row_hover()))
+            .active(|s| s.bg(theme::row_selected()))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_transfer_expand(id, cx)))
             .child(chevron_glyph(expanded))
             .child(
@@ -492,8 +608,7 @@ impl ServerSession {
                             .min_w(px(0.))
                             .truncate()
                             .text_ellipsis_middle()
-                            .text_size(rems_from_px(12.))
-                            .font_semibold()
+                            .text_size(rems_from_px(13.))
                             .text_color(cx.theme().foreground)
                             .child(t.name.clone()),
                     ),
@@ -502,13 +617,13 @@ impl ServerSession {
                 div()
                     .max_w(rems_from_px(110.))
                     .truncate()
-                    .text_size(rems_from_px(10.5))
+                    .text_size(rems_from_px(11.5))
                     .text_color(theme::text_dim())
                     .child(SharedString::from(meta)),
             )
             .child(
                 div()
-                    .text_size(rems_from_px(10.))
+                    .text_size(rems_from_px(11.))
                     .text_color(theme::text_dim())
                     .child(SharedString::from(when)),
             )
@@ -631,7 +746,7 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
         h_flex()
             .gap(rems_from_px(8.))
             .items_baseline()
-            .text_size(rems_from_px(10.5))
+            .text_size(rems_from_px(11.5))
             .child(
                 div()
                     .w(rems_from_px(58.))
@@ -654,8 +769,8 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
         .id(("tr-detail", t.id as usize))
         .mx(rems_from_px(2.))
         .mb(rems_from_px(3.))
-        .p(rems_from_px(7.))
-        .rounded(rems_from_px(3.))
+        .p(rems_from_px(8.))
+        .rounded(rems_from_px(theme::row_radius()))
         .bg(theme::sunken())
         .child(
             v_flex()
@@ -675,7 +790,7 @@ fn error_row(error: String, label_color: Hsla) -> impl IntoElement {
     h_flex()
         .gap(rems_from_px(8.))
         .items_start()
-        .text_size(rems_from_px(10.5))
+        .text_size(rems_from_px(11.5))
         .child(
             div()
                 .w(rems_from_px(58.))

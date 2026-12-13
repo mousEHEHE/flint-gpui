@@ -13,7 +13,6 @@ use gpui_component::{
     input::{Input, InputEvent, InputState, Search as InputSearch},
     spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
-    StyledExt as _,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -64,6 +63,8 @@ impl PaneKind {
 struct VisibleColumns {
     size: bool,
     modified: bool,
+    /// Only a server's pane has permissions to show.
+    perms: bool,
     /// Toolbar buttons that give way to the path in a narrow pane. Each has
     /// a shortcut or a menu item, so nothing is lost with them.
     history_buttons: bool,
@@ -75,6 +76,7 @@ fn visible_columns(width: Pixels) -> VisibleColumns {
     VisibleColumns {
         size: w >= 200.,
         modified: w >= 290.,
+        perms: w >= 420.,
         history_buttons: w >= 420.,
         extra_buttons: w >= 340.,
     }
@@ -398,20 +400,18 @@ impl Render for EntryDragPreview {
         // Drawn outside the app's root, so the font is not inherited.
         entry_row(entry, None, None, self.cols, cx)
             .w(rems_from_px(self.width))
-            .bg(crate::theme::element())
-            .border_1()
-            .border_color(crate::theme::border())
-            .shadow_md()
-            .font_family(crate::theme::UI_FONT)
+            .map(crate::ui::float_chrome)
+            .rounded(rems_from_px(crate::theme::row_radius()))
+            .font_family(crate::theme::ui_font())
             .when(self.count > 1, |el| {
                 el.child(
                     div()
                         .flex_shrink_0()
                         .px(rems_from_px(6.))
                         .rounded_full()
-                        .bg(crate::theme::accent())
+                        .bg(crate::theme::element_active())
                         .text_size(rems_from_px(11.))
-                        .text_color(cx.theme().background)
+                        .text_color(crate::theme::text())
                         .child(self.count.to_string()),
                 )
             })
@@ -522,19 +522,23 @@ fn up_folder(path: &str) -> String {
 
 const SPIN_CYCLE: Duration = Duration::from_millis(800);
 
-const ROW_HEIGHT: f32 = 26.;
 /// Space between the pane edge and the rounded rows.
-const LIST_INSET: f32 = 6.;
+const LIST_INSET: f32 = 8.;
 /// Space inside a row before its icon and after its last column.
-const ROW_PADDING: f32 = 8.;
+const ROW_PADDING: f32 = 12.;
+const SIZE_WIDTH: f32 = 64.;
+const MODIFIED_WIDTH: f32 = 84.;
+const PERMS_WIDTH: f32 = 84.;
+const COLUMN_GAP: f32 = 12.;
+const ICON_SIZE: f32 = 15.;
 
 /// A selected row is accent while the keys are in its pane and grey when
 /// they are elsewhere, so the selection that Enter or Delete acts on stands out.
 fn selection_bg(is_selected: bool, has_focus: bool) -> Option<Hsla> {
     match (is_selected, has_focus) {
         (false, _) => None,
-        (true, true) => Some(crate::theme::accent_soft()),
-        (true, false) => Some(crate::theme::element()),
+        (true, true) => Some(crate::theme::row_selected()),
+        (true, false) => Some(crate::theme::row_hover()),
     }
 }
 
@@ -808,7 +812,8 @@ impl FilePane {
             .bounds()
             .size
             .height;
-        let row_height = px(ROW_HEIGHT) * crate::theme::ui_scale(cx);
+        let row_height = px(crate::theme::row_height_compact() + crate::theme::row_gap())
+            * crate::theme::ui_scale(cx);
         ((height / row_height) as i32 - 1).max(1)
     }
 
@@ -863,11 +868,20 @@ impl FilePane {
         cx.notify();
     }
 
+    /// The columns that fit the pane, less those its kind has no data for.
+    fn columns(&self) -> VisibleColumns {
+        let cols = visible_columns(self.list_width);
+        VisibleColumns {
+            perms: cols.perms && self.kind.is_remote(),
+            ..cols
+        }
+    }
+
     fn drag_preview(&self, name: &str, count: usize) -> EntryDragPreview {
         EntryDragPreview {
             entry: self.entries.iter().find(|e| e.name == name).cloned(),
             count,
-            cols: visible_columns(self.list_width),
+            cols: self.columns(),
             width: self.list_width / px(1.) - 2. * LIST_INSET,
         }
     }
@@ -2102,7 +2116,8 @@ impl FilePane {
                 .inset_0()
                 .flex()
                 .occlude()
-                .bg(cx.theme().background)
+                // Opaque: the see-through pane fill would let the file list show.
+                .bg(crate::theme::modal_surface())
                 .child(preview)
                 .child(
                     div()
@@ -2214,7 +2229,7 @@ impl FilePane {
                             .child(Input::new(input).small())
                             .child(
                                 div()
-                                    .font_family("Cascadia Code")
+                                    .font_family(crate::theme::mono_font())
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .child(preview),
@@ -2248,42 +2263,24 @@ impl FilePane {
                 .child(
                     v_flex()
                         .occlude()
-                        .w(rems_from_px(300.))
-                        .p(rems_from_px(12.))
-                        .gap(rems_from_px(8.))
-                        .bg(crate::theme::pop_surface())
-                        .rounded(rems_from_px(6.))
-                        .border_1()
-                        .border_color(crate::theme::border_focused())
-                        .shadow_md()
+                        .w(rems_from_px(320.))
+                        .p(rems_from_px(16.))
+                        .gap(rems_from_px(12.))
+                        .map(crate::ui::float_chrome)
+                        .rounded(rems_from_px(crate::theme::dialog_radius()))
                         .on_mouse_down(MouseButton::Left, |_, _, _| {})
-                        .child(
-                            div()
-                                .text_size(rems_from_px(12.5))
-                                .font_semibold()
-                                .text_color(theme.foreground)
-                                .child(title),
-                        )
+                        .child(crate::ui::controls::dialog_title(title))
                         .child(body)
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .justify_end()
-                                .child(
-                                    Button::new("dialog-cancel")
-                                        .ghost()
-                                        .small()
-                                        .child("Cancel")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.cancel_dialog(window, cx);
-                                        })),
-                                )
-                                .child(confirm.small().on_click(cx.listener(
-                                    |this, _, window, cx| {
-                                        this.commit_dialog(window, cx);
-                                    },
-                                ))),
-                        ),
+                        .child(crate::ui::controls::dialog_footer(
+                            crate::ui::controls::quiet_button("dialog-cancel", "Cancel").on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.cancel_dialog(window, cx);
+                                }),
+                            ),
+                            confirm.small().on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_dialog(window, cx);
+                            })),
+                        )),
                 )
                 .into_any_element(),
         )
@@ -2330,6 +2327,81 @@ impl FilePane {
     }
 }
 
+impl FilePane {
+    /// The path as folders to click: each one opens that folder.
+    fn render_breadcrumbs(&self, path: &str, cx: &mut Context<Self>) -> gpui::Div {
+        let crumbs = breadcrumbs(path);
+        let separator = if path.contains('\\') && !path.contains('/') {
+            "\\"
+        } else {
+            "/"
+        };
+        let last = crumbs.len().saturating_sub(1);
+        let muted_fg = cx.theme().muted_foreground;
+        let fg = cx.theme().foreground;
+        let mut row = h_flex()
+            .min_w_0()
+            .overflow_hidden()
+            .items_center()
+            .font_family(crate::theme::mono_font())
+            .text_size(rems_from_px(12.))
+            .text_color(crate::theme::text_placeholder());
+        let mut is_after_root = false;
+        for (ix, (label, target)) in crumbs.into_iter().enumerate() {
+            if ix > 0 && !is_after_root {
+                row = row.child(div().flex_none().child(separator));
+            }
+            is_after_root = label.ends_with(['/', '\\']);
+            let is_current = ix == last;
+            let crumb = div()
+                .id(("crumb", ix))
+                .h(rems_from_px(22.))
+                .px(rems_from_px(4.))
+                .flex()
+                .items_center()
+                .rounded(rems_from_px(crate::theme::row_radius()))
+                .whitespace_nowrap()
+                .text_color(if is_current { fg } else { muted_fg })
+                .hover(move |s| s.bg(crate::theme::row_hover()).text_color(fg))
+                .child(div().min_w_0().truncate().child(label));
+            // The current folder leaves its click to the path field around it.
+            let crumb = if is_current {
+                crumb.flex_none()
+            } else {
+                crumb
+                    .flex_shrink(1.)
+                    .min_w(rems_from_px(16.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.begin_load(cx);
+                        cx.emit(FilePaneEvent::NavigateTo(target.clone()));
+                    }))
+            };
+            row = row.child(crumb);
+        }
+        row
+    }
+}
+
+/// `(label, folder)` for each folder from the root down to `path`.
+fn breadcrumbs(path: &str) -> Vec<(String, String)> {
+    let mut crumbs: Vec<(String, String)> = std::path::Path::new(path)
+        .ancestors()
+        .map(|folder| {
+            let target = folder.to_string_lossy().into_owned();
+            let label = folder
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| target.clone());
+            (label, target)
+        })
+        .filter(|(_, target)| !target.is_empty())
+        .collect();
+    crumbs.reverse();
+    crumbs
+}
+
 impl Render for FilePane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Only when the keys went nowhere: another pane may hold them.
@@ -2352,7 +2424,6 @@ impl Render for FilePane {
 
         let muted_fg = cx.theme().muted_foreground;
         let fg = cx.theme().foreground;
-        let field = crate::theme::field();
         // The pane the keys go to shows it with an accent icon in its header
         // and an accent selection.
         let has_focus = self.focus_handle.contains_focused(window, cx);
@@ -2390,27 +2461,19 @@ impl Render for FilePane {
                 div().flex_1().into_any_element()
             }
         } else {
+            // A click past the crumbs, or on the current folder, edits the path.
             div()
                 .id("path-display")
                 .flex_1()
                 .min_w_0()
-                .h(rems_from_px(26.))
-                .px(rems_from_px(8.))
+                .h(rems_from_px(24.))
                 .flex()
                 .items_center()
-                .rounded(rems_from_px(6.))
-                .bg(field)
-                .font_family(crate::theme::MONO_FONT)
-                .text_size(rems_from_px(12.))
-                .text_color(muted_fg)
-                .truncate()
-                .cursor_pointer()
-                .hover(move |s| s.bg(crate::theme::element_hover()).text_color(fg))
-                .active(|s| s.bg(crate::theme::element_active()))
+                .cursor_text()
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.start_edit_path(window, cx);
                 }))
-                .child(path_disp)
+                .child(self.render_breadcrumbs(&path_disp, cx))
                 .into_any_element()
         };
 
@@ -2447,7 +2510,7 @@ impl Render for FilePane {
             .size_full()
         };
 
-        let cols = visible_columns(self.list_width);
+        let cols = self.columns();
 
         v_flex()
             .track_focus(&self.focus_handle)
@@ -2463,12 +2526,15 @@ impl Render for FilePane {
             .child(width_probe)
             .child(
                 h_flex()
-                    .h(rems_from_px(38.))
+                    .h(rems_from_px(36.))
                     .flex_none()
-                    .pl(rems_from_px(6.))
-                    .pr(rems_from_px(6.))
-                    .gap(rems_from_px(4.))
+                    .pl(rems_from_px(LIST_INSET + ROW_PADDING - 6.))
+                    .pr(rems_from_px(10.))
+                    .gap(rems_from_px(2.))
                     .items_center()
+                    .child(pill)
+                    .child(path_area)
+                    .children(filter_field)
                     .children(cols.history_buttons.then(|| {
                         Button::new("go-back")
                             .ghost()
@@ -2487,92 +2553,95 @@ impl Render for FilePane {
                             .tooltip(keymap::with_label("Forward", "files.forward", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
                     }))
-                    .child(pill)
-                    .child(path_area)
-                    .children(filter_field)
                     .child(
-                        h_flex()
-                            .flex_none()
-                            // The same height as the path field beside it.
-                            .h(rems_from_px(26.))
-                            .px(rems_from_px(1.))
-                            .gap(rems_from_px(2.))
-                            .rounded(rems_from_px(6.))
-                            .bg(field)
-                            .child(
-                                Button::new("filter")
-                                    .ghost()
-                                    .icon(IconName::Search)
-                                    .small()
-                                    .selected(self.is_filtering)
-                                    .tooltip("Filter files")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.toggle_filter(window, cx)
-                                    })),
-                            )
-                            .children(cols.extra_buttons.then(|| {
-                                Button::new("show-hidden")
-                                    .ghost()
-                                    .icon(IconName::Eye)
-                                    .small()
-                                    .selected(self.show_hidden)
-                                    .tooltip(if self.show_hidden {
-                                        "Hide hidden files"
-                                    } else {
-                                        "Show hidden files"
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx)))
-                            }))
-                            .children(cols.extra_buttons.then(|| {
-                                Button::new("new-folder")
-                                    .ghost()
-                                    .icon(Icon::empty().path("icons/folder-plus.svg"))
-                                    .small()
-                                    .tooltip("New folder")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_new_folder_dialog(window, cx)
-                                    }))
-                            }))
-                            .child(
-                                Button::new("go-up")
-                                    .ghost()
-                                    .icon(Icon::empty().path("icons/arrow-up.svg"))
-                                    .small()
-                                    .tooltip("Parent folder")
-                                    .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
-                            )
-                            .child(
-                                Button::new("refresh")
-                                    .ghost()
-                                    .icon(Icon::empty().path("icons/rotate-cw.svg"))
-                                    .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
-                                    .loading(self.is_animating)
-                                    .small()
-                                    .tooltip("Refresh")
-                                    .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
+                        Button::new("filter")
+                            .ghost()
+                            .icon(IconName::Search)
+                            .small()
+                            .selected(self.is_filtering)
+                            .tooltip("Filter files")
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)),
                             ),
+                    )
+                    .children(cols.extra_buttons.then(|| {
+                        Button::new("show-hidden")
+                            .ghost()
+                            .icon(IconName::Eye)
+                            .small()
+                            .selected(self.show_hidden)
+                            .tooltip(if self.show_hidden {
+                                "Hide hidden files"
+                            } else {
+                                "Show hidden files"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx)))
+                    }))
+                    .children(cols.extra_buttons.then(|| {
+                        Button::new("new-folder")
+                            .ghost()
+                            .icon(Icon::empty().path("icons/folder-plus.svg"))
+                            .small()
+                            .tooltip("New folder")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_new_folder_dialog(window, cx)
+                            }))
+                    }))
+                    .child(
+                        Button::new("go-up")
+                            .ghost()
+                            .icon(Icon::empty().path("icons/arrow-up.svg"))
+                            .small()
+                            .tooltip("Parent folder")
+                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
+                    )
+                    .child(
+                        Button::new("refresh")
+                            .ghost()
+                            .icon(Icon::empty().path("icons/rotate-cw.svg"))
+                            .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
+                            .loading(self.is_animating)
+                            .small()
+                            .tooltip("Refresh")
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
                     ),
             )
             .child(
                 h_flex()
-                    .h(rems_from_px(22.))
+                    .h(rems_from_px(26.))
                     .flex_none()
                     .px(rems_from_px(LIST_INSET + ROW_PADDING))
-                    .gap(rems_from_px(8.))
+                    .gap(rems_from_px(COLUMN_GAP))
                     .items_center()
                     .text_size(rems_from_px(11.5))
-                    .border_b_1()
-                    .border_color(crate::theme::border())
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    // The icon's column, so "Name" sits over the names.
+                    .child(div().w(rems_from_px(ICON_SIZE)).flex_shrink_0())
                     .child(self.sort_header("hdr-name", "Name", SortKey::Name, None, cx))
+                    .when(cols.perms, |el| {
+                        el.child(
+                            div()
+                                .w(rems_from_px(PERMS_WIDTH))
+                                .flex_shrink_0()
+                                .text_color(crate::theme::text_dim())
+                                .child("Perms"),
+                        )
+                    })
                     .when(cols.size, |el| {
-                        el.child(self.sort_header("hdr-size", "Size", SortKey::Size, Some(76.), cx))
+                        el.child(self.sort_header(
+                            "hdr-size",
+                            "Size",
+                            SortKey::Size,
+                            Some(SIZE_WIDTH),
+                            cx,
+                        ))
                     })
                     .when(cols.modified, |el| {
                         el.child(self.sort_header(
                             "hdr-modified",
                             "Modified",
                             SortKey::Modified,
-                            Some(92.),
+                            Some(MODIFIED_WIDTH),
                             cx,
                         ))
                     }),
@@ -2637,13 +2706,15 @@ impl Render for FilePane {
                         let pane_path = this.path.clone();
                         let kind = this.kind;
                         let is_loading = this.is_loading;
-                        let cols = visible_columns(this.list_width);
+                        let cols = this.columns();
                         let visible = this.visible_indices();
                         let mut out = Vec::with_capacity(range.len());
                         for ix in range {
                             if show_parent && ix == 0 {
                                 let parent = up_folder(&pane_path);
-                                out.push(render_parent_row(parent, is_loading, cols, cx));
+                                out.push(with_row_gap(render_parent_row(
+                                    parent, is_loading, cols, cx,
+                                )));
                                 continue;
                             }
                             let vis_pos = ix - show_parent as usize;
@@ -2671,7 +2742,7 @@ impl Render for FilePane {
                                     }
                                     _ => None,
                                 };
-                                out.push(render_entry(
+                                out.push(with_row_gap(render_entry(
                                     entry_ix,
                                     e,
                                     rename,
@@ -2683,7 +2754,7 @@ impl Render for FilePane {
                                     sync,
                                     cols,
                                     cx,
-                                ));
+                                )));
                             }
                         }
                         out
@@ -2771,13 +2842,13 @@ pub fn source_pill(
 
     h_flex()
         .id("source-pill")
-        .h(rems_from_px(26.))
+        .h(rems_from_px(24.))
         .max_w(rems_from_px(180.))
         .flex_shrink_0()
         .gap(rems_from_px(6.))
         .items_center()
         .px(rems_from_px(6.))
-        .rounded(rems_from_px(6.))
+        .rounded(rems_from_px(crate::theme::row_radius()))
         .text_size(rems_from_px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(fg)
@@ -2791,7 +2862,7 @@ pub fn source_pill(
         .child(div().min_w_0().truncate().child(label))
         .when(is_clickable, |el| {
             el.cursor_pointer()
-                .hover(|s| s.bg(crate::theme::field()))
+                .hover(|s| s.bg(crate::theme::row_hover()))
                 .active(|s| s.bg(crate::theme::element_active()))
                 .child(
                     Icon::new(IconName::ChevronDown)
@@ -2828,13 +2899,13 @@ fn render_parent_row(
     let row = h_flex().id("entry-parent");
     move_drop_target(row, parent, cx)
         .w_full()
-        .h(rems_from_px(ROW_HEIGHT))
+        .h(rems_from_px(crate::theme::row_height_compact()))
         .px(rems_from_px(ROW_PADDING))
-        .gap(rems_from_px(8.))
+        .gap(rems_from_px(COLUMN_GAP))
         .items_center()
-        .rounded(rems_from_px(6.))
+        .rounded(rems_from_px(crate::theme::row_radius()))
         .cursor_pointer()
-        .hover(|s| s.bg(crate::theme::field()))
+        .hover(|s| s.bg(crate::theme::row_hover()))
         .active(|s| s.bg(crate::theme::element_active()))
         .when(!is_loading, |s| {
             s.on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
@@ -2842,7 +2913,7 @@ fn render_parent_row(
         .child(
             Icon::empty()
                 .path("icons/corner-left-up.svg")
-                .size(rems_from_px(15.))
+                .size(rems_from_px(ICON_SIZE))
                 .flex_shrink_0()
                 .text_color(muted_fg),
         )
@@ -2854,12 +2925,23 @@ fn render_parent_row(
                 .text_color(muted_fg)
                 .child(".."),
         )
+        .when(cols.perms, |el| {
+            el.child(div().w(rems_from_px(PERMS_WIDTH)).flex_shrink_0())
+        })
         .when(cols.size, |el| {
-            el.child(div().w(rems_from_px(76.)).flex_shrink_0())
+            el.child(div().w(rems_from_px(SIZE_WIDTH)).flex_shrink_0())
         })
         .when(cols.modified, |el| {
-            el.child(div().w(rems_from_px(92.)).flex_shrink_0())
+            el.child(div().w(rems_from_px(MODIFIED_WIDTH)).flex_shrink_0())
         })
+        .into_any_element()
+}
+
+/// Space under a row in the list, so the fills of two rows never touch.
+fn with_row_gap(row: gpui::AnyElement) -> gpui::AnyElement {
+    div()
+        .pb(rems_from_px(crate::theme::row_gap()))
+        .child(row)
         .into_any_element()
 }
 
@@ -2960,7 +3042,6 @@ fn entry_row(
     let dim_fg = crate::theme::text_dim();
     let fg = cx.theme().foreground;
     let danger = cx.theme().danger;
-    let primary = cx.theme().primary;
 
     let opens_as_folder = entry.opens_as_folder();
     let icon = match (opens_as_folder, entry.link_target.is_some()) {
@@ -2969,7 +3050,12 @@ fn entry_row(
         (false, false) => "icons/file.svg",
         (false, true) => "icons/file-symlink.svg",
     };
-    let icon_color = if opens_as_folder { primary } else { dim_fg };
+    let icon_color = if opens_as_folder { muted_fg } else { dim_fg };
+    let perms_str: SharedString = entry
+        .permissions
+        .map(|mode| unix_mode_string(mode, entry.is_dir))
+        .unwrap_or_default()
+        .into();
     let size_str: SharedString = if opens_as_folder || entry.is_link_broken {
         "".into()
     } else {
@@ -3006,17 +3092,31 @@ fn entry_row(
             .into_any_element()
     });
 
+    let data_column = |width: f32, text: SharedString, color: Hsla| {
+        div()
+            .w(rems_from_px(width))
+            .flex_shrink_0()
+            .flex()
+            .justify_end()
+            .whitespace_nowrap()
+            .font_family(crate::theme::mono_font())
+            .font_weight(gpui::FontWeight::NORMAL)
+            .text_size(rems_from_px(11.5))
+            .text_color(color)
+            .child(text)
+    };
+
     h_flex()
         .w_full()
-        .h(rems_from_px(ROW_HEIGHT))
+        .h(rems_from_px(crate::theme::row_height_compact()))
         .px(rems_from_px(ROW_PADDING))
-        .gap(rems_from_px(8.))
+        .gap(rems_from_px(COLUMN_GAP))
         .items_center()
-        .rounded(rems_from_px(6.))
+        .rounded(rems_from_px(crate::theme::row_radius()))
         .child(
             Icon::empty()
                 .path(icon)
-                .size(rems_from_px(15.))
+                .size(rems_from_px(ICON_SIZE))
                 .flex_shrink_0()
                 .text_color(icon_color),
         )
@@ -3066,29 +3166,14 @@ fn entry_row(
                 .into_any_element(),
         })
         .children(sync_elem)
+        .when(cols.perms, |el| {
+            el.child(data_column(PERMS_WIDTH, perms_str, dim_fg).justify_start())
+        })
         .when(cols.size, |el| {
-            el.child(
-                div()
-                    .w(rems_from_px(76.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .text_size(rems_from_px(12.))
-                    .text_color(dim_fg)
-                    .child(size_str),
-            )
+            el.child(data_column(SIZE_WIDTH, size_str, muted_fg))
         })
         .when(cols.modified, |el| {
-            el.child(
-                div()
-                    .w(rems_from_px(92.))
-                    .flex_shrink_0()
-                    .flex()
-                    .justify_end()
-                    .text_size(rems_from_px(12.))
-                    .text_color(dim_fg)
-                    .child(modified_str),
-            )
+            el.child(data_column(MODIFIED_WIDTH, modified_str, dim_fg))
         })
 }
 
@@ -3122,9 +3207,11 @@ fn render_entry(
     let row = entry_row(entry, rename.as_ref(), sync, cols, cx)
         .id(("entry", ix))
         .cursor_pointer()
-        .when_some(selected_bg, |s, bg| s.bg(bg))
+        .when_some(selected_bg, |s, bg| {
+            s.bg(bg).hover(|s| s.bg(crate::theme::row_selected_hover()))
+        })
         .when(selected_bg.is_none(), |s| {
-            s.hover(|s| s.bg(crate::theme::field()))
+            s.hover(|s| s.bg(crate::theme::row_hover()))
         })
         .active(|s| s.bg(crate::theme::element_active()))
         .on_drag(drag_value, {
@@ -3699,6 +3786,21 @@ mod tests {
         v.sort_by(|a, b| cmp_entries(a, b, SortKey::Size, SortDir::Desc));
         let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["dir", "big", "small"]);
+    }
+
+    #[test]
+    fn breadcrumbs_run_from_the_root_to_the_folder() {
+        let crumbs = |path| breadcrumbs(path);
+        assert_eq!(crumbs("/"), [("/".to_string(), "/".to_string())]);
+        assert_eq!(
+            crumbs("/srv/app/"),
+            [
+                ("/".to_string(), "/".to_string()),
+                ("srv".to_string(), "/srv".to_string()),
+                ("app".to_string(), "/srv/app/".to_string()),
+            ]
+        );
+        assert!(crumbs("").is_empty());
     }
 
     #[test]

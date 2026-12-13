@@ -18,7 +18,6 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
 };
 
-use crate::connection::Connection;
 use crate::preferences::{Preferences, TerminalPosition};
 use crate::shell::ShellHandle;
 use crate::theme;
@@ -27,10 +26,14 @@ use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::server_session::{ServerSession, ServerSessionEvent};
 use crate::ui::shortcut_hints;
+use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 
 /// Also where the task and forward popovers start, just under it.
-pub(crate) const SESSION_HEADER_HEIGHT: f32 = 46.;
+pub(crate) const SESSION_HEADER_HEIGHT: f32 = 44.;
+const STATUS_BAR_HEIGHT: f32 = 24.;
+/// A toggle inside a segmented track: the track's 26 less its padding.
+const SEGMENT_ITEM_HEIGHT: f32 = 22.;
 
 /// Tabs past this would not fit the header. It is also close to what a server
 /// allows: OpenSSH's default `MaxSessions` is 10 and SFTP takes two of them.
@@ -160,6 +163,11 @@ impl ServerSession {
                 TerminalEvent::Exited => this.close_exited_terminal(&terminal, cx),
                 TerminalEvent::FilesDropped(paths) => {
                     this.upload_dropped_files(&terminal, paths, cx)
+                }
+                TerminalEvent::HiddenOutput => {
+                    if this.unseen.note_output() {
+                        cx.emit(ServerSessionEvent::UnseenOutput);
+                    }
                 }
             },
         )
@@ -411,25 +419,36 @@ impl ServerSession {
     /// The tab of a local session: its terminals and nothing else.
     pub(crate) fn render_local(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let Some(terminal_view) = self.active_terminal().cloned() else {
-            return div().size_full().into_any_element();
+            return div()
+                .relative()
+                .size_full()
+                .child(crate::ui::servers_view::list_backdrop(
+                    Preferences::is_sidebar_shown(cx),
+                    cx,
+                ))
+                .into_any_element();
         };
+        self.render_terminal_block(&terminal_view, cx)
+    }
+
+    /// The tab strip and the terminals under it. The only place that paints
+    /// the terminal's pane, so the strip, the panes and the divider of a split
+    /// share one see-through layer.
+    pub(crate) fn render_terminal_block(
+        &self,
+        active: &Entity<TerminalView>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         v_flex()
             .size_full()
             .overflow_hidden()
-            .child(
-                h_flex()
-                    .h(rems_from_px(38.))
-                    .flex_none()
-                    .min_w_0()
-                    .px(rems_from_px(8.))
-                    .items_center()
-                    .child(self.render_terminal_tabs(cx)),
-            )
+            .bg(TerminalColors::current(cx).pane)
+            .child(self.render_terminal_strip(cx))
             .child(
                 div()
                     .flex_1()
                     .overflow_hidden()
-                    .child(self.render_terminal_area(&terminal_view, cx)),
+                    .child(self.render_terminal_area(active, cx)),
             )
             .into_any_element()
     }
@@ -789,16 +808,23 @@ impl ServerSession {
     /// The bar over a connected session: which server this is, what runs in
     /// the background, and how the files and the terminal are laid out.
     pub(crate) fn render_session_header(&self, cx: &Context<Self>) -> AnyElement {
-        let address = session_address(&self.conn_info);
+        let conn = &self.conn_info;
+        let (state_label, state_color) = self.connection_state(cx);
+        // Running transfers show in the strip under the files; with the files
+        // hidden the pills here are their only sign.
+        let task_pills = self
+            .is_sftp_hidden
+            .then(|| self.render_task_pills(cx))
+            .flatten();
         h_flex()
             .h(rems_from_px(SESSION_HEADER_HEIGHT))
             .flex_none()
-            .pl(rems_from_px(12.))
-            .pr(rems_from_px(8.))
+            .pl(rems_from_px(20.))
+            .pr(rems_from_px(12.))
             .gap(rems_from_px(10.))
             .items_center()
-            .border_b_1()
-            .border_color(theme::border())
+            .border_b(rems_from_px(theme::border_width()))
+            .border_color(theme::seam())
             // On a narrow window the address goes first, then the name and the
             // running tasks; the switches on the right always stay whole.
             .child(crate::ui::host_icon::host_icon(
@@ -812,20 +838,28 @@ impl ServerSession {
                     .flex_shrink(1.)
                     .min_w(rems_from_px(48.))
                     .truncate()
-                    .text_size(rems_from_px(14.))
+                    .text_size(rems_from_px(15.))
                     .font_semibold()
                     .text_color(cx.theme().foreground)
-                    .child(self.conn_info.display_name().to_string()),
+                    .child(conn.display_name().to_string()),
             )
             .child(
-                div()
-                    .flex_shrink(4.)
-                    .min_w_0()
-                    .truncate()
-                    .font_family(theme::MONO_FONT)
+                crate::ui::servers_view::address_line(&conn.username, &conn.host, conn.port, cx)
+                    .flex_shrink(4.),
+            )
+            .child(
+                h_flex()
+                    .flex_none()
+                    .ml(rems_from_px(6.))
+                    .gap(rems_from_px(7.))
+                    .items_center()
                     .text_size(rems_from_px(12.))
-                    .text_color(theme::text_dim())
-                    .child(address),
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(state_color)
+                    .when(self.is_connected(), |el| {
+                        el.child(crate::ui::servers_view::online_dot())
+                    })
+                    .child(state_label),
             )
             .child(div().flex_1())
             .child(
@@ -836,32 +870,100 @@ impl ServerSession {
                     .gap(rems_from_px(4.))
                     .items_center()
                     .when_some(self.render_forward_chip(cx), |el, chip| el.child(chip))
-                    .when_some(self.render_task_pills(cx), |el, pills| el.child(pills)),
+                    .children(task_pills),
             )
             .child(
                 h_flex()
                     .flex_none()
-                    .gap(rems_from_px(4.))
+                    .gap(rems_from_px(8.))
                     .items_center()
-                    .child(self.render_second_pane_toggle(cx))
-                    .child(self.render_sftp_toggle(cx))
                     .child(
-                        div()
-                            .mx(rems_from_px(6.))
-                            .w(px(1.))
-                            .h(rems_from_px(16.))
-                            .bg(theme::border()),
+                        segmented()
+                            .child(self.render_second_pane_toggle(cx))
+                            .child(self.render_sftp_toggle(cx)),
                     )
                     .child(self.render_layout_switch(cx))
-                    .child(
-                        div()
-                            .mx(rems_from_px(6.))
-                            .w(px(1.))
-                            .h(rems_from_px(16.))
-                            .bg(theme::border()),
-                    )
                     .child(self.render_server_panel_toggle(cx)),
             )
+            .into_any_element()
+    }
+
+    fn is_connected(&self) -> bool {
+        self.disconnected.is_none() && self.reconnecting.is_none()
+    }
+
+    /// What the header and the status bar say about the connection. Green is
+    /// kept for a live connection.
+    fn connection_state(&self, cx: &App) -> (&'static str, gpui::Hsla) {
+        if self.disconnected.is_some() {
+            ("Disconnected", cx.theme().danger)
+        } else if self.reconnecting.is_some() {
+            ("Reconnecting", theme::text_dim())
+        } else {
+            ("Connected", theme::status_online())
+        }
+    }
+
+    /// The bottom line of a server session: the connection, the terminal's
+    /// size and the transfer speeds, each only while it is known.
+    pub(crate) fn render_status_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let (state_label, state_color) = self.connection_state(cx);
+        let grid_size = self
+            .active_terminal()
+            .and_then(|terminal| terminal.read(cx).grid_size())
+            .map(|(rows, columns)| format!("{columns}\u{d7}{rows}"));
+        let speeds = self.transfer_speeds_text();
+        // The connection alone is already in the header.
+        if grid_size.is_none() && speeds.is_none() {
+            return None;
+        }
+        let mono = |text: String| {
+            div()
+                .font_family(theme::mono_font())
+                .text_size(rems_from_px(11.))
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
+        Some(
+            h_flex()
+                .h(rems_from_px(STATUS_BAR_HEIGHT))
+                .flex_none()
+                .pl(rems_from_px(20.))
+                .pr(rems_from_px(14.))
+                .gap(rems_from_px(14.))
+                .items_center()
+                .border_t(rems_from_px(theme::border_width()))
+                .border_color(theme::seam())
+                .whitespace_nowrap()
+                .text_size(rems_from_px(11.5))
+                .text_color(theme::text_dim())
+                .child(
+                    h_flex()
+                        .gap(rems_from_px(7.))
+                        .items_center()
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(state_color)
+                        .when(self.is_connected(), |el| {
+                            el.child(crate::ui::servers_view::online_dot())
+                        })
+                        .child(state_label),
+                )
+                .child(div().flex_1())
+                .children(speeds.map(mono))
+                .children(grid_size.map(mono))
+                .into_any_element(),
+        )
+    }
+
+    /// The terminal's tab strip; the terminal block under it paints the pane.
+    fn render_terminal_strip(&self, cx: &Context<Self>) -> AnyElement {
+        h_flex()
+            .h(rems_from_px(34.))
+            .flex_none()
+            .min_w_0()
+            .px(rems_from_px(12.))
+            .items_center()
+            .child(self.render_terminal_tabs(cx))
             .into_any_element()
     }
 
@@ -989,13 +1091,14 @@ impl ServerSession {
         let tab = h_flex()
             .id(("terminal-tab", ix))
             .group(group.clone())
-            .h(rems_from_px(26.))
+            .h(rems_from_px(24.))
             .pl(rems_from_px(8.))
             .pr(rems_from_px(if is_closable { 4. } else { 10. }))
             .gap(rems_from_px(6.))
             .items_center()
-            .rounded(rems_from_px(6.))
-            .text_size(rems_from_px(12.5))
+            .rounded(rems_from_px(theme::row_radius()))
+            .text_size(rems_from_px(12.))
+            .font_weight(gpui::FontWeight::MEDIUM)
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -1010,10 +1113,12 @@ impl ServerSession {
             .child(self.tab_icon(ix, is_active, cx))
             .map(|el| {
                 if is_active {
-                    el.bg(theme::element()).text_color(cx.theme().foreground)
+                    el.bg(theme::row_selected())
+                        .text_color(cx.theme().foreground)
+                        .hover(|s| s.bg(theme::row_selected_hover()))
                 } else {
                     el.text_color(cx.theme().muted_foreground)
-                        .hover(|s| s.bg(theme::field()))
+                        .hover(|s| s.bg(theme::row_hover()))
                 }
             });
 
@@ -1078,11 +1183,19 @@ impl ServerSession {
         input: &Entity<InputState>,
         cx: &Context<Self>,
     ) -> impl IntoElement {
-        // Cascadia Code is monospace: one character is about 0.6 of the font size.
-        // One spare character and the cursor's few pixels: a typed letter must fit
-        // before the field widens, or the field scrolls and hides the first letter.
-        let chars = input.read(cx).value().chars().count() + 1;
-        let width = (chars as f32 * 12.5 * 0.6 + 4.).clamp(30., 160.);
+        // Measured, as the UI font is proportional. A spare wide letter and the
+        // cursor's few pixels: a typed letter must fit before the field widens,
+        // or the field scrolls and hides the first letter.
+        let text_system = cx.text_system();
+        let font_id = text_system.resolve_font(&gpui::font(theme::ui_font()));
+        let text_width: f32 = input
+            .read(cx)
+            .value()
+            .chars()
+            .chain(['W'])
+            .map(|ch| f32::from(text_system.layout_width(font_id, px(12.), ch)))
+            .sum();
+        let width = (text_width + 4.).clamp(30., 160.);
         div()
             .w(rems_from_px(width))
             .capture_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
@@ -1098,7 +1211,7 @@ impl ServerSession {
                     .xsmall()
                     .appearance(false)
                     .px_0()
-                    .text_size(rems_from_px(12.5)),
+                    .text_size(rems_from_px(12.)),
             )
     }
 
@@ -1117,7 +1230,7 @@ impl ServerSession {
             .flex()
             .items_center()
             .justify_center()
-            .rounded(rems_from_px(4.))
+            .rounded(rems_from_px(theme::row_radius()))
             .text_color(theme::text_dim())
             .when(!is_active, |el| {
                 el.invisible().group_hover(group, |s| s.visible())
@@ -1176,6 +1289,7 @@ impl ServerSession {
 
     pub(crate) fn render_sftp_toggle(&self, cx: &Context<Self>) -> AnyElement {
         toggle_button("sftp-toggle", !self.is_sftp_hidden, cx)
+            .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
             .relative()
             .child(
                 Icon::empty()
@@ -1238,6 +1352,7 @@ impl ServerSession {
             None => ("icons/monitor.svg", "Local".into()),
         };
         toggle_button("second-pane-toggle", is_shown, cx)
+            .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
             .child(Icon::empty().path(icon).size(rems_from_px(14.)))
             .child(div().max_w(rems_from_px(140.)).truncate().child(label))
             .tooltip(|window, cx| {
@@ -1254,28 +1369,28 @@ impl ServerSession {
             let is_active = position == value;
             div()
                 .id(id)
-                .size(rems_from_px(24.))
+                .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
+                .w(rems_from_px(26.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(rems_from_px(5.))
+                .rounded(rems_from_px(theme::row_radius()))
                 .cursor_pointer()
                 .text_color(if is_active {
                     cx.theme().foreground
                 } else {
                     theme::text_dim()
                 })
-                .when(is_active, |el| el.bg(theme::element()))
-                .when(!is_active, |el| el.hover(|s| s.bg(theme::field())))
+                .when(is_active, |el| {
+                    el.bg(theme::row_selected())
+                        .hover(|s| s.bg(theme::row_selected_hover()))
+                })
+                .when(!is_active, |el| el.hover(|s| s.bg(theme::row_hover())))
                 .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                 .child(Icon::empty().path(icon).size(rems_from_px(15.)))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_terminal_position(value, cx)))
         };
-        h_flex()
-            .p(rems_from_px(2.))
-            .gap(rems_from_px(2.))
-            .rounded(rems_from_px(7.))
-            .bg(theme::field())
+        segmented()
             .child(option(
                 "layout-terminal-below",
                 TerminalPosition::Below,
@@ -1308,12 +1423,9 @@ impl Render for TabDragPreview {
             .pr(rems_from_px(4.))
             .gap(rems_from_px(6.))
             .items_center()
-            .rounded(rems_from_px(6.))
-            .bg(theme::element())
-            .border_1()
-            .border_color(theme::border())
-            .shadow_md()
-            .font_family(theme::UI_FONT)
+            .map(crate::ui::float_chrome)
+            .rounded(rems_from_px(theme::row_radius()))
+            .font_family(theme::ui_font())
             .text_size(rems_from_px(12.5))
             .text_color(cx.theme().foreground)
             .child(self.icon.clone())
@@ -1334,10 +1446,6 @@ impl Render for TabDragPreview {
                     .child(Icon::empty().path("icons/x.svg").size(rems_from_px(11.))),
             )
     }
-}
-
-fn session_address(connection: &Connection) -> String {
-    crate::ui::ssh_address(&connection.username, &connection.host, connection.port)
 }
 
 /// This computer, as the file panes show it.
@@ -1361,18 +1469,26 @@ pub(crate) fn header_button(
     id: impl Into<gpui::ElementId>,
     cx: &Context<ServerSession>,
 ) -> gpui::Stateful<gpui::Div> {
+    header_button_base(id, cx)
+        .hover(|s| s.bg(theme::row_hover()))
+        .active(|s| s.bg(theme::element_active()))
+}
+
+// No hover style, so a caller can pick its own: GPUI allows one per element.
+fn header_button_base(
+    id: impl Into<gpui::ElementId>,
+    cx: &Context<ServerSession>,
+) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .flex()
         .items_center()
         .h(rems_from_px(26.))
         .px(rems_from_px(8.))
-        .rounded(rems_from_px(6.))
+        .rounded(rems_from_px(theme::row_radius()))
         .text_size(rems_from_px(12.5))
         .text_color(cx.theme().muted_foreground)
         .cursor_pointer()
-        .hover(|s| s.bg(theme::field()))
-        .active(|s| s.bg(theme::element_active()))
 }
 
 /// A header button that stays pressed while what it shows is on screen.
@@ -1381,11 +1497,27 @@ fn toggle_button(
     is_on: bool,
     cx: &Context<ServerSession>,
 ) -> gpui::Stateful<gpui::Div> {
-    header_button(id, cx)
-        .gap(rems_from_px(6.))
-        .when(is_on, |el| {
-            el.bg(theme::element()).text_color(cx.theme().foreground)
-        })
+    let button = header_button_base(id, cx).gap(rems_from_px(6.));
+    if is_on {
+        return button
+            .bg(theme::row_selected())
+            .text_color(cx.theme().foreground)
+            .hover(|s| s.bg(theme::row_selected_hover()))
+            .active(|s| s.bg(theme::element_active()));
+    }
+    button
+        .hover(|s| s.bg(theme::row_hover()))
+        .active(|s| s.bg(theme::element_active()))
+}
+
+/// A flat track that holds toggles side by side, like a segmented control.
+fn segmented() -> gpui::Div {
+    h_flex()
+        .flex_none()
+        .p(rems_from_px(2.))
+        .gap(rems_from_px(2.))
+        .rounded(rems_from_px(theme::control_radius()))
+        .bg(theme::field())
 }
 
 #[cfg(test)]

@@ -15,6 +15,7 @@ use crate::theme as flint_theme;
 use crate::ui::peer_link::{Link, PeerLink};
 use crate::ui::rems_from_px;
 use crate::ui::server_panel::{ServerPanel, ServerPanelEvent};
+use crate::ui::servers_view::list_backdrop;
 use crate::ui::sftp_browser::{
     BrowserEvent, PreservedFiles, RestorePaths, SftpBrowser, TransferKind,
 };
@@ -135,6 +136,8 @@ pub enum ServerSessionEvent {
     /// The session gave up connecting, or started trying again. AppView
     /// refreshes the host indicators from the session's state.
     ConnectionStateChanged,
+    /// The session printed something while another one was in front.
+    UnseenOutput,
     /// User asked to edit a host from the "could not connect" card. On a
     /// jumped session that can be the bastion that failed, not the tab's host.
     EditRequested {
@@ -861,9 +864,38 @@ pub struct ServerSession {
     /// The shell being opened goes into a new right pane.
     pub(crate) is_split_pending: bool,
     pub(crate) terminal_split_state: Entity<ResizableState>,
+    pub(crate) unseen: UnseenOutput,
 }
 
 impl EventEmitter<ServerSessionEvent> for ServerSession {}
+
+/// Whether a session printed something while another one was in front.
+#[derive(Default)]
+pub(crate) struct UnseenOutput {
+    is_shown: bool,
+    // The connect and the first prompt are no news: output counts only after the first look.
+    has_been_shown: bool,
+    pub(crate) has_unseen: bool,
+}
+
+impl UnseenOutput {
+    /// True when the flag goes up, so the sidebar is told once, not per chunk.
+    pub(crate) fn note_output(&mut self) -> bool {
+        if self.is_shown || !self.has_been_shown || self.has_unseen {
+            return false;
+        }
+        self.has_unseen = true;
+        true
+    }
+
+    pub(crate) fn set_shown(&mut self, is_shown: bool) {
+        self.is_shown = is_shown;
+        if is_shown {
+            self.has_been_shown = true;
+            self.has_unseen = false;
+        }
+    }
+}
 
 impl ServerSession {
     pub fn start_connect(
@@ -1048,6 +1080,7 @@ impl ServerSession {
             split: None,
             is_split_pending: false,
             terminal_split_state: cx.new(|_| ResizableState::default()),
+            unseen: UnseenOutput::default(),
         }
     }
 
@@ -1131,6 +1164,7 @@ impl ServerSession {
             split: None,
             is_split_pending: false,
             terminal_split_state: cx.new(|_| ResizableState::default()),
+            unseen: UnseenOutput::default(),
         };
         local.add_terminal(shell, true, cx);
         tracing::info!("local terminal opened");
@@ -1807,16 +1841,7 @@ impl ServerSession {
 
         // Fixed width, not max_w: same wrapped-text problem as the host-key
         // card below.
-        let mut card = v_flex()
-            .px(rems_from_px(12.))
-            .py(rems_from_px(10.))
-            .w(rems_from_px(380.))
-            .bg(flint_theme::pop_surface())
-            .rounded(rems_from_px(6.))
-            .border_1()
-            .border_color(flint_theme::border_focused())
-            .shadow_lg()
-            .gap(rems_from_px(8.))
+        let mut card = state_card(380.)
             .child(
                 div()
                     .text_size(rems_from_px(13.))
@@ -1852,7 +1877,6 @@ impl ServerSession {
                     .child(
                         Button::new("connect-failure-password")
                             .small()
-                            .primary()
                             .child("Connect")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.submit_password(cx);
@@ -1898,7 +1922,6 @@ impl ServerSession {
             actions = actions.child(
                 Button::new("connect-failure-retry")
                     .small()
-                    .primary()
                     .child("Retry")
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(ServerSessionEvent::ReconnectRequested);
@@ -1949,7 +1972,7 @@ impl ServerSession {
                         .py_2()
                         .rounded_md()
                         .bg(theme.muted)
-                        .font_family("Cascadia Code")
+                        .font_family(crate::theme::mono_font())
                         .text_size(rems_from_px(11.5))
                         .text_color(color)
                         .child(value),
@@ -1959,20 +1982,7 @@ impl ServerSession {
         // Fixed width, not max_w: with max_w the wrapped description text
         // under-reports the card's height and the footer buttons render
         // outside the painted box (same convention as the app's dialogs).
-        let mut card = v_flex()
-            .px(rems_from_px(12.))
-            .py(rems_from_px(10.))
-            .w(rems_from_px(480.))
-            .bg(flint_theme::pop_surface())
-            .rounded(rems_from_px(6.))
-            .border_1()
-            .border_color(if mismatch {
-                theme.danger
-            } else {
-                flint_theme::border_focused()
-            })
-            .shadow_lg()
-            .gap(rems_from_px(8.));
+        let mut card = state_card(480.).when(mismatch, |card| card.border_color(theme.danger));
 
         if mismatch {
             card = card
@@ -2066,7 +2076,6 @@ impl ServerSession {
                         .child(
                             Button::new("hostkey-accept")
                                 .small()
-                                .primary()
                                 .child("Trust and connect")
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.respond_host_key(link, true, cx);
@@ -2103,16 +2112,7 @@ impl ServerSession {
 
         // Fixed width, not max_w: same wrapped-text problem as the host-key
         // card above.
-        let mut card = v_flex()
-            .px(rems_from_px(12.))
-            .py(rems_from_px(10.))
-            .w(rems_from_px(380.))
-            .bg(flint_theme::pop_surface())
-            .rounded(rems_from_px(6.))
-            .border_1()
-            .border_color(flint_theme::border_focused())
-            .shadow_lg()
-            .gap(rems_from_px(8.))
+        let mut card = state_card(380.)
             .child(
                 div()
                     .text_size(rems_from_px(13.))
@@ -2178,7 +2178,6 @@ impl ServerSession {
                 .child(
                     Button::new("auth-prompt-submit")
                         .small()
-                        .primary()
                         .child("Continue")
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.respond_auth_prompt(link, true, cx);
@@ -2192,19 +2191,38 @@ impl ServerSession {
 
 /// A dimmed layer over the working area that centres a dialog card and
 /// swallows clicks meant for what is under it.
+/// A bar with a border on the list's fill: the fill goes under the border too.
+fn on_list_fill(bar: AnyElement, is_beside_sidebar: bool, cx: &App) -> Div {
+    v_flex()
+        .relative()
+        .flex_none()
+        .child(list_backdrop(is_beside_sidebar, cx))
+        .child(bar)
+}
+
 fn modal_overlay(color: gpui::Hsla) -> Div {
     div()
         .absolute()
         .inset_0()
-        // The working area is a rounded card; gpui does not clip to its
-        // corners, so the overlay rounds its own.
-        .rounded(rems_from_px(crate::ui::PANEL_RADIUS - 1.))
         .bg(color)
         .flex()
         .items_center()
         .justify_center()
         .on_mouse_down(MouseButton::Left, |_, _, _| {})
         .on_mouse_down(MouseButton::Right, |_, _, _| {})
+}
+
+/// The flat card of a connection state or a prompt over the session.
+fn state_card(width: f32) -> Div {
+    v_flex()
+        .px(rems_from_px(12.))
+        .py(rems_from_px(10.))
+        .w(rems_from_px(width))
+        .bg(flint_theme::pop_surface())
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .border(rems_from_px(flint_theme::border_width()))
+        .border_color(flint_theme::float_border())
+        .gap(rems_from_px(8.))
 }
 
 /// Put a new password on one hop of the route. Returns false when the hop is
@@ -2288,36 +2306,33 @@ impl Render for ServerSession {
         self.focus_terminal_if_pending(window, cx);
         let failure_card = self.render_connect_failure(cx);
         let server_panel = self.render_server_panel(cx);
+        let is_beside_sidebar = Preferences::is_sidebar_shown(cx);
+        // A connected session paints each of its panes; the other states sit on the list's fill.
+        let has_own_panes = self.browser.is_some() && self.active_terminal().is_some();
         let theme = cx.theme();
 
         let content: AnyElement = if let (Some(browser), Some(terminal_view)) =
             (&self.browser, self.active_terminal())
         {
-            let term_header = h_flex()
-                .h(rems_from_px(38.))
-                .flex_none()
-                .min_w_0()
-                .px(rems_from_px(8.))
-                .items_center()
-                .child(self.render_terminal_tabs(cx));
-
-            let terminal_block = v_flex()
-                .size_full()
-                .overflow_hidden()
-                .child(term_header)
-                .child(
-                    div()
-                        .flex_1()
-                        .overflow_hidden()
-                        .child(self.render_terminal_area(terminal_view, cx)),
-                );
+            let terminal_block = self.render_terminal_block(terminal_view, cx);
+            // Only stacked under each other do the files touch the sidebar.
+            let are_files_beside_sidebar =
+                is_beside_sidebar && Preferences::terminal_position(cx) == TerminalPosition::Below;
             // Cached: terminal output redraws the session many times a second,
             // and the file panes have not changed.
-            let files_block = div().size_full().overflow_hidden().child(
-                browser
-                    .clone()
-                    .cached(StyleRefinement::default().size_full()),
-            );
+            let files_block = v_flex()
+                .relative()
+                .size_full()
+                .overflow_hidden()
+                .child(list_backdrop(are_files_beside_sidebar, cx))
+                .child(
+                    div().flex_1().min_h_0().child(
+                        browser
+                            .clone()
+                            .cached(StyleRefinement::default().size_full()),
+                    ),
+                )
+                .children(self.render_transfer_strip(cx));
 
             // The initial sizes only set the ratio: the panels are scaled to
             // fill whatever room there is. With the file panes hidden the
@@ -2362,7 +2377,11 @@ impl Render for ServerSession {
             };
             let split = v_flex()
                 .size_full()
-                .child(self.render_session_header(cx))
+                .child(on_list_fill(
+                    self.render_session_header(cx),
+                    is_beside_sidebar,
+                    cx,
+                ))
                 .child(
                     h_flex()
                         .flex_1()
@@ -2389,6 +2408,10 @@ impl Render for ServerSession {
                                 .child(panes),
                         )
                         .children(server_panel),
+                )
+                .children(
+                    self.render_status_bar(cx)
+                        .map(|bar| on_list_fill(bar, is_beside_sidebar, cx)),
                 );
 
             if let Some(ref info) = self.disconnected {
@@ -2402,16 +2425,7 @@ impl Render for ServerSession {
                     .child(split)
                     .child(
                         modal_overlay(theme.overlay).child(
-                            v_flex()
-                                .px(rems_from_px(12.))
-                                .py(rems_from_px(10.))
-                                .w(rems_from_px(380.))
-                                .bg(flint_theme::pop_surface())
-                                .rounded(rems_from_px(6.))
-                                .border_1()
-                                .border_color(flint_theme::border_focused())
-                                .shadow_lg()
-                                .gap(rems_from_px(8.))
+                            state_card(380.)
                                 .child(
                                     div()
                                         .text_color(theme.danger)
@@ -2452,7 +2466,6 @@ impl Render for ServerSession {
                                         .child(
                                             Button::new("reconnect-disconnect")
                                                 .small()
-                                                .primary()
                                                 .child("Reconnect")
                                                 .on_click(cx.listener(|_, _, _, cx| {
                                                     cx.emit(ServerSessionEvent::ReconnectRequested);
@@ -2472,16 +2485,7 @@ impl Render for ServerSession {
                     .child(split)
                     .child(
                         modal_overlay(theme.overlay).child(
-                            v_flex()
-                                .px(rems_from_px(12.))
-                                .py(rems_from_px(10.))
-                                .w(rems_from_px(380.))
-                                .bg(flint_theme::pop_surface())
-                                .rounded(rems_from_px(6.))
-                                .border_1()
-                                .border_color(flint_theme::border_focused())
-                                .shadow_lg()
-                                .gap(rems_from_px(8.))
+                            state_card(380.)
                                 .child(
                                     h_flex()
                                         .gap(rems_from_px(8.))
@@ -2544,6 +2548,9 @@ impl Render for ServerSession {
         div()
             .relative()
             .size_full()
+            .when(!has_own_panes, |el| {
+                el.child(list_backdrop(is_beside_sidebar, cx))
+            })
             .child(content)
             .when_some(
                 self.render_host_key_prompt(Link::Session, cx),
@@ -2567,6 +2574,23 @@ impl Render for ServerSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unseen_output_counts_only_while_hidden_and_clears_on_show() {
+        let mut unseen = UnseenOutput::default();
+        assert!(!unseen.note_output(), "never shown: the connect burst");
+
+        unseen.set_shown(true);
+        assert!(!unseen.note_output(), "on screen");
+
+        unseen.set_shown(false);
+        assert!(unseen.note_output());
+        assert!(!unseen.note_output(), "told once");
+        assert!(unseen.has_unseen);
+
+        unseen.set_shown(true);
+        assert!(!unseen.has_unseen);
+    }
 
     fn hop(entry_id: &str) -> crate::ssh::SshHop {
         crate::ssh::SshHop {

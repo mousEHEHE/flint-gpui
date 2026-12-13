@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
@@ -11,11 +12,15 @@ use uuid::Uuid;
 
 use crate::preferences::{HostSubtitle, Preferences};
 use crate::theme as flint_theme;
-use crate::ui::app_view::ToggleSettings;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
+use crate::ui::host_icon::{brand_glyph_color, host_glyph};
 use crate::ui::host_sharing;
+use crate::ui::keymap;
 use crate::ui::rems_from_px;
+use crate::ui::servers_view::HostScope;
+use crate::ui::settings::SettingsSection;
 use crate::ui::shortcut_hints;
+use crate::ui::sync_service::SyncService;
 use crate::ui::VaultState;
 use crate::vault::ServerEntrySummary;
 
@@ -43,12 +48,16 @@ pub const LOCAL_SESSION_PREFIX: &str = "local-";
 pub enum SidebarEvent {
     OpenServer(Uuid),
     CloseServer(Uuid),
-    AddServerRequested,
-    ShowAllServers,
+    /// The host list, showing these hosts.
+    ShowHosts(HostScope),
     EditServerRequested(Uuid),
     DeleteServerRequested(Uuid),
     SettingsRequested,
+    /// The "Back to hosts" row of the settings navigation.
+    CloseSettings,
+    ShowSettingsSection(SettingsSection),
     FeedbackRequested,
+    LockRequested,
     ExportKeyRequested {
         host: Uuid,
         key: Uuid,
@@ -70,12 +79,22 @@ pub struct Sidebar {
     /// Open sessions in tab order. A `Vec`, not a map, so rows don't jump as
     /// sessions come and go.
     sessions: Vec<(String, HostStatus)>,
+    /// What the host list shows, mirrored here to mark its row.
+    scope: HostScope,
     /// Which host's "more" menu is open (at most one).
     open_menu_for: Option<Uuid>,
+    list_scroll: gpui::ScrollHandle,
     /// The menu the last outside click closed, and when. `on_mouse_down_out`
     /// runs before the button's own handler and clears `open_menu_for`, so
     /// without this a click on the button of an open menu would reopen it.
     menu_dismissed_at: Option<(Uuid, Instant)>,
+    /// While Settings is open the sidebar lists its sections, this one marked.
+    settings_section: Option<SettingsSection>,
+    /// Open sessions that printed something while another one was in front.
+    unseen_sessions: HashSet<String>,
+    is_account_menu_open: bool,
+    /// Same toggle guard as `menu_dismissed_at`, for the account menu.
+    account_menu_dismissed_at: Option<Instant>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -89,18 +108,52 @@ impl Sidebar {
         cx.observe(&vault_state, |_, _, cx| cx.notify()).detach();
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
             .detach();
+        // The avatar's badge shows how the last sync went.
+        cx.observe(&SyncService::global(cx), |_, _, cx| cx.notify())
+            .detach();
         Self {
             vault_state,
             active_server_id: None,
             sessions: Vec::new(),
+            scope: HostScope::All,
             open_menu_for: None,
+            list_scroll: gpui::ScrollHandle::new(),
             menu_dismissed_at: None,
+            settings_section: None,
+            unseen_sessions: HashSet::new(),
+            is_account_menu_open: false,
+            account_menu_dismissed_at: None,
+        }
+    }
+
+    pub fn set_unseen_sessions(&mut self, ids: HashSet<String>, cx: &mut Context<Self>) {
+        if self.unseen_sessions != ids {
+            self.unseen_sessions = ids;
+            cx.notify();
+        }
+    }
+
+    pub fn set_settings_section(
+        &mut self,
+        section: Option<SettingsSection>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.settings_section != section {
+            self.settings_section = section;
+            cx.notify();
         }
     }
 
     pub fn set_active_server(&mut self, id: Option<String>, cx: &mut Context<Self>) {
         self.active_server_id = id;
         cx.notify();
+    }
+
+    pub fn set_scope(&mut self, scope: HostScope, cx: &mut Context<Self>) {
+        if self.scope != scope {
+            self.scope = scope;
+            cx.notify();
+        }
     }
 
     /// Replace the ordered list of open sessions. The caller (app_view) owns
@@ -135,36 +188,52 @@ impl Sidebar {
         let text = theme.foreground;
         let text_muted = theme.muted_foreground;
         let text_dim = flint_theme::text_dim();
-        let row_hover = flint_theme::field();
-        let row_selected = flint_theme::element();
+        let row_hover = flint_theme::row_hover();
+        let row_selected = flint_theme::row_selected();
+        let row_selected_hover = flint_theme::row_selected_hover();
 
         let entry_id = entry.id;
         let label = host_label(entry);
         let team_name = entry.team_name.clone();
         let entry_id_str = entry_id.to_string();
         let is_active = self.active_server_id.as_deref() == Some(entry_id_str.as_str());
+        let has_unseen = show_close && self.unseen_sessions.contains(&entry_id_str);
         let group_id: SharedString = format!("{SIDEBAR_GROUP}-{ui_idx}").into();
 
         let label_color = if is_dimmed { text_muted } else { text };
 
-        let dot = host_mark(entry.os.as_deref(), status, cx);
+        // Coloured mode dims a disconnected host with opacity, as the one
+        // muted colour has no brighter or dimmer sibling to swap to.
+        let glyph_color = match Preferences::is_sidebar_icons_colored(cx)
+            .then(|| brand_glyph_color(entry.os.as_deref()))
+            .flatten()
+        {
+            Some(brand) if is_dimmed => brand.opacity(0.5),
+            Some(brand) => brand,
+            None if is_dimmed => text_dim,
+            None => flint_theme::muted_gray(),
+        };
 
         h_flex()
             .id(("sidebar-host", ui_idx))
             .group(group_id.clone())
             .relative()
             .h(rems_from_px(row_height(cx)))
+            .flex_none()
             .gap(rems_from_px(8.))
             .px(rems_from_px(8.))
-            .rounded(rems_from_px(6.))
+            .rounded(rems_from_px(flint_theme::row_radius()))
             .items_center()
             .cursor_pointer()
-            .when(is_active, |el| el.bg(row_selected))
+            .when(is_active, |el| {
+                el.bg(row_selected).hover(move |s| s.bg(row_selected_hover))
+            })
             .when(!is_active, |el| {
-                el.hover(|s| s.bg(row_hover))
+                el.hover(move |s| s.bg(row_hover))
                     .active(|s| s.bg(bg_element_active))
             })
-            .child(dot)
+            // The text's visual middle sits a pixel under its box's middle.
+            .child(host_glyph(entry.os.as_deref(), 14., glyph_color).mt(rems_from_px(1.5)))
             // The name, and right after it the mark of a host shared with a
             // team. The mark stays with the name: further right it would hang
             // in the space the subtitle leaves empty while the row is hovered.
@@ -185,6 +254,10 @@ impl Sidebar {
                             .truncate()
                             .child(label),
                     )
+                    // Beside the name, so the row's controls never cover it.
+                    .when(status != HostStatus::Offline, |el| {
+                        el.child(status_dot(status, cx))
+                    })
                     .children(team_name.map(|team| {
                         div()
                             .id(("sidebar-host-team", ui_idx))
@@ -207,7 +280,13 @@ impl Sidebar {
                     .truncate()
                     .group_hover(group_id.clone(), |s| s.invisible())
                     .when(is_active || hint.is_some(), |el| el.invisible())
-                    .child(subtitle),
+                    .map(|el| {
+                        if has_unseen {
+                            el.child(unseen_dot())
+                        } else {
+                            el.child(subtitle)
+                        }
+                    }),
             )
             .child(
                 h_flex()
@@ -292,6 +371,7 @@ impl Sidebar {
             (theme.list_hover, theme.list_active, theme.foreground);
         let text_dim = flint_theme::text_dim();
         let is_active = self.active_server_id.as_deref() == Some(session_id.as_str());
+        let has_unseen = self.unseen_sessions.contains(&session_id);
         let group_id: SharedString = format!("{SIDEBAR_GROUP}-{ui_idx}").into();
         let (show_id, close_id, middle_close_id) =
             (session_id.clone(), session_id.clone(), session_id);
@@ -301,20 +381,24 @@ impl Sidebar {
             .group(group_id.clone())
             .relative()
             .h(rems_from_px(row_height(cx)))
+            .flex_none()
             .gap(rems_from_px(8.))
             .px(rems_from_px(8.))
-            .rounded(rems_from_px(6.))
+            .rounded(rems_from_px(flint_theme::row_radius()))
             .items_center()
             .cursor_pointer()
-            .when(is_active, |el| el.bg(flint_theme::element()))
+            .when(is_active, |el| {
+                el.bg(flint_theme::row_selected())
+                    .hover(|s| s.bg(flint_theme::row_selected_hover()))
+            })
             .when(!is_active, |el| {
-                el.hover(|s| s.bg(flint_theme::field()))
+                el.hover(|s| s.bg(flint_theme::row_hover()))
                     .active(|s| s.bg(bg_element_active))
             })
             .child(
                 Icon::new(IconName::SquareTerminal)
-                    .size(rems_from_px(12.))
-                    .text_color(text_dim),
+                    .size(rems_from_px(14.))
+                    .text_color(flint_theme::muted_gray()),
             )
             .child(
                 div()
@@ -325,6 +409,9 @@ impl Sidebar {
                     .truncate()
                     .child("Local terminal"),
             )
+            .when(has_unseen && hint.is_none(), |el| {
+                el.child(unseen_dot().group_hover(group_id.clone(), |s| s.invisible()))
+            })
             .child(
                 h_flex()
                     .absolute()
@@ -646,6 +733,15 @@ fn host_label(entry: &ServerEntrySummary) -> SharedString {
     .into()
 }
 
+/// Marks an open session that printed something while it was not in front.
+fn unseen_dot() -> gpui::Div {
+    div()
+        .flex_none()
+        .size(rems_from_px(6.))
+        .rounded_full()
+        .bg(flint_theme::accent())
+}
+
 fn status_dot(status: HostStatus, cx: &gpui::App) -> gpui::Div {
     let color = match status {
         HostStatus::Connected => flint_theme::status_online(),
@@ -658,33 +754,6 @@ fn status_dot(status: HostStatus, cx: &gpui::App) -> gpui::Div {
         .flex_none()
         .rounded_full()
         .bg(color)
-}
-
-/// The host's system mark, with the session's state in its corner while
-/// there is one.
-fn host_mark(os: Option<&str>, status: HostStatus, cx: &gpui::App) -> gpui::Div {
-    let tile = crate::ui::host_icon::host_icon(os, false, flint_theme::chrome(), 18.);
-    div()
-        .relative()
-        .flex_none()
-        .child(tile)
-        .when(status != HostStatus::Offline, |mark| {
-            // A plate under the dot, not a border on it: gpui lets the dot's
-            // own colour show through a border's edge.
-            mark.child(
-                div()
-                    .absolute()
-                    .right(rems_from_px(-3.))
-                    .bottom(rems_from_px(-3.))
-                    .size(rems_from_px(10.))
-                    .rounded_full()
-                    .bg(flint_theme::chrome())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(status_dot(status, cx)),
-            )
-        })
 }
 
 /// A pinned host on the move. Its preview is the hovered row, lifted.
@@ -720,14 +789,18 @@ impl Render for DraggedPin {
             .pl(rems_from_px(8.))
             .pr(rems_from_px(4.))
             .items_center()
-            .rounded(rems_from_px(6.))
-            .bg(flint_theme::element())
-            .border_1()
-            .border_color(flint_theme::border())
-            .shadow_md()
-            .font_family(flint_theme::UI_FONT)
+            .map(crate::ui::float_chrome)
+            .rounded(rems_from_px(flint_theme::row_radius()))
+            .font_family(flint_theme::ui_font())
             .text_size(rems_from_px(13.))
-            .child(host_mark(self.os.as_deref(), self.status, cx))
+            .child(host_glyph(
+                self.os.as_deref(),
+                14.,
+                Preferences::is_sidebar_icons_colored(cx)
+                    .then(|| brand_glyph_color(self.os.as_deref()))
+                    .flatten()
+                    .unwrap_or_else(flint_theme::muted_gray),
+            ))
             .child(
                 h_flex()
                     .flex_1()
@@ -745,6 +818,9 @@ impl Render for DraggedPin {
                             })
                             .child(self.label.clone()),
                     )
+                    .when(self.status != HostStatus::Offline, |el| {
+                        el.child(status_dot(self.status, cx))
+                    })
                     .when(self.has_team, |el| {
                         el.child(
                             div()
@@ -794,7 +870,8 @@ fn pin_drag_target(
     };
     div()
         .id(("sidebar-pin-drag", ui_idx))
-        .rounded(rems_from_px(6.))
+        .flex_none()
+        .rounded(rems_from_px(flint_theme::row_radius()))
         .on_drag(pin, |pin, _, _, cx| cx.new(|_| pin.clone()))
         .drag_over::<DraggedPin>(|style, _, _, cx| style.bg(cx.theme().drop_target))
         .on_drop(cx.listener(move |_, pin: &DraggedPin, _, cx| {
@@ -809,102 +886,407 @@ fn pin_drag_target(
 fn section_label(text: &'static str) -> AnyElement {
     div()
         .flex_none()
-        .h(rems_from_px(26.))
+        .h(rems_from_px(16.))
+        .mt(rems_from_px(18.))
+        .mb(rems_from_px(2.))
         .px(rems_from_px(8.))
-        .pb(rems_from_px(4.))
         .flex()
-        .items_end()
-        .text_size(rems_from_px(11.5))
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .items_center()
+        .text_size(rems_from_px(11.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(flint_theme::text_dim())
         .child(text)
         .into_any_element()
 }
 
 impl Sidebar {
-    /// The way back to the full list of hosts. Selected while no session is
-    /// in front.
-    fn all_hosts_row(&self, host_count: usize, cx: &mut Context<Self>) -> AnyElement {
-        let is_active = self.active_server_id.is_none();
+    /// A row that picks what the host list shows. Selected while that list
+    /// is in front with that choice.
+    fn nav_row(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        icon: AnyElement,
+        label: SharedString,
+        count: usize,
+        scope: HostScope,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_active = self.active_server_id.is_none() && self.scope == scope;
         let text = cx.theme().foreground;
-        let icon_color = if is_active {
-            flint_theme::accent()
-        } else {
-            cx.theme().muted_foreground
-        };
         h_flex()
-            .id("sidebar-all-hosts")
+            .id(id)
+            .flex_none()
             .h(rems_from_px(row_height(cx)))
+            .flex_none()
             .gap(rems_from_px(8.))
             .px(rems_from_px(8.))
-            .rounded(rems_from_px(6.))
+            .rounded(rems_from_px(flint_theme::row_radius()))
             .items_center()
             .cursor_pointer()
             .text_size(rems_from_px(13.))
             .text_color(text)
-            .when(is_active, |el| el.bg(flint_theme::element()))
+            .when(is_active, |el| {
+                el.bg(flint_theme::row_selected())
+                    .hover(|s| s.bg(flint_theme::row_selected_hover()))
+            })
             .when(!is_active, |el| {
-                el.hover(|s| s.bg(flint_theme::field()))
+                el.hover(|s| s.bg(flint_theme::row_hover()))
                     .active(|s| s.bg(flint_theme::element_active()))
             })
             .child(
-                Icon::empty()
-                    .path("icons/servers.svg")
-                    .size(rems_from_px(14.))
-                    .text_color(icon_color),
+                div()
+                    .flex_none()
+                    .w(rems_from_px(15.))
+                    .flex()
+                    .justify_center()
+                    .child(icon),
             )
-            .child(div().flex_1().child("All hosts"))
+            .child(div().flex_1().min_w_0().truncate().child(label))
             // On the selected fill the dim colour falls below AA contrast.
             .child(
                 div()
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .text_color(if is_active {
                         cx.theme().muted_foreground
                     } else {
                         flint_theme::text_dim()
                     })
-                    .child(host_count.to_string()),
+                    .child(count.to_string()),
             )
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::ShowAllServers)))
+            .on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::ShowHosts(scope.clone()))),
+            )
             .into_any_element()
+    }
+
+    /// All hosts, then one row per folder.
+    fn nav_rows(&self, entries: &[ServerEntrySummary], cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let icon_color = flint_theme::muted_gray();
+        let mut groups: std::collections::BTreeMap<String, usize> = Default::default();
+        for group in entries.iter().filter_map(|e| e.group_name.clone()) {
+            *groups.entry(group).or_default() += 1;
+        }
+
+        let mut rows = vec![self.nav_row(
+            "sidebar-all-hosts",
+            Icon::empty()
+                .path("icons/servers.svg")
+                .size(rems_from_px(15.))
+                .text_color(icon_color)
+                .into_any_element(),
+            "All hosts".into(),
+            entries.len(),
+            HostScope::All,
+            cx,
+        )];
+        if !groups.is_empty() && Preferences::is_sidebar_groups_shown(cx) {
+            rows.push(section_label("Groups"));
+        }
+        if !Preferences::is_sidebar_groups_shown(cx) {
+            groups.clear();
+        }
+        for (ix, (group, count)) in groups.into_iter().enumerate() {
+            rows.push(
+                self.nav_row(
+                    ("sidebar-group", ix),
+                    Icon::empty()
+                        .path("icons/folder.svg")
+                        .size(rems_from_px(14.))
+                        .text_color(icon_color)
+                        .into_any_element(),
+                    group.clone().into(),
+                    count,
+                    HostScope::Group(group),
+                    cx,
+                ),
+            );
+        }
+        rows
+    }
+
+    /// Who is signed in, with how the last sync went as a badge on the avatar,
+    /// then feedback and settings. The avatar and the name open the account menu.
+    fn account_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let sync_state = self
+            .vault_state
+            .read(cx)
+            .manager()
+            .and_then(|vault| vault.sync_state())
+            .map(|state| (state.github_login.clone(), state.session_token.is_some()));
+        let (sync_error, picture) = {
+            let service = SyncService::global(cx).read(cx);
+            (service.sync_error.clone(), service.avatar.clone())
+        };
+        let (name, is_signed_in): (SharedString, bool) = match sync_state {
+            Some((login, is_signed_in)) => (login.into(), is_signed_in),
+            None => ("Not signed in".into(), false),
+        };
+        let initial: SharedString = avatar_initial(&name).into();
+        let badge_color = match &sync_error {
+            Some(_) => cx.theme().danger,
+            None => flint_theme::status_online(),
+        };
+        let tooltip: SharedString = match (&sync_error, is_signed_in) {
+            (_, false) => "Sign in from Settings to sync your hosts".into(),
+            (Some(error), true) => format!("Last sync failed: {error}").into(),
+            (None, true) => "Synced".into(),
+        };
+
+        let avatar = div()
+            .id("sidebar-avatar")
+            .relative()
+            .flex_none()
+            .size(rems_from_px(20.))
+            .rounded_full()
+            .bg(flint_theme::element_active())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(rems_from_px(9.))
+            .font_weight(gpui::FontWeight::SEMIBOLD)
+            .text_color(cx.theme().foreground)
+            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .map(|el| match (is_signed_in, picture.clone()) {
+                (true, Some(image)) => el.child(
+                    gpui::img(image)
+                        .size_full()
+                        .rounded_full()
+                        .object_fit(gpui::ObjectFit::Cover),
+                ),
+                (true, None) => el.child(initial),
+                (false, _) => el.child(Icon::new(IconName::User).size(rems_from_px(11.))),
+            })
+            .when(is_signed_in, |el| {
+                // A plate under the dot, not a border on it: gpui lets the
+                // dot's own colour show through a border's edge.
+                el.child(
+                    div()
+                        .absolute()
+                        .right(rems_from_px(-3.))
+                        .bottom(rems_from_px(-3.))
+                        .size(rems_from_px(9.))
+                        .rounded_full()
+                        .bg(flint_theme::pop_surface())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().size(rems_from_px(6.)).rounded_full().bg(badge_color)),
+                )
+            });
+
+        let is_open = self.is_account_menu_open;
+        let button = h_flex()
+            .id("sb-account-button")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .px(rems_from_px(6.))
+            .gap(rems_from_px(8.))
+            .items_center()
+            .rounded(rems_from_px(flint_theme::row_radius()))
+            .cursor_pointer()
+            .when(is_open, |el| el.bg(flint_theme::row_selected()))
+            .when(!is_open, |el| {
+                el.hover(|s| s.bg(flint_theme::row_hover()))
+                    .active(|s| s.bg(flint_theme::element_active()))
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    // The outside-click dismiss ran first; see `host_more_menu`.
+                    let toggled_off = this
+                        .account_menu_dismissed_at
+                        .take()
+                        .is_some_and(|at| at.elapsed() < Duration::from_millis(200));
+                    this.is_account_menu_open = !toggled_off && !this.is_account_menu_open;
+                    cx.notify();
+                }),
+            )
+            .child(avatar)
+            .child(account_name(name.clone(), is_signed_in, cx));
+
+        let row = h_flex()
+            .w_full()
+            .h(rems_from_px(32.))
+            .pr(rems_from_px(2.))
+            .gap(rems_from_px(8.))
+            .items_center()
+            .child(button)
+            .when(Preferences::is_feedback_button_shown(cx), |el| {
+                el.child(self.footer_icon_button(
+                    "sb-btn-feedback",
+                    Icon::empty().path("icons/message-square.svg"),
+                    "Send feedback",
+                    None,
+                    None,
+                    || SidebarEvent::FeedbackRequested,
+                    cx,
+                ))
+            })
+            .child(self.footer_icon_button(
+                "sb-btn-settings",
+                Icon::new(IconName::Settings),
+                "Settings",
+                Some("app.settings"),
+                shortcut_hints::key("app.settings", cx),
+                || SidebarEvent::SettingsRequested,
+                cx,
+            ));
+
+        let header: SharedString = if is_signed_in {
+            name
+        } else {
+            "Local vault".into()
+        };
+        let menu = PopoverMenu::new("sb-account-menu", is_open, row)
+            .anchor(Anchor::BottomLeft)
+            .width(Preferences::sidebar_width(cx) - 16.)
+            .items(self.account_menu_items(header, picture, is_signed_in, cx))
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.account_menu_dismissed_at = Some(Instant::now());
+                this.is_account_menu_open = false;
+                cx.notify();
+            }));
+        // The margins sit outside the menu's trigger, so the menu lines up with the row.
+        v_flex()
+            .flex_none()
+            .mx(rems_from_px(8.))
+            .my(rems_from_px(8.))
+            .child(menu)
+            .into_any_element()
+    }
+
+    fn account_menu_items(
+        &self,
+        header: SharedString,
+        picture: Option<Arc<gpui::Image>>,
+        is_signed_in: bool,
+        cx: &mut Context<Self>,
+    ) -> Vec<ContextMenuItem> {
+        let open_sync = || SidebarEvent::ShowSettingsSection(SettingsSection::Sync);
+        let mut items = vec![
+            ContextMenuItem::header("sb-account-header", header).avatar(picture),
+            self.account_menu_item(
+                "sb-account-settings",
+                "Settings",
+                "icons/settings.svg",
+                || SidebarEvent::SettingsRequested,
+                cx,
+            )
+            .bound_shortcut(keymap::label("app.settings", cx)),
+        ];
+        if is_signed_in {
+            let status = sync_status(SyncService::global(cx).read(cx));
+            items.push(
+                ContextMenuItem::new(
+                    "sb-account-sync",
+                    "Sync now",
+                    cx.listener(|this, _, _, cx| {
+                        this.is_account_menu_open = false;
+                        SyncService::global(cx).update(cx, |service, cx| service.refresh_all(cx));
+                        cx.notify();
+                    }),
+                )
+                .icon("icons/rotate-cw.svg")
+                .shortcut(status),
+            );
+        } else {
+            items.push(self.account_menu_item(
+                "sb-account-sync",
+                "Set up sync\u{2026}",
+                "icons/rotate-cw.svg",
+                open_sync,
+                cx,
+            ));
+        }
+        items.push(
+            self.account_menu_item(
+                "sb-account-lock",
+                "Lock vault",
+                "icons/lock.svg",
+                || SidebarEvent::LockRequested,
+                cx,
+            )
+            .bound_shortcut(keymap::label("app.lock", cx)),
+        );
+        items.push(ContextMenuItem::separator("sb-account-separator"));
+        items.push(self.account_menu_item(
+            "sb-account-feedback",
+            "Send feedback",
+            "icons/message-square.svg",
+            || SidebarEvent::FeedbackRequested,
+            cx,
+        ));
+        if is_signed_in {
+            // Sign-out and its confirmation live on the Sync page.
+            items.push(ContextMenuItem::separator("sb-account-separator-2"));
+            items.push(self.account_menu_item(
+                "sb-account-sign-out",
+                "Sign out\u{2026}",
+                "icons/log-out.svg",
+                open_sync,
+                cx,
+            ));
+        }
+        items
+    }
+
+    fn account_menu_item(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        icon: &'static str,
+        event: fn() -> SidebarEvent,
+        cx: &Context<Self>,
+    ) -> ContextMenuItem {
+        ContextMenuItem::new(
+            id,
+            label,
+            cx.listener(move |this, _, _, cx| {
+                this.is_account_menu_open = false;
+                cx.emit(event());
+                cx.notify();
+            }),
+        )
+        .icon(icon)
     }
 
     /// A square, quiet icon button for the footer. With `action` the tooltip
     /// also shows that action's shortcut.
+    #[allow(clippy::too_many_arguments)]
     fn footer_icon_button(
         &self,
         id: &'static str,
         icon: Icon,
         tooltip: &'static str,
-        action: Option<&'static dyn gpui::Action>,
+        command: Option<&'static str>,
         hint: Option<SharedString>,
         event: fn() -> SidebarEvent,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let hint = hint.filter(|_| shortcut_hints::is_shown(cx));
-        let muted = cx.theme().muted_foreground;
         let text = cx.theme().foreground;
         div()
             .id(id)
             .relative()
             .flex_none()
-            .size(rems_from_px(30.))
+            .size(rems_from_px(26.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded(rems_from_px(6.))
-            .text_color(muted)
+            .rounded(rems_from_px(flint_theme::row_radius()))
+            .text_color(flint_theme::text_dim())
             .cursor_pointer()
-            // The footer's plate is the field colour already.
-            .hover(move |s| s.bg(flint_theme::element()).text_color(text))
+            .hover(move |s| s.bg(flint_theme::element_hover()).text_color(text))
             .active(|s| s.bg(flint_theme::element_active()))
             .tooltip(move |window, cx| {
-                let tip = Tooltip::new(tooltip);
-                match action {
-                    Some(action) => tip.action(action, None),
-                    None => tip,
-                }
-                .build(window, cx)
+                // The app's own chord: the system keymap would print the key of
+                // the current layout ("Б" for "," on a Russian one).
+                let keys = command
+                    .and_then(|id| crate::ui::keymap::effective_keystroke(id, cx))
+                    .map(gpui_component::kbd::Kbd::new);
+                Tooltip::new(tooltip).key_binding(keys).build(window, cx)
             })
             .child(icon.size(rems_from_px(15.)))
             .when_some(hint, |el, keys| {
@@ -914,15 +1296,70 @@ impl Sidebar {
     }
 }
 
+/// The login, then the plan in dimmer text. The name gives way first.
+fn account_name(name: SharedString, is_signed_in: bool, cx: &gpui::App) -> gpui::Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .gap(rems_from_px(4.))
+        .text_size(rems_from_px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_color(if is_signed_in {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .child(name),
+        )
+        .children(account_label(is_signed_in).map(|label| {
+            div()
+                .flex_none()
+                .text_color(flint_theme::text_dim())
+                .child(format!("\u{b7} {label}"))
+        }))
+}
+
+// Becomes the real plan once the sync API has one.
+fn account_label(is_signed_in: bool) -> Option<&'static str> {
+    is_signed_in.then_some("Free")
+}
+
+/// The sync state on the right of "Sync now", as the Sync page words it.
+fn sync_status(service: &SyncService) -> SharedString {
+    match (&service.sync_error, service.is_syncing, service.last_synced) {
+        (_, true, _) => "Syncing\u{2026}".into(),
+        (Some(_), _, _) => "Failed".into(),
+        (None, _, Some(at)) => format!("Synced \u{b7} {}", crate::ui::settings::ago(at)).into(),
+        (None, _, None) => "Not synced yet".into(),
+    }
+}
+
+/// The avatar's letter: the login's first.
+fn avatar_initial(login: &str) -> String {
+    login
+        .chars()
+        .next()
+        .map(|c| c.to_uppercase().collect())
+        .unwrap_or_default()
+}
+
 impl Sidebar {
-    /// "All hosts", then the Pinned, Open and Recent sections.
+    /// The nav rows, then the Pinned, Open and Recent sections.
     fn host_list(&self, entries: &[ServerEntrySummary], cx: &mut Context<Self>) -> Vec<AnyElement> {
         let recent_limit = if Preferences::is_recent_hosts_shown(cx) {
             Preferences::recent_hosts_limit(cx)
         } else {
             0
         };
-        let pinned_ids = Preferences::pinned_hosts(cx);
+        let pinned_ids = if Preferences::is_sidebar_pinned_shown(cx) {
+            Preferences::pinned_hosts(cx)
+        } else {
+            Vec::new()
+        };
         let rows = split_rows(entries, &self.sessions, &pinned_ids, recent_limit);
         // Cmd+1 to Cmd+9 count the open rows from the top, as tab switching does.
         let session_ids: Vec<&str> = self.sessions.iter().map(|(id, _)| id.as_str()).collect();
@@ -937,7 +1374,7 @@ impl Sidebar {
         let by_id: HashMap<String, &ServerEntrySummary> =
             entries.iter().map(|e| (e.id.to_string(), e)).collect();
 
-        let mut content: Vec<AnyElement> = vec![self.all_hosts_row(entries.len(), cx)];
+        let mut content: Vec<AnyElement> = self.nav_rows(entries, cx);
         let mut ui_idx = 0usize;
 
         if !rows.pinned.is_empty() {
@@ -1001,6 +1438,7 @@ impl Sidebar {
             content.push(
                 div()
                     .h(rems_from_px(row_height(cx)))
+                    .flex_none()
                     .px(rems_from_px(8.))
                     .mt(rems_from_px(6.))
                     .flex()
@@ -1013,6 +1451,76 @@ impl Sidebar {
         }
         content
     }
+}
+
+/// "Back to hosts", then one row per settings section, styled like the host
+/// nav rows. A click leaves no ring; a keyboard focus gets a thin one.
+fn settings_nav(current: SettingsSection, cx: &mut Context<Sidebar>) -> Vec<AnyElement> {
+    let text = cx.theme().foreground;
+    let nav_row = |id: gpui::ElementId| {
+        h_flex()
+            .id(id)
+            .focusable()
+            .tab_stop(true)
+            .flex_none()
+            .h(rems_from_px(row_height(cx)))
+            .flex_none()
+            .gap(rems_from_px(8.))
+            .px(rems_from_px(8.))
+            .rounded(rems_from_px(flint_theme::row_radius()))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|s| s.border_color(flint_theme::accent()))
+            .items_center()
+            .cursor_pointer()
+            .text_size(rems_from_px(13.))
+    };
+    let back = nav_row("sidebar-settings-back".into())
+        .mb(rems_from_px(10.))
+        .text_color(cx.theme().muted_foreground)
+        .hover(move |s| s.bg(flint_theme::row_hover()).text_color(text))
+        .active(|s| s.bg(flint_theme::element_active()))
+        .child(
+            Icon::new(IconName::ChevronLeft)
+                .size(rems_from_px(14.))
+                .text_color(flint_theme::text_dim()),
+        )
+        .child("Back to hosts")
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CloseSettings)))
+        .into_any_element();
+
+    let sections = SettingsSection::all().iter().map(|&section| {
+        let is_current = section == current;
+        nav_row(("sidebar-settings-section", section as usize).into())
+            .text_color(text)
+            .when(is_current, |el| {
+                el.bg(flint_theme::row_selected())
+                    .hover(|s| s.bg(flint_theme::row_selected_hover()))
+            })
+            .when(!is_current, |el| {
+                el.hover(|s| s.bg(flint_theme::row_hover()))
+                    .active(|s| s.bg(flint_theme::element_active()))
+            })
+            .child(
+                div()
+                    .flex_none()
+                    .w(rems_from_px(15.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        section
+                            .icon()
+                            .size(rems_from_px(15.))
+                            .text_color(flint_theme::muted_gray()),
+                    ),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(section.label()))
+            .on_click(
+                cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::ShowSettingsSection(section))),
+            )
+            .into_any_element()
+    });
+    std::iter::once(back).chain(sections).collect()
 }
 
 fn row_height(cx: &gpui::App) -> f32 {
@@ -1135,10 +1643,6 @@ fn idle_subtitle(
 
 impl Render for Sidebar {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let bg = theme.sidebar;
-        let text = theme.foreground;
-
         let mut entries = self
             .vault_state
             .read(cx)
@@ -1146,90 +1650,55 @@ impl Render for Sidebar {
             .and_then(|vm| vm.list_entries().ok())
             .unwrap_or_default();
         entries.retain(|e| !crate::ui::hidden_hosts::is_hidden(e.id, cx));
-        let content = self.host_list(&entries, cx);
+        let content = match self.settings_section {
+            Some(section) => settings_nav(section, cx),
+            None => self.host_list(&entries, cx),
+        };
 
+        let offset = self.list_scroll.offset().y;
+        let is_scrolled = offset < px(0.);
+        // The settings list is short, and the handle still holds the host list's size.
+        let has_more_below =
+            self.settings_section.is_none() && offset > -self.list_scroll.max_offset().y;
         v_flex()
             .w_full()
             .flex_none()
             .h_full()
-            .bg(bg)
+            // A hairline under the title row once rows scroll beneath it.
+            .border_t(px(flint_theme::border_width()))
+            .border_color(if is_scrolled {
+                flint_theme::seam()
+            } else {
+                gpui::transparent_black()
+            })
             .child(
                 v_flex()
                     .id("sidebar-list")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.list_scroll)
+                    .border_b(px(flint_theme::border_width()))
+                    .border_color(if has_more_below {
+                        flint_theme::seam()
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .pt(rems_from_px(8.))
                     .pb(rems_from_px(4.))
                     .px(rems_from_px(8.))
+                    // Hover and selected plates never touch.
+                    .gap(rems_from_px(flint_theme::row_gap()))
                     .children(content),
             )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .mx(rems_from_px(8.))
-                    .mb(rems_from_px(8.))
-                    .p(rems_from_px(2.))
-                    .gap(rems_from_px(2.))
-                    .items_center()
-                    .rounded(rems_from_px(8.))
-                    .bg(flint_theme::field())
-                    .child(
-                        h_flex()
-                            .id("sb-btn-new-host")
-                            .relative()
-                            .flex_1()
-                            .h(rems_from_px(30.))
-                            .px(rems_from_px(10.))
-                            .gap(rems_from_px(6.))
-                            .items_center()
-                            .justify_center()
-                            .rounded(rems_from_px(6.))
-                            .text_size(rems_from_px(13.))
-                            .text_color(text)
-                            .cursor_pointer()
-                            .hover(|s| s.bg(flint_theme::element()))
-                            .active(|s| s.bg(flint_theme::element_active()))
-                            .child(Icon::new(IconName::Plus).size(rems_from_px(13.)))
-                            .child(div().child("New host"))
-                            .when_some(
-                                shortcut_hints::key("app.new_host", cx)
-                                    .filter(|_| shortcut_hints::is_shown(cx)),
-                                |el, hint| el.child(shortcut_hints::corner_badge(hint)),
-                            )
-                            .on_click(
-                                cx.listener(|_, _, _, cx| {
-                                    cx.emit(SidebarEvent::AddServerRequested)
-                                }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(1.))
-                            .h(rems_from_px(16.))
-                            .mx(rems_from_px(2.))
-                            .bg(flint_theme::border()),
-                    )
-                    .when(Preferences::is_feedback_button_shown(cx), |el| {
-                        el.child(self.footer_icon_button(
-                            "sb-btn-feedback",
-                            Icon::empty().path("icons/message-square.svg"),
-                            "Send feedback",
-                            None,
-                            None,
-                            || SidebarEvent::FeedbackRequested,
-                            cx,
-                        ))
-                    })
-                    .child(self.footer_icon_button(
-                        "sb-btn-settings",
-                        Icon::new(IconName::Settings),
-                        "Settings",
-                        Some(&ToggleSettings),
-                        shortcut_hints::key("app.settings", cx),
-                        || SidebarEvent::SettingsRequested,
-                        cx,
-                    )),
-            )
+            // Esc from a focused settings row goes back, as it does from the page.
+            .when(self.settings_section.is_some(), |el| {
+                el.key_context("Settings").on_action(cx.listener(
+                    |_, _: &crate::ui::settings::view::CloseSettings, _, cx| {
+                        cx.emit(SidebarEvent::CloseSettings)
+                    },
+                ))
+            })
+            .child(self.account_row(cx))
     }
 }
 

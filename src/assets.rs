@@ -3,8 +3,11 @@ use std::borrow::Cow;
 
 #[derive(rust_embed::RustEmbed)]
 #[folder = "assets"]
-// The app icon is for the bundle and the .exe, the running app never loads it.
-#[exclude = "app-icon/*"]
+// The big app icons are for the bundle and the .exe. The lock screen mark loads the 512px one.
+#[exclude = "app-icon/icon.png"]
+#[exclude = "app-icon/icon@2x.png"]
+// Built-in themes are compiled in with `include_str!` by `theme::files`.
+#[exclude = "themes/*"]
 struct AppAssets;
 
 pub struct Assets;

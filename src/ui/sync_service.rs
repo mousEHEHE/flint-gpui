@@ -18,6 +18,7 @@ use crate::account::flow::{
 };
 use crate::account::team::{self, TeamError, TeamKeys};
 use crate::account::{self, AccountError, Api, GitHubStep, OAuthError};
+use crate::avatar;
 use crate::preferences::Preferences;
 use crate::ui::VaultState;
 use crate::vault::sync::{
@@ -49,6 +50,10 @@ pub enum SignIn {
 
 pub struct SyncService {
     vault_state: Entity<VaultState>,
+    /// The signed-in login's GitHub picture, once it is loaded.
+    pub avatar: Option<Arc<gpui::Image>>,
+    avatar_login: Option<String>,
+    is_avatar_loading: bool,
     pub sign_in: SignIn,
     pub sign_in_error: Option<String>,
     is_cancelled: Arc<AtomicBool>,
@@ -196,6 +201,7 @@ impl SyncService {
 
     fn new(vault_state: Entity<VaultState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&vault_state, |this, vault_state, cx| {
+            this.refresh_avatar(cx);
             let is_unlocked = vault_state.read(cx).manager().is_some();
             let just_unlocked = is_unlocked && !this.was_unlocked;
             this.was_unlocked = is_unlocked;
@@ -245,6 +251,9 @@ impl SyncService {
 
         Self {
             vault_state,
+            avatar: None,
+            avatar_login: None,
+            is_avatar_loading: false,
             sign_in: SignIn::Idle,
             sign_in_error: None,
             is_cancelled: Arc::new(AtomicBool::new(false)),
@@ -266,6 +275,65 @@ impl SyncService {
             team_notice: None,
             join_requests: BTreeMap::new(),
         }
+    }
+
+    /// Follow the signed-in login: drop the old picture, show the one on disk
+    /// at once, and fetch a new one when it is missing or old.
+    fn refresh_avatar(&mut self, cx: &mut Context<Self>) {
+        let wanted = self
+            .vault_state
+            .read(cx)
+            .manager()
+            .and_then(|vault| vault.sync_state())
+            .filter(|state| state.session_token.is_some())
+            .map(|state| state.github_login.to_ascii_lowercase())
+            .filter(|login| avatar::is_valid_login(login));
+        if wanted == self.avatar_login {
+            return;
+        }
+        self.avatar = None;
+        self.avatar_login = wanted.clone();
+        cx.notify();
+        if let Some(login) = wanted {
+            self.load_avatar(login, cx);
+        }
+    }
+
+    // The first fetch can fail with the network still down; the server
+    // answering is the sign to try again.
+    fn retry_avatar(&mut self, cx: &mut Context<Self>) {
+        if self.avatar.is_some() || self.is_avatar_loading {
+            return;
+        }
+        if let Some(login) = self.avatar_login.clone() {
+            self.load_avatar(login, cx);
+        }
+    }
+
+    fn load_avatar(&mut self, login: String, cx: &mut Context<Self>) {
+        self.is_avatar_loading = true;
+        cx.spawn(async move |this, cx| {
+            let name = login.clone();
+            let cached = in_background(move || avatar::read_cache(&name))
+                .recv()
+                .await
+                .ok()
+                .flatten();
+            let is_stale = cached.as_ref().is_none_or(|cached| cached.is_stale);
+            if let Some(cached) = cached {
+                show_avatar(&this, cx, &login, cached.image);
+            }
+            if is_stale {
+                let name = login.clone();
+                match in_background(move || avatar::fetch(&name)).recv().await {
+                    Ok(Ok(image)) => show_avatar(&this, cx, &login, image),
+                    Ok(Err(e)) => tracing::debug!(?e, "could not fetch the avatar"),
+                    Err(_) => {}
+                }
+            }
+            let _ = this.update(cx, |this, _| this.is_avatar_loading = false);
+        })
+        .detach();
     }
 
     fn tick(&mut self, cx: &mut Context<Self>) {
@@ -420,6 +488,7 @@ impl SyncService {
                 self.sync_error = None;
                 self.retry_after = None;
                 self.last_synced = Some(Instant::now());
+                self.retry_avatar(cx);
                 if was_team_check && self.is_settling {
                     self.settle(cx);
                 }
@@ -1042,6 +1111,20 @@ fn sentence(reason: &str) -> String {
         first.make_ascii_uppercase();
     }
     text + "."
+}
+
+fn show_avatar(
+    this: &gpui::WeakEntity<SyncService>,
+    cx: &mut gpui::AsyncApp,
+    login: &str,
+    image: Arc<gpui::Image>,
+) {
+    let _ = this.update(cx, |this, cx| {
+        if this.avatar_login.as_deref() == Some(login) {
+            this.avatar = Some(image);
+            cx.notify();
+        }
+    });
 }
 
 fn set_has_account(cx: &mut App) {

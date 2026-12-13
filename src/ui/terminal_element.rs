@@ -970,8 +970,8 @@ impl Element for TerminalElement {
                         }
                     })
                     .collect();
-                // The whole element is already filled with the default background
-                // before painting (see `paint`), so those runs would be redundant quads.
+                // The terminal block fills the pane under the element, so the
+                // default background's runs would double it.
                 let bg_rects: Vec<LayoutRect> = grid
                     .bg_rects
                     .into_iter()
@@ -1148,7 +1148,7 @@ impl Element for TerminalElement {
             });
         });
 
-        window.paint_quad(fill(bounds, layout.colors.bg));
+        // The terminal block under the element already paints the pane.
 
         let origin = bounds.origin;
         let cell_width = layout.cell_width;

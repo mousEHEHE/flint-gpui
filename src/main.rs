@@ -11,6 +11,7 @@ use gpui_component::{theme::ThemeMode, Root};
 mod app_discovery;
 mod assets;
 mod authorized_keys;
+mod avatar;
 mod file_associations;
 mod file_edit;
 mod file_open;
@@ -53,6 +54,7 @@ fn main() {
             // there and is not compiled in a second time.
             let fonts = [
                 "fonts/CascadiaCode.ttf",
+                "fonts/FlintMono.ttf",
                 "fonts/CaskaydiaMonoNerdFontMono.ttf",
             ]
             .map(|path| {
@@ -76,6 +78,7 @@ fn main() {
             let theme_preference = prefs.theme;
             cx.set_global(prefs);
             crate::ui::keymap::apply(cx);
+            theme::init(cx);
             theme::apply_preference(theme_preference, None, cx);
 
             let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
@@ -86,7 +89,8 @@ fn main() {
                     titlebar: Some(TitlebarOptions {
                         title: Some("flint".into()),
                         appears_transparent: true,
-                        traffic_light_position: None,
+                        // Centred in the 44px title row, as the hosts screen draws it.
+                        traffic_light_position: Some(gpui::point(px(18.), px(15.))),
                     }),
                     // macOS: a movable window makes the native title bar drag-track
                     // every click in its strip before delivering it, which lags the
@@ -96,6 +100,7 @@ fn main() {
                     // because the platform maps it to a caption hit-test, and gpui
                     // skips that mapping when the window is not movable.
                     is_movable: !cfg!(target_os = "macos"),
+                    window_background: theme::window_background(cx),
                     ..Default::default()
                 },
                 |window, cx| {
@@ -122,8 +127,16 @@ fn main() {
                     // gpui defaults every line box to 1.618x the font size, which
                     // makes rows a third taller than the text needs. The whole UI
                     // is chrome, not prose, so it inherits a tight line box here.
+                    // Root paints the theme background under everything; where
+                    // the window can blur, `RootView` paints `theme::root_fill`.
                     cx.new(|cx| {
-                        Root::new(AnyView::from(view), window, cx).line_height(relative(1.3))
+                        let root =
+                            Root::new(AnyView::from(view), window, cx).line_height(relative(1.3));
+                        if theme::can_blur() {
+                            root.bg(gpui::transparent_black())
+                        } else {
+                            root
+                        }
                     })
                 },
             )

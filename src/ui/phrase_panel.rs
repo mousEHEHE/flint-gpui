@@ -30,12 +30,16 @@ fn word_cell(number: usize, word: &str, theme: &Theme) -> impl IntoElement {
             div()
                 .w(rems_from_px(18.))
                 .flex_none()
-                .text_xs()
+                .text_size(rems_from_px(11.))
                 .text_right()
                 .text_color(theme.muted_foreground)
                 .child(number.to_string()),
         )
-        .child(div().font_family("Cascadia Code").child(word.to_string()))
+        .child(
+            div()
+                .font_family(crate::theme::mono_font())
+                .child(word.to_string()),
+        )
 }
 
 fn word_grid(phrase: &str, theme: &Theme) -> impl IntoElement {
@@ -56,9 +60,11 @@ fn word_grid(phrase: &str, theme: &Theme) -> impl IntoElement {
     v_flex()
         .p(rems_from_px(12.))
         .gap(rems_from_px(6.))
-        .rounded_md()
-        .bg(theme.muted)
-        .text_sm()
+        .rounded(rems_from_px(crate::theme::control_radius()))
+        .border_1()
+        .border_color(crate::theme::border())
+        .bg(crate::theme::field())
+        .text_size(rems_from_px(13.))
         .children(rows)
 }
 

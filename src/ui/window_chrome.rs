@@ -1,13 +1,16 @@
 use gpui::prelude::*;
-use gpui::{div, Div, ElementId, Stateful, Window, WindowControlArea};
+use gpui::{div, px, App, ClickEvent, Div, ElementId, Stateful, Window, WindowControlArea};
+use gpui_component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, IconName};
 
-#[cfg(not(target_os = "macos"))]
-use gpui_component::{h_flex, Icon, IconName};
-
-use crate::ui::rems_from_px;
+use crate::preferences::Preferences;
+use crate::ui::update_service::{Download, UpdateService};
+use crate::ui::{keymap, rems_from_px, shortcut_hints};
 
 /// Height of the title bar strip, on the main screen and the lock screens.
-pub const TITLE_BAR_HEIGHT: gpui::Rems = rems_from_px(32.);
+/// `main` centres the traffic lights in it.
+pub const TITLE_BAR_HEIGHT: gpui::Rems = rems_from_px(44.);
+
+type ClickHandler = Box<dyn Fn(&ClickEvent, &mut Window, &mut App) + 'static>;
 
 /// An empty strip that moves the window when dragged. It grows to fill the
 /// row it sits in.
@@ -41,6 +44,7 @@ pub fn window_controls(window: &Window) -> Div {
     let hover_bg = crate::theme::element_hover();
     let active_bg = crate::theme::element_active();
     let close_bg = crate::theme::red_error();
+    let close_text = crate::theme::window_close_text();
     let is_max = window.is_maximized();
 
     let btn = move |id: &'static str, icon: IconName, area: WindowControlArea, is_close: bool| {
@@ -56,7 +60,7 @@ pub fn window_controls(window: &Window) -> Div {
             .window_control_area(area)
             .child(Icon::new(icon).size(rems_from_px(12.)));
         if is_close {
-            button.hover(move |s| s.bg(close_bg).text_color(gpui::white()))
+            button.hover(move |s| s.bg(close_bg).text_color(close_text))
         } else {
             button
                 .hover(move |s| s.bg(hover_bg).text_color(text))
@@ -107,7 +111,7 @@ pub fn window_controls(window: &Window) -> Div {
 /// The title bar of the lock screens: nothing to show, but the window still
 /// has to move, and on Windows/Linux it still needs its buttons.
 pub fn bare_title_bar(window: &Window) -> Div {
-    let bar = gpui_component::h_flex()
+    let bar = h_flex()
         .flex_none()
         .w_full()
         .h(TITLE_BAR_HEIGHT)
@@ -121,4 +125,197 @@ pub fn bare_title_bar(window: &Window) -> Div {
     let _ = window;
 
     bar
+}
+
+/// The start of the leftmost title row: room for the traffic lights, then the
+/// sidebar button.
+pub fn title_leading(window: &Window, cx: &App, on_toggle_sidebar: ClickHandler) -> Div {
+    #[cfg(target_os = "macos")]
+    let left_pad = if window.is_fullscreen() {
+        px(8.)
+    } else {
+        px(84.)
+    };
+    #[cfg(not(target_os = "macos"))]
+    let left_pad = {
+        let _ = window;
+        px(6.)
+    };
+    h_flex()
+        .flex_none()
+        .h_full()
+        .pl(left_pad)
+        .gap(rems_from_px(8.))
+        .items_center()
+        .child(sidebar_toggle(cx, on_toggle_sidebar))
+        .when(cfg!(not(target_os = "macos")), |row| {
+            row.child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child("Flint"),
+            )
+        })
+}
+
+fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
+    let tooltip = if Preferences::is_sidebar_shown(cx) {
+        keymap::with_label("Hide sidebar", "app.toggle_sidebar", cx)
+    } else {
+        keymap::with_label("Show sidebar", "app.toggle_sidebar", cx)
+    };
+    let hint =
+        shortcut_hints::key("app.toggle_sidebar", cx).filter(|_| shortcut_hints::is_shown(cx));
+    let text = cx.theme().foreground;
+    div()
+        .id("titlebar-sidebar-toggle")
+        .flex_none()
+        .h(rems_from_px(24.))
+        .min_w(rems_from_px(24.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(6.))
+        .text_color(cx.theme().muted_foreground)
+        .cursor_pointer()
+        .hover(move |s| s.bg(crate::theme::row_hover()).text_color(text))
+        .active(|s| s.bg(crate::theme::element_active()))
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        .child(match hint {
+            Some(hint) => shortcut_hints::badge(hint).into_any_element(),
+            None => Icon::empty()
+                .path("icons/panel-left.svg")
+                .size(rems_from_px(16.))
+                .into_any_element(),
+        })
+        .on_click(on_click)
+}
+
+/// The command palette's trigger, drawn as a search field. It takes the
+/// width its parent gives it.
+pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
+    let text_muted = cx.theme().muted_foreground;
+    let text_dim = crate::theme::text_dim();
+    let field = crate::theme::field();
+    let chip = keymap::label("app.command_palette", cx).map(|keys| {
+        if shortcut_hints::is_shown(cx) {
+            return shortcut_hints::badge(keys).into_any_element();
+        }
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .h(rems_from_px(18.))
+            .px(rems_from_px(5.))
+            .rounded(rems_from_px(4.))
+            .bg(field)
+            .text_size(rems_from_px(10.5))
+            .text_color(text_dim)
+            .child(keys)
+            .into_any_element()
+    });
+    h_flex()
+        .id("titlebar-palette-trigger")
+        .h(rems_from_px(28.))
+        .min_w(rems_from_px(160.))
+        .pl(rems_from_px(10.))
+        .pr(rems_from_px(4.))
+        .gap(rems_from_px(8.))
+        .items_center()
+        .rounded(rems_from_px(crate::theme::row_radius()))
+        .bg(field)
+        .text_size(rems_from_px(12.5))
+        .text_color(text_muted)
+        .cursor_pointer()
+        .hover(|s| s.bg(crate::theme::element_hover()))
+        .active(|s| s.bg(crate::theme::element_active()))
+        .child(
+            Icon::new(IconName::Search)
+                .size(rems_from_px(13.))
+                .text_color(text_muted),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child("Search hosts, snippets and commands"),
+        )
+        .children(chip)
+        .on_click(on_click)
+}
+
+/// A chip that offers the update, or tells how its download goes. `None`
+/// when there is nothing newer.
+pub fn update_mark(cx: &App, on_click: ClickHandler) -> Option<Stateful<Div>> {
+    let service = UpdateService::global(cx).read(cx);
+    let version = &service.release.as_ref()?.version;
+    let theme = cx.theme();
+    let danger = theme.danger;
+    let soft = (
+        crate::theme::accent_soft(),
+        theme.primary,
+        crate::theme::accent_soft_press(),
+    );
+    // (label, icon, (fill, text, hover fill))
+    let (text, icon, (bg, fg, hover_bg)) = match service.download {
+        Download::Running { percent } => (
+            format!("Downloading {percent}%"),
+            "icons/download.svg",
+            soft,
+        ),
+        Download::Installing => ("Installing\u{2026}".into(), "icons/download.svg", soft),
+        // The one state that waits for the user, so it is the loud one.
+        Download::Installed { .. } => (
+            "Restart to update".into(),
+            "icons/rotate-cw.svg",
+            (theme.primary, theme.primary_foreground, theme.primary_hover),
+        ),
+        Download::Failed(_) | Download::Done { .. } => (
+            "Update failed".into(),
+            "icons/download.svg",
+            (danger.opacity(0.16), danger, danger.opacity(0.24)),
+        ),
+        Download::Idle => (format!("Update {version}"), "icons/download.svg", soft),
+    };
+    let progress = match service.download {
+        Download::Running { percent } => Some(f32::from(percent) / 100.),
+        _ => None,
+    };
+
+    Some(
+        h_flex()
+            .id("titlebar-update")
+            .flex_none()
+            .relative()
+            .overflow_hidden()
+            .h(rems_from_px(22.))
+            .px(rems_from_px(8.))
+            .gap(rems_from_px(4.))
+            .items_center()
+            .rounded(rems_from_px(4.))
+            .bg(bg)
+            .text_size(rems_from_px(11.))
+            .text_color(fg)
+            .cursor_pointer()
+            .hover(move |s| s.bg(hover_bg))
+            // The chip fills up as the download goes.
+            .children(progress.map(|done| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(gpui::relative(done))
+                    .bg(crate::theme::accent_soft_press())
+            }))
+            .child(
+                Icon::empty()
+                    .path(icon)
+                    .size(rems_from_px(11.))
+                    .text_color(fg),
+            )
+            .child(text)
+            .on_click(on_click),
+    )
 }

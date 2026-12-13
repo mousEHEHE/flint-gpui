@@ -2,10 +2,9 @@
 //! sent to the sync server under the signed-in account.
 
 use gpui::prelude::*;
-use gpui::{div, Context, Entity, EventEmitter, SharedString, Window};
+use gpui::{div, Context, Entity, EventEmitter, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
-    dialog::DialogHeader,
     h_flex,
     input::{Enter, Textarea, TextareaState},
     v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
@@ -14,8 +13,8 @@ use gpui_component::{
 use crate::account::api::FeedbackKind;
 use crate::account::{Api, ApiError};
 use crate::theme;
-use crate::ui::rems_from_px;
 use crate::ui::VaultState;
+use crate::ui::{controls, rems_from_px};
 
 /// The server takes at most this many characters.
 const MAX_MESSAGE_CHARS: usize = 4000;
@@ -120,54 +119,28 @@ impl FeedbackView {
     }
 }
 
-/// Bug, Idea or Other as one segmented control, like the layout switch in
-/// the session header.
+/// Bug, Idea or Other as one segmented control.
 fn kind_switch(selected: FeedbackKind, cx: &mut Context<FeedbackView>) -> impl IntoElement {
-    let fg = cx.theme().foreground;
-    let kinds = [
-        (FeedbackKind::Bug, "Bug"),
-        (FeedbackKind::Idea, "Idea"),
-        (FeedbackKind::Other, "Other"),
-    ];
-    h_flex()
-        .flex_none()
-        .p(rems_from_px(2.))
-        .gap(rems_from_px(2.))
-        .rounded(rems_from_px(7.))
-        .bg(theme::field())
-        .children(kinds.into_iter().map(|(kind, label)| {
-            let is_selected = selected == kind;
-            div()
-                .id(SharedString::from(format!("feedback-kind-{label}")))
-                // A tab stop: Enter or Space on it picks it, as the buttons
-                // this replaced did.
-                .focusable()
-                .tab_stop(true)
-                .h(rems_from_px(24.))
-                .px(rems_from_px(10.))
-                .flex()
-                .items_center()
-                .rounded(rems_from_px(5.))
-                .border_1()
-                .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.border_color(theme::accent()))
-                .text_size(rems_from_px(12.5))
-                .cursor_pointer()
-                .when(is_selected, |el| el.bg(theme::element()).text_color(fg))
-                .when(!is_selected, |el| {
-                    el.text_color(theme::text_dim())
-                        .hover(move |s| s.text_color(fg))
-                })
-                .child(label)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.kind = kind;
-                    this.message.update(cx, |state, cx| {
-                        state.set_placeholder(placeholder(kind), window, cx);
-                        state.focus(window, cx);
-                    });
-                    cx.notify();
-                }))
-        }))
+    let view = cx.entity();
+    controls::segmented(
+        "feedback-kind",
+        vec![
+            (FeedbackKind::Bug, "Bug".into()),
+            (FeedbackKind::Idea, "Idea".into()),
+            (FeedbackKind::Other, "Other".into()),
+        ],
+        Some(selected),
+        move |kind, window, cx| {
+            view.update(cx, |this, cx| {
+                this.kind = kind;
+                this.message.update(cx, |state, cx| {
+                    state.set_placeholder(placeholder(kind), window, cx);
+                    state.focus(window, cx);
+                });
+                cx.notify();
+            });
+        },
+    )
 }
 
 /// What to write differs by kind, so the empty field asks for the right thing.
@@ -192,17 +165,9 @@ fn send_problem(error: &ApiError) -> String {
 impl Render for FeedbackView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let (fg, muted_fg, danger, success) = (
-            theme.foreground,
-            theme.muted_foreground,
-            theme.danger,
-            theme.success,
-        );
+        let (danger, success) = (theme.danger, theme.success);
         let close = |label: &'static str, cx: &mut Context<Self>| {
-            Button::new("feedback-close")
-                .small()
-                .ghost()
-                .child(label)
+            controls::quiet_button("feedback-close", label)
                 .on_click(cx.listener(|_, _, _, cx| cx.emit(FeedbackEvent::Closed)))
         };
 
@@ -215,41 +180,29 @@ impl Render for FeedbackView {
                     cx.stop_propagation();
                 }
             }))
-            .child(
-                DialogHeader::new().child(
-                    div()
-                        .text_size(rems_from_px(15.))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(fg)
-                        .child("Write to the developer"),
-                ),
-            );
+            .child(controls::dialog_title("Write to the developer"));
 
         if self.session_token(cx).is_none() {
             return body
-                .child(div().text_size(rems_from_px(13.)).text_color(muted_fg).child(
+                .child(controls::status_line(
                     "Messages are sent from your sync account. Sign in under Settings, Sync first.",
+                    theme::muted_gray(),
                 ))
-                .child(h_flex().justify_end().child(close("Close", cx)));
+                .child(controls::dialog_footer(div(), close("Close", cx)));
         }
         if matches!(self.status, Status::Sent) {
             return body
-                .child(
-                    div()
-                        .text_size(rems_from_px(13.))
-                        .text_color(success)
-                        .child("Sent. Thank you."),
-                )
-                .child(h_flex().justify_end().child(close("Close", cx)));
+                .child(controls::status_line("Sent. Thank you.", success))
+                .child(controls::dialog_footer(div(), close("Close", cx)));
         }
 
         let is_sending = matches!(self.status, Status::Sending);
 
         let note = match &self.status {
-            Status::Failed(problem) => div().text_color(danger).child(problem.clone()),
-            _ => div()
-                .text_color(theme::text_dim())
-                .child("Sent with your GitHub login, the app version and your OS."),
+            Status::Failed(problem) => controls::status_line(problem.clone(), danger),
+            _ => controls::description_text(
+                "Sent with your GitHub login, the app version and your OS.",
+            ),
         };
         let send_keys = if cfg!(target_os = "macos") {
             "\u{2318}\u{21b5}"
@@ -258,29 +211,31 @@ impl Render for FeedbackView {
         };
 
         body.child(h_flex().child(kind_switch(self.kind, cx)))
-            .child(Textarea::new(&self.message).h(rems_from_px(160.)))
             .child(
-                h_flex()
-                    .pt(rems_from_px(12.))
-                    .gap(rems_from_px(8.))
-                    .border_t_1()
-                    .border_color(theme::border())
-                    .child(note.flex_1().min_w_0().text_size(rems_from_px(11.5)))
-                    .child(close("Cancel", cx).disabled(is_sending))
+                v_flex()
+                    .gap(rems_from_px(6.))
                     .child(
-                        Button::new("feedback-send")
-                            .small()
-                            .primary()
-                            .child(
-                                h_flex()
-                                    .gap(rems_from_px(6.))
-                                    .child("Send")
-                                    .child(div().opacity(0.6).child(send_keys)),
-                            )
-                            .loading(is_sending)
-                            .disabled(is_sending)
-                            .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
-                    ),
+                        Textarea::new(&self.message)
+                            .h(rems_from_px(160.))
+                            .bg(theme::field()),
+                    )
+                    .child(note),
             )
+            .child(controls::dialog_footer(
+                close("Cancel", cx).disabled(is_sending),
+                Button::new("feedback-send")
+                    .small()
+                    .primary()
+                    .h(controls::button_height())
+                    .child(
+                        h_flex()
+                            .gap(rems_from_px(6.))
+                            .child("Send")
+                            .child(div().opacity(0.6).child(send_keys)),
+                    )
+                    .loading(is_sending)
+                    .disabled(is_sending)
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+            ))
     }
 }

@@ -3,8 +3,8 @@ use gpui::{div, AnyElement, App, Context, Entity, FocusHandle, Focusable, Window
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState, Textarea, TextareaState},
-    ActiveTheme as _, Disableable as _, Icon, Selectable as _,
+    input::{InputEvent, InputState, Textarea, TextareaState},
+    ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
 };
 use secrecy::SecretString;
 use zeroize::Zeroizing;
@@ -12,7 +12,7 @@ use zeroize::Zeroizing;
 use crate::preferences::{Preferences, RememberUnlock};
 use crate::touch_id::{self, TouchIdError, METHOD_NAME};
 use crate::ui::rems_from_px;
-use crate::ui::{lock_screen, VaultState};
+use crate::ui::{controls, lock_screen, VaultState};
 
 const RECOVERY_WORD_COUNT: usize = 24;
 
@@ -89,6 +89,8 @@ pub struct UnlockView {
     confirm_password: Entity<InputState>,
     delete_word: Entity<InputState>,
     error: Option<String>,
+    /// The wrong password shows as a red field border, not as text.
+    is_password_wrong: bool,
     /// Asked of the system each time the screen shows, not on every frame.
     is_touch_id_available: bool,
     /// The "next time" box under the password, shown while the setting is off.
@@ -138,10 +140,16 @@ impl UnlockView {
             &password,
             window,
             |this, _, event: &InputEvent, window, cx| {
-                if matches!(event, InputEvent::PressEnter { .. })
-                    && matches!(this.step, Step::PasswordForm)
-                {
-                    this.submit_password(window, cx);
+                match event {
+                    InputEvent::PressEnter { .. } if matches!(this.step, Step::PasswordForm) => {
+                        this.submit_password(window, cx)
+                    }
+                    // The button look and the red border follow what is typed.
+                    InputEvent::Change => {
+                        this.is_password_wrong = false;
+                        cx.notify();
+                    }
+                    _ => {}
                 }
             },
         )
@@ -186,6 +194,7 @@ impl UnlockView {
             confirm_password,
             delete_word,
             error: None,
+            is_password_wrong: false,
             is_touch_id_available: touch_id::is_available(),
             // Off by default so an opt-out in Settings is never undone.
             is_touch_id_wanted: false,
@@ -271,10 +280,13 @@ impl UnlockView {
     pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.step = Step::PasswordForm;
         self.error = None;
+        self.is_password_wrong = false;
         self.is_touch_id_offer_waiting = false;
         // A tick from an earlier unlock would turn the feature back on after the
         // user turned it off in Settings.
         self.is_touch_id_wanted = false;
+        self.password
+            .update(cx, |state, cx| state.set_masked(true, window, cx));
         self.phrase_input
             .update(cx, |state, cx| state.set_value("", window, cx));
         for input in [
@@ -290,6 +302,7 @@ impl UnlockView {
 
     fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let pw = self.password.read(cx).value().to_string();
+        self.is_password_wrong = false;
 
         if pw.is_empty() {
             self.error = Some("Password cannot be empty.".into());
@@ -331,7 +344,7 @@ impl UnlockView {
                 }
                 Err(crate::vault::VaultError::InvalidPassword) => {
                     this.step = Step::PasswordForm;
-                    this.error = Some("Incorrect password.".into());
+                    this.is_password_wrong = true;
                     this.password
                         .update(cx, |state, cx| state.focus(window, cx));
                     cx.notify();
@@ -351,6 +364,7 @@ impl UnlockView {
     fn unlock_with_touch_id(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.step = Step::TouchIdWorking;
         self.error = None;
+        self.is_password_wrong = false;
         cx.notify();
 
         let parent = touch_id::parent_window(window);
@@ -532,18 +546,31 @@ impl UnlockView {
         }
     }
 
-    fn render_password_form(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn show_recovery_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(self.step, Step::PasswordForm) {
+            return;
+        }
+        self.step = Step::RecoveryForm;
+        self.error = None;
+        self.phrase_input
+            .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    fn render_password_form(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let can_use_touch_id = self.can_use_touch_id(cx);
+        let is_ready = !self.password.read(cx).value().is_empty();
+        let danger = cx.theme().danger;
         lock_screen::column()
-            .child(lock_screen::header("Unlock vault", None, cx))
+            .child(lock_screen::header("Welcome back", None, cx))
             .child(
                 h_flex()
                     .gap(rems_from_px(6.))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.password).mask_toggle()),
+                        div().flex_1().min_w_0().child(
+                            lock_screen::field(&self.password, true, window, cx)
+                                .when(self.is_password_wrong, |el| el.border_color(danger)),
+                        ),
                     )
                     .when(can_use_touch_id, |el| {
                         el.child(
@@ -560,7 +587,7 @@ impl UnlockView {
                             touch_id_button()
                                 .selected(self.is_touch_id_wanted)
                                 .when(self.is_touch_id_wanted, |button| {
-                                    button.text_color(cx.theme().primary)
+                                    button.text_color(crate::theme::accent())
                                 })
                                 .tooltip(if self.is_touch_id_wanted {
                                     format!("{METHOD_NAME} will open the vault next time. Click to cancel.")
@@ -576,28 +603,73 @@ impl UnlockView {
             )
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(
-                Button::new("unlock-vault")
-                    .primary()
+                lock_screen::submit_button("unlock-vault", is_ready)
                     .child(lock_screen::enter_label("Unlock"))
-                    .on_click(cx.listener(|this, _, window, cx| this.submit_password(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        if matches!(this.step, Step::PasswordForm) {
+                            this.submit_password(window, cx);
+                        }
+                    })),
             )
-            .child(lock_screen::links().child(
-                lock_screen::link("to-recovery", "Forgot password? Use recovery phrase").on_click(
+            .into_any_element()
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let links = match self.step {
+            Step::PasswordForm => vec![lock_screen::footer_link(
+                "to-recovery",
+                "Forgot password?",
+                "Use recovery phrase",
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.show_recovery_form(window, cx)))],
+            Step::RecoveryForm => vec![
+                lock_screen::footer_link("back-to-pw", "Back to", "password unlock").on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.step = Step::PasswordForm;
+                        this.error = None;
+                        this.password
+                            .update(cx, |state, cx| state.focus(window, cx));
+                        cx.notify();
+                    }),
+                ),
+                lock_screen::footer_link(
+                    "to-delete-vault",
+                    "Lost the recovery phrase too?",
+                    "Delete this vault",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.step = Step::DeleteForm;
+                    this.error = None;
+                    this.delete_word
+                        .update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                })),
+            ],
+            Step::DeleteForm => vec![
+                lock_screen::footer_link("delete-vault-cancel", "", "Cancel").on_click(
                     cx.listener(|this, _, window, cx| {
                         this.step = Step::RecoveryForm;
                         this.error = None;
+                        this.delete_word
+                            .update(cx, |state, cx| state.set_value("", window, cx));
                         this.phrase_input
                             .update(cx, |state, cx| state.focus(window, cx));
                         cx.notify();
                     }),
                 ),
-            ))
-            .into_any_element()
+            ],
+            _ => return None,
+        };
+        Some(lock_screen::footer(links))
     }
 
-    fn render_recovery_form(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_recovery_form(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let problem = self.recovery_problem(cx);
+        let is_ready = [&self.new_password, &self.confirm_password]
+            .iter()
+            .all(|input| !input.read(cx).value().is_empty())
+            && !self.phrase_input.read(cx).value().is_empty();
         let word_count = recovery_word_count(self.phrase_input.read(cx).value().as_ref());
         let word_count_color = if word_count == RECOVERY_WORD_COUNT {
             theme.success
@@ -616,53 +688,35 @@ impl UnlockView {
                 Some("Enter your 24-word recovery phrase and choose a new password."),
                 cx,
             ))
-            .child(Textarea::new(&self.phrase_input).h(rems_from_px(72.)))
+            .child(
+                lock_screen::field_box(&self.phrase_input, window, cx)
+                    .h(rems_from_px(72.))
+                    .items_start()
+                    .child(
+                        Textarea::new(&self.phrase_input)
+                            .appearance(false)
+                            .px_0()
+                            .h_full(),
+                    ),
+            )
             .child(lock_screen::note(
                 format!("{word_count} / {RECOVERY_WORD_COUNT} words"),
                 word_count_color,
             ))
-            .child(Input::new(&self.new_password).mask_toggle())
-            .child(Input::new(&self.confirm_password).mask_toggle())
+            .child(lock_screen::field(&self.new_password, true, window, cx))
+            .child(lock_screen::field(&self.confirm_password, true, window, cx))
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .children(hint.map(|hint| lock_screen::note(hint, theme.muted_foreground)))
             .child(
-                Button::new("recover")
-                    .primary()
+                lock_screen::submit_button("recover", is_ready)
                     .child(lock_screen::enter_label("Recover"))
                     .disabled(problem.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.submit_recovery(cx))),
             )
-            .child(
-                lock_screen::links()
-                    .child(
-                        lock_screen::link("back-to-pw", "Back to password unlock").on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.step = Step::PasswordForm;
-                                this.error = None;
-                                this.password
-                                    .update(cx, |state, cx| state.focus(window, cx));
-                                cx.notify();
-                            }),
-                        ),
-                    )
-                    .child(
-                        lock_screen::link(
-                            "to-delete-vault",
-                            "Lost the recovery phrase too? Delete this vault",
-                        )
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.step = Step::DeleteForm;
-                            this.error = None;
-                            this.delete_word
-                                .update(cx, |state, cx| state.focus(window, cx));
-                            cx.notify();
-                        })),
-                    ),
-            )
             .into_any_element()
     }
 
-    fn render_delete_form(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_delete_form(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
         let is_confirmed = is_delete_confirmed(self.delete_word.read(cx).value().as_ref());
 
@@ -682,53 +736,50 @@ impl UnlockView {
                  vault file, so it is of no use once the vault is deleted.",
                 muted,
             ))
-            .child(Input::new(&self.delete_word))
+            .child(lock_screen::field(&self.delete_word, false, window, cx))
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(
                 Button::new("delete-vault")
+                    .small()
                     .danger()
+                    .w_full()
+                    .h(controls::button_height())
                     .child("Delete vault")
                     .disabled(!is_confirmed)
                     .on_click(cx.listener(|this, _, _, cx| this.delete_vault(cx))),
             )
-            .child(lock_screen::links().child(
-                lock_screen::link("delete-vault-cancel", "Cancel").on_click(cx.listener(
-                    |this, _, window, cx| {
-                        this.step = Step::RecoveryForm;
-                        this.error = None;
-                        this.delete_word
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        this.phrase_input
-                            .update(cx, |state, cx| state.focus(window, cx));
-                        cx.notify();
-                    },
-                )),
-            ))
             .into_any_element()
     }
 }
 
 impl Render for UnlockView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let footer = self.footer(cx);
         let content = match self.step {
-            Step::PasswordForm => self.render_password_form(cx),
+            Step::PasswordForm => self.render_password_form(window, cx),
             Step::PasswordWorking => lock_screen::working("Unlocking\u{2026}", cx),
             Step::TouchIdWorking => {
                 lock_screen::working(format!("Waiting for {METHOD_NAME}\u{2026}"), cx)
             }
             Step::RememberedWorking => lock_screen::working("Unlocking\u{2026}", cx),
-            Step::RecoveryForm => self.render_recovery_form(cx),
+            Step::RecoveryForm => self.render_recovery_form(window, cx),
             Step::RecoveryWorking => lock_screen::working("Recovering\u{2026}", cx),
-            Step::DeleteForm => self.render_delete_form(cx),
+            Step::DeleteForm => self.render_delete_form(window, cx),
         };
 
-        lock_screen::screen(content, window, cx)
+        lock_screen::screen(content, footer, window)
     }
 }
 
+/// A square icon button as high as the field next to it.
 fn touch_id_button() -> Button {
     Button::new("unlock-touch-id")
+        .small()
+        .outline()
+        .rounded(gpui::px(crate::theme::control_radius()))
         .icon(Icon::empty().path("icons/fingerprint-pattern.svg"))
+        .w(rems_from_px(30.))
+        .h(rems_from_px(30.))
         // The icon has no label, so the hint must not make people wait.
         .tooltip_show_delay(std::time::Duration::from_millis(150))
 }

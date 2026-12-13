@@ -7,8 +7,6 @@ use gpui::{div, svg, AnyElement, Hsla};
 use crate::theme;
 use crate::ui::rems_from_px;
 
-/// The tile in the host list. Denser lists, like the palette, pass less.
-pub const TILE_SIZE: f32 = 28.;
 /// How strong the system's colour is under its mark.
 const TILE_TINT: f32 = 0.17;
 /// On the light theme a mark is never lighter than this, so the pale brand
@@ -122,6 +120,25 @@ pub fn host_icon(os: Option<&str>, is_connected: bool, ring: Hsla, tile_size: f3
             )
         })
         .into_any_element()
+}
+
+/// The system's mark alone, in one colour, for rows too quiet for a tile.
+pub fn host_glyph(os: Option<&str>, size: f32, color: Hsla) -> gpui::Svg {
+    let icon = os
+        .and_then(distro_mark)
+        .map_or("icons/server.svg", |mark| mark.icon);
+    svg()
+        .path(icon)
+        .flex_none()
+        .size(rems_from_px(size))
+        .text_color(color)
+}
+
+/// The system's brand colour for a bare mark, adapted to the theme. `None`
+/// for a host without a known system: it keeps the generic icon's own colour.
+pub fn brand_glyph_color(os: Option<&str>) -> Option<Hsla> {
+    let mark = os.and_then(distro_mark)?;
+    Some(glyph_color(gpui::rgb(mark.color).into(), theme::is_light()))
 }
 
 /// The mark's colour on each theme: lifted toward white on the dark one so

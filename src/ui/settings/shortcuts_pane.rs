@@ -2,18 +2,17 @@
 //! its chord. Click a chord, then press the new keys.
 
 use gpui::prelude::*;
-use gpui::{div, px, Context, Entity, Keystroke, Subscription, Window};
+use gpui::{div, Context, Entity, Keystroke, Subscription, Window};
 use gpui_component::{
-    button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
-    v_flex, Disableable as _, Sizable as _,
+    v_flex, Disableable as _,
 };
 
 use crate::ui::keymap::{self, Clash, Command, Group, COMMANDS};
 use crate::ui::rems_from_px;
 
-use super::view::{empty_note, filter_field, list_card, page_head};
+use crate::ui::controls;
 
 /// A recorded chord that is already taken, waiting for Replace or Cancel.
 struct Conflict {
@@ -32,7 +31,7 @@ pub struct ShortcutsPane {
 
 impl ShortcutsPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("filter shortcuts…"));
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter shortcuts"));
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
             InputEvent::Focus => this.stop_recording(cx),
@@ -129,26 +128,13 @@ impl ShortcutsPane {
         group: Group,
         commands: Vec<&'static Command>,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        v_flex()
-            .child(
-                div()
-                    .px(rems_from_px(20.))
-                    .pt(rems_from_px(4.))
-                    .pb(rems_from_px(8.))
-                    .text_size(rems_from_px(13.))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(crate::theme::text())
-                    .child(group.label()),
-            )
-            .child(
-                list_card().children(
-                    commands
-                        .into_iter()
-                        .enumerate()
-                        .map(|(ix, command)| self.render_row(ix, command, cx)),
-                ),
-            )
+    ) -> gpui::AnyElement {
+        let rows = commands
+            .into_iter()
+            .enumerate()
+            .map(|(ix, command)| self.render_row(ix, command, cx).into_any_element())
+            .collect();
+        controls::group(group.label(), rows).into_any_element()
     }
 
     fn render_row(
@@ -158,14 +144,12 @@ impl ShortcutsPane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = command.id;
-        let note = self.row_note(command, cx);
         v_flex()
-            .px(rems_from_px(12.))
+            .min_h(rems_from_px(44.))
+            .justify_center()
+            .px(rems_from_px(controls::ROW_INSET))
             .py(rems_from_px(8.))
-            .gap(rems_from_px(6.))
-            .when(ix > 0, |row| {
-                row.border_t(px(1.)).border_color(crate::theme::border())
-            })
+            .gap(rems_from_px(4.))
             .child(
                 h_flex()
                     .gap(rems_from_px(8.))
@@ -181,63 +165,57 @@ impl ShortcutsPane {
                     )
                     .when(keymap::is_customized(id, cx), |el| {
                         el.child(
-                            Button::new(("shortcut-reset", ix))
-                                .ghost()
-                                .small()
-                                .child("Reset")
-                                .on_click(
-                                    cx.listener(move |this, _, _, cx| this.reset(Some(id), cx)),
-                                ),
+                            controls::quiet_button(("shortcut-reset", ix), "Reset").on_click(
+                                cx.listener(move |this, _, _, cx| this.reset(Some(id), cx)),
+                            ),
                         )
                     })
-                    .child(self.render_chip(command, cx)),
+                    .child(self.render_keys(command, cx)),
             )
-            .when_some(note, |el, note| el.child(note))
+            .children(self.row_note(command, cx))
     }
 
-    fn render_chip(&self, command: &'static Command, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The chord as keycaps. The whole group starts the recording.
+    fn render_keys(&self, command: &'static Command, cx: &mut Context<Self>) -> impl IntoElement {
         let id = command.id;
-        let is_recording = self.recording == Some(id);
-        let label = keymap::label(id, cx);
-        let (text, color) = match (&label, is_recording) {
-            (_, true) => ("Press keys\u{2026}".into(), crate::theme::accent()),
-            (Some(label), false) => (label.clone(), crate::theme::text()),
-            (None, false) => ("Not set".into(), crate::theme::text_dim()),
-        };
-        div()
-            .id(gpui::SharedString::from(format!("shortcut-chip-{id}")))
+        let keys = div()
+            .id(gpui::SharedString::from(format!("shortcut-keys-{id}")))
             .flex_none()
-            .min_w(rems_from_px(72.))
-            .h(rems_from_px(24.))
-            .px(rems_from_px(8.))
             .flex()
             .items_center()
-            .justify_center()
-            .rounded(rems_from_px(6.))
-            .bg(crate::theme::field())
-            .border_1()
-            .border_color(if is_recording {
-                crate::theme::accent()
-            } else {
-                crate::theme::border()
-            })
-            .text_size(rems_from_px(12.))
-            .text_color(color)
-            .cursor_pointer()
-            .hover(|s| s.bg(crate::theme::element()))
-            .child(text)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_recording(id, cx)))
+            .gap(rems_from_px(3.))
+            .p(rems_from_px(2.))
+            .rounded(rems_from_px(crate::theme::control_radius()))
+            .cursor_default()
+            .hover(|s| s.bg(crate::theme::element_hover()))
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_recording(id, cx)));
+        if self.recording == Some(id) {
+            let accent = crate::theme::accent();
+            return keys.child(keycap("Press keys\u{2026}".into(), accent, accent));
+        }
+        let Some(label) = keymap::label(id, cx) else {
+            return keys.child(keycap(
+                "\u{2014}".into(),
+                crate::theme::text_dim(),
+                crate::theme::border(),
+            ));
+        };
+        let color = if keymap::is_customized(id, cx) {
+            crate::theme::text()
+        } else {
+            crate::theme::muted_gray()
+        };
+        keys.children(
+            key_caps(&label)
+                .into_iter()
+                .map(|key| keycap(key, color, crate::theme::text_dim().opacity(0.35))),
+        )
     }
 
     /// What the row says under its label: the recording help, a conflict to
     /// settle, or a warning that the shell loses the key.
     fn row_note(&self, command: &Command, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let note = |text: String, color| {
-            div()
-                .text_size(rems_from_px(11.5))
-                .text_color(color)
-                .child(text)
-        };
+        let note = controls::status_line;
         if self.recording == Some(command.id) {
             let help = "Press the new shortcut. Esc cancels, Backspace removes it.";
             return Some(note(help.into(), crate::theme::text_dim()).into_any_element());
@@ -272,30 +250,71 @@ impl ShortcutsPane {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(rems_from_px(11.5))
-                    .text_color(crate::theme::warning())
-                    .child(text),
+                    .child(controls::status_line(text, crate::theme::warning())),
             )
             .child(
-                Button::new("shortcut-conflict-cancel")
-                    .ghost()
-                    .small()
-                    .child("Cancel")
-                    .on_click(cx.listener(|this, _, _, cx| {
+                controls::quiet_button("shortcut-conflict-cancel", "Cancel").on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.conflict = None;
                         cx.notify();
-                    })),
+                    },
+                )),
             )
             .when(can_replace, |el| {
                 el.child(
-                    Button::new("shortcut-conflict-replace")
-                        .primary()
-                        .small()
-                        .child("Replace")
+                    controls::primary_button("shortcut-conflict-replace", "Replace")
                         .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                 )
             })
     }
+}
+
+fn keycap(text: gpui::SharedString, color: gpui::Hsla, border: gpui::Hsla) -> gpui::Div {
+    div()
+        .h(rems_from_px(20.))
+        .min_w(rems_from_px(20.))
+        .px(rems_from_px(5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(4.))
+        .border_1()
+        .border_color(border)
+        .bg(crate::theme::row_hover())
+        .text_size(rems_from_px(11.5))
+        .text_color(color)
+        .child(text)
+}
+
+/// "\u{2325}\u{2318}=" on macOS or "Ctrl+Shift+D" elsewhere, one entry per key.
+fn key_caps(label: &str) -> Vec<gpui::SharedString> {
+    if cfg!(target_os = "macos") {
+        let symbols = "\u{2303}\u{2325}\u{21E7}\u{2318}";
+        let split = label
+            .char_indices()
+            .find(|(_, c)| !symbols.contains(*c))
+            .map_or(label.len(), |(ix, _)| ix);
+        let (modifiers, key) = label.split_at(split);
+        let mut caps: Vec<_> = modifiers.chars().map(|c| c.to_string().into()).collect();
+        if !key.is_empty() {
+            caps.push(key.to_string().into());
+        }
+        return caps;
+    }
+    // The key itself can be "+", as in "Ctrl++".
+    let (rest, is_plus) = match label.strip_suffix('+') {
+        Some(rest) => (rest, true),
+        None => (label, false),
+    };
+    let mut caps: Vec<gpui::SharedString> = rest
+        .split('+')
+        .filter(|part| !part.is_empty())
+        .map(|part| part.to_string().into())
+        .collect();
+    if is_plus {
+        caps.push("+".into());
+    }
+    caps
 }
 
 fn matches_query(command: &Command, query: &str, cx: &gpui::App) -> bool {
@@ -307,16 +326,12 @@ fn matches_query(command: &Command, query: &str, cx: &gpui::App) -> bool {
 }
 
 impl Render for ShortcutsPane {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let head = page_head("Shortcuts", None)
-            .child(div().flex_1())
-            .child(filter_field(&self.search))
+        let title_row = controls::title_row(controls::page_title("Shortcuts"))
+            .child(controls::filter_field(&self.search, window, cx))
             .child(
-                Button::new("shortcuts-reset-all")
-                    .ghost()
-                    .small()
-                    .child("Reset all")
+                controls::quiet_button("shortcuts-reset-all", "Reset all")
                     .disabled(!keymap::has_customized(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.reset(None, cx))),
             );
@@ -332,20 +347,11 @@ impl Render for ShortcutsPane {
             })
             .collect();
 
-        v_flex().size_full().child(head).child(
-            v_flex()
-                .id("shortcuts-scroll")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .when(groups.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .px(rems_from_px(20.))
-                            .child(empty_note("No shortcuts match the filter.")),
-                    )
-                })
-                .children(groups),
-        )
+        let content = v_flex().children(
+            groups
+                .is_empty()
+                .then(|| controls::list_empty("No shortcuts match").mt(rems_from_px(20.))),
+        );
+        controls::page("shortcuts-page", title_row, content.children(groups))
     }
 }

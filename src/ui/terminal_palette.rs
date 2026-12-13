@@ -31,7 +31,7 @@ const fn cube_val(v: usize) -> u8 {
 
 /// ANSI 0-15. The 6x6x6 cube and the grey ramp (16-255) are addressed by number
 /// and stay at their standard xterm values in every scheme.
-const fn make_xterm_palette(ansi: [(u8, u8, u8); 16]) -> [(u8, u8, u8); 256] {
+pub(crate) const fn make_xterm_palette(ansi: [(u8, u8, u8); 16]) -> [(u8, u8, u8); 256] {
     let mut p = [(0u8, 0u8, 0u8); 256];
 
     let mut i = 0usize;
@@ -213,8 +213,6 @@ struct Scheme {
     selection: Option<(u8, u8, u8)>,
 }
 
-// Foreground and background repeat `term_fg` and `term_bg` of the matching
-// app theme, so picking the scheme by name looks the same as following it.
 static ANDROMEDA: Scheme = Scheme {
     xterm: make_xterm_palette(ANSI_DARK),
     fg: (0xD5, 0xCE, 0xD9),
@@ -286,7 +284,10 @@ fn named_scheme(scheme: TerminalScheme) -> Option<&'static Scheme> {
 pub struct TerminalColors {
     xterm: &'static [(u8, u8, u8); 256],
     pub fg: Hsla,
+    /// Opaque: cells, reverse video and the input-method patch.
     pub bg: Hsla,
+    /// The pane under the default cells; the app theme's may be see-through.
+    pub pane: Hsla,
     /// `None` uses the app theme's selection colour.
     pub selection: Option<Hsla>,
 }
@@ -298,15 +299,11 @@ impl TerminalColors {
 
     pub(crate) fn for_scheme(scheme: TerminalScheme) -> Self {
         let Some(scheme) = named_scheme(scheme) else {
-            let base = if crate::theme::is_light() {
-                &GITHUB_LIGHT
-            } else {
-                &ANDROMEDA
-            };
             return Self {
-                xterm: &base.xterm,
+                xterm: crate::theme::terminal_xterm(),
                 fg: crate::theme::term_fg(),
                 bg: crate::theme::term_bg(),
+                pane: crate::theme::terminal_pane_background(),
                 selection: None,
             };
         };
@@ -314,16 +311,18 @@ impl TerminalColors {
             xterm: &scheme.xterm,
             fg: tuple_to_hsla(scheme.fg),
             bg: tuple_to_hsla(scheme.bg),
+            // The scheme's hue, but as see-through as the theme and the slider make the pane.
+            pane: Hsla {
+                a: crate::theme::terminal_pane_background().a,
+                ..tuple_to_hsla(scheme.bg)
+            },
             selection: scheme.selection.map(tuple_to_hsla),
         }
     }
 
-    /// Background plus red, green, yellow, blue, magenta and cyan: enough to
-    /// tell the schemes apart in the settings list.
-    pub fn swatch(scheme: TerminalScheme) -> (Hsla, [Hsla; 6]) {
-        let colors = Self::for_scheme(scheme);
-        let dots = std::array::from_fn(|ix| tuple_to_hsla(colors.xterm[ix + 1]));
-        (colors.bg, dots)
+    /// One of the 16 ANSI colours: 1 is red, 8 bright black.
+    pub fn ansi(&self, index: u8) -> Hsla {
+        tuple_to_hsla(self.xterm[usize::from(index)])
     }
 
     pub fn resolve(&self, color: &SnapshotColor, is_bg: bool) -> Hsla {
@@ -399,6 +398,14 @@ mod tests {
             rgb_of(colors.resolve(&SnapshotColor::Rgb(1, 2, 3), false)),
             (1, 2, 3)
         );
+    }
+
+    #[test]
+    fn a_named_scheme_pane_takes_the_theme_pane_alpha() {
+        let colors = TerminalColors::for_scheme(TerminalScheme::Dracula);
+        assert_eq!(colors.bg.a, 1.0);
+        assert_eq!(colors.pane.a, crate::theme::terminal_pane_background().a);
+        assert_eq!(rgb_of(colors.pane), rgb_of(colors.bg));
     }
 
     #[test]

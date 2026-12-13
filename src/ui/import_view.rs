@@ -9,12 +9,7 @@ use std::path::Path;
 use gpui::prelude::*;
 use gpui::{div, px, Context, Entity, EventEmitter, Window};
 use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    dialog::{DialogHeader, DialogTitle},
-    h_flex,
-    input::{Input, InputState},
-    v_flex, ActiveTheme as _, Disableable as _, Sizable as _,
+    checkbox::Checkbox, h_flex, input::InputState, v_flex, ActiveTheme as _, Disableable as _,
 };
 use uuid::Uuid;
 
@@ -23,7 +18,7 @@ use crate::import::{
     JumpTarget,
 };
 use crate::theme as flint_theme;
-use crate::ui::{dialog_max_height, VaultState};
+use crate::ui::{controls, dialog_max_height, VaultState};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{AuthMethod, ServerEntry, ServerEntrySummary, SnippetBody, VaultManager};
 
@@ -750,293 +745,59 @@ fn find_jump_entry(entries: &[ServerEntrySummary], target: &JumpTarget) -> Optio
 impl Render for ImportView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
+        let (danger, warning) = (theme.danger, theme.warning);
         let host_count = self.candidates.len();
         let snippet_count = self.snippets.len();
         let total = host_count + snippet_count;
         let selected = self.selected_count();
 
-        let header = v_flex()
-            .gap_1()
-            .child(DialogHeader::new().child(DialogTitle::new().child("Import")))
-            .child(
-                div()
-                    .text_size(rems_from_px(12.))
-                    .text_color(theme.muted_foreground)
-                    .child(if total == 0 && self.is_scanning {
-                        "Looking for hosts in ~/.ssh/config and PuTTY sessions…".to_string()
-                    } else if total == 0 {
-                        "Nothing in ~/.ssh/config or PuTTY. \
-                         You can still load a termius-export JSON file."
-                            .to_string()
-                    } else if snippet_count == 0 {
-                        format!(
-                            "Found {}. Hosts already in the vault are unchecked.",
-                            plural(host_count, "host")
-                        )
-                    } else {
-                        format!(
-                            "Found {} and {}. The ones already in the vault are unchecked.",
-                            plural(host_count, "host"),
-                            plural(snippet_count, "snippet")
-                        )
-                    }),
-            );
+        let summary = if total == 0 && self.is_scanning {
+            "Looking for hosts in ~/.ssh/config and PuTTY sessions…".to_string()
+        } else if total == 0 {
+            "Nothing in ~/.ssh/config or PuTTY. \
+             You can still load a termius-export JSON file."
+                .to_string()
+        } else if snippet_count == 0 {
+            format!(
+                "Found {}. Hosts already in the vault are unchecked.",
+                plural(host_count, "host")
+            )
+        } else {
+            format!(
+                "Found {} and {}. The ones already in the vault are unchecked.",
+                plural(host_count, "host"),
+                plural(snippet_count, "snippet")
+            )
+        };
 
         let mut card = v_flex()
             .max_h(dialog_max_height(window))
-            .p(rems_from_px(12.))
-            .gap(rems_from_px(8.))
-            .child(header);
+            .gap(rems_from_px(12.))
+            .child(
+                v_flex()
+                    .gap(rems_from_px(2.))
+                    .child(controls::dialog_title("Import"))
+                    .child(controls::description_text(summary)),
+            );
 
+        let mut notes: Vec<gpui::AnyElement> = Vec::new();
         if let Some(error) = &self.file_error {
-            card = card.child(
-                div()
-                    .text_size(rems_from_px(12.))
-                    .text_color(theme.danger)
-                    .child(error.clone()),
-            );
+            notes.push(controls::status_line(error.clone(), danger).into_any_element());
         }
-
-        for warning in &self.file_warnings {
-            card = card.child(
-                div()
-                    .text_size(rems_from_px(12.))
-                    .text_color(theme.warning)
-                    .child(warning.clone()),
-            );
+        for note in &self.file_warnings {
+            notes.push(controls::status_line(note.clone(), warning).into_any_element());
         }
-
         if let Some(summary) = skipped_summary(&self.file_skipped) {
-            card = card.child(
-                div()
-                    .text_size(rems_from_px(12.))
-                    .text_color(theme.warning)
-                    .child(summary),
-            );
+            notes.push(controls::status_line(summary, warning).into_any_element());
+        }
+        if !notes.is_empty() {
+            card = card.child(v_flex().gap(rems_from_px(4.)).children(notes));
         }
 
-        let mut toolbar = h_flex()
-            .px(rems_from_px(6.))
-            .items_center()
-            .justify_between();
-        toolbar = if total > 0 {
-            toolbar.child(
-                Checkbox::new("import-all")
-                    .checked(selected == total)
-                    .label("Select all")
-                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                        this.set_all(*checked, cx);
-                    })),
-            )
-        } else {
-            toolbar.child(div())
-        };
-        let mut actions = h_flex().gap(rems_from_px(6.));
-        // Reading an installed Termius only works on Windows: see
-        // `crate::termius_local`. Elsewhere, only the file import is offered.
-        #[cfg(windows)]
-        {
-            actions = actions.child(
-                Button::new("import-termius-installed")
-                    .ghost()
-                    .small()
-                    .loading(self.is_reading_termius)
-                    .disabled(self.is_reading_termius)
-                    .child("Import from Termius on this computer")
-                    .tooltip(
-                        "Read the Termius installed here directly. \
-                         Needs access to its data and the system keychain.",
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.pick_installed_termius(window, cx);
-                    })),
-            );
-        }
-        actions = actions.child(
-            Button::new("import-termius-file")
-                .ghost()
-                .small()
-                .child("Load termius-export JSON…")
-                .tooltip("flint's own termius-export JSON format.")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.pick_termius_file(window, cx);
-                })),
-        );
-        toolbar = toolbar.child(actions);
-        card = card.child(toolbar);
+        card = card.child(self.render_toolbar(total, selected, cx));
 
         if total > 0 {
-            let mut list_items: Vec<gpui::AnyElement> = Vec::new();
-            let mut previous_source = None;
-            for (ix, c) in self.candidates.iter().enumerate() {
-                if previous_source != Some(c.host.source) {
-                    list_items.push(section_head(c.host.source.display_label()));
-                    previous_source = Some(c.host.source);
-                }
-                let addr = format!(
-                    "{}{}:{}",
-                    c.host
-                        .username
-                        .as_deref()
-                        .map(|u| format!("{u}@"))
-                        .unwrap_or_default(),
-                    c.host.host,
-                    c.host.port,
-                );
-                let name = if c.host.label.is_empty() {
-                    c.host.host.clone()
-                } else {
-                    c.host.label.clone()
-                };
-                let jump_badge = match &c.host.jump {
-                    None => None,
-                    Some(ImportedJump::Single(target)) => {
-                        Some((format!("via {}", target.name), theme.muted_foreground))
-                    }
-                    Some(ImportedJump::MultiHop(_)) => {
-                        Some(("multi-hop jump skipped".to_string(), theme.warning))
-                    }
-                    Some(ImportedJump::Malformed(_)) => {
-                        Some(("jump not understood".to_string(), theme.warning))
-                    }
-                };
-
-                let row = h_flex()
-                    .id(("import-row", ix))
-                    .w_full()
-                    .h(rems_from_px(24.))
-                    .px(rems_from_px(6.))
-                    .gap(rems_from_px(8.))
-                    .items_center()
-                    .rounded(rems_from_px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
-                    .child(Checkbox::new(("import-check", ix)).checked(c.is_selected))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(rems_from_px(160.))
-                            .text_size(rems_from_px(12.5))
-                            .text_color(theme.foreground)
-                            .truncate()
-                            .child(name),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(rems_from_px(11.))
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(addr),
-                    )
-                    .when(!c.host.group_path.is_empty(), |el| {
-                        el.child(badge(
-                            &c.host.group_path.join(" / "),
-                            theme.muted_foreground,
-                        ))
-                    })
-                    .children(
-                        c.host
-                            .tags
-                            .iter()
-                            .map(|t| badge(&format!("#{t}"), theme.muted_foreground)),
-                    )
-                    .when(
-                        c.key_pem.is_some() || c.host.identity_file.is_some(),
-                        |el| {
-                            // A default key shows its file name, so it is clear
-                            // which key is copied into the vault.
-                            let text = if c.host.is_default_identity {
-                                imported_key_name(&c.host)
-                            } else {
-                                "key".to_string()
-                            };
-                            el.child(badge(&text, theme.muted_foreground))
-                        },
-                    )
-                    .when(c.key_pem.is_none() && falls_back_to_agent(&c.host), |el| {
-                        el.child(badge("agent", theme.muted_foreground))
-                    })
-                    .when_some(c.host.startup_snippet.as_deref(), |el, name| {
-                        el.child(badge(&format!("startup: {name}"), theme.muted_foreground))
-                    })
-                    .when_some(jump_badge, |el, (text, color)| {
-                        el.child(badge(&text, color))
-                    })
-                    .when(c.is_in_vault, |el| el.child(exists_marker(cx)));
-
-                // The only place this dialog asks for a passphrase: under
-                // the row of an encrypted key whose passphrase is not known.
-                let passphrase_row =
-                    c.passphrase_input
-                        .as_ref()
-                        .filter(|_| c.is_selected)
-                        .map(|input| {
-                            h_flex()
-                                .pl(rems_from_px(30.))
-                                .pr_2()
-                                .pb_1()
-                                .gap_2()
-                                .items_center()
-                                .child(
-                                    div()
-                                        .text_size(rems_from_px(11.))
-                                        .text_color(theme.muted_foreground)
-                                        .child("Passphrase"),
-                                )
-                                .child(div().flex_1().child(Input::new(input).small()))
-                        });
-
-                list_items.push(
-                    v_flex()
-                        .child(row)
-                        .children(passphrase_row)
-                        .into_any_element(),
-                );
-            }
-
-            if snippet_count > 0 {
-                list_items.push(section_head("Snippets"));
-            }
-            for (ix, c) in self.snippets.iter().enumerate() {
-                let preview = c.snippet.script.lines().next().unwrap_or_default().trim();
-
-                let row = h_flex()
-                    .id(("import-snippet-row", ix))
-                    .w_full()
-                    .h(rems_from_px(24.))
-                    .px(rems_from_px(6.))
-                    .gap(rems_from_px(8.))
-                    .items_center()
-                    .rounded(rems_from_px(4.))
-                    .cursor_pointer()
-                    .hover(|s| s.bg(theme.list_hover))
-                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_snippet(ix, cx)))
-                    .child(Checkbox::new(("import-snippet-check", ix)).checked(c.is_selected))
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(rems_from_px(160.))
-                            .text_size(rems_from_px(12.5))
-                            .text_color(theme.foreground)
-                            .truncate()
-                            .child(c.snippet.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(rems_from_px(11.))
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(preview.to_string()),
-                    )
-                    .when(c.is_in_vault, |el| el.child(exists_marker(cx)));
-                list_items.push(row.into_any_element());
-            }
-
+            let list_items = self.render_rows(cx);
             card = card.child(
                 v_flex()
                     .id("import-list")
@@ -1045,72 +806,277 @@ impl Render for ImportView {
                     // their share. A fixed cap overflows a short window.
                     .max_h((dialog_max_height(window) - scaled_px(px(140.), cx)).max(px(120.)))
                     .overflow_y_scroll()
-                    .gap_0p5()
+                    .gap(rems_from_px(flint_theme::row_gap()))
                     .children(list_items),
             );
         }
 
-        let mut footer = h_flex().gap_2().justify_end().child(
-            Button::new("import-cancel")
-                .ghost()
-                .child(if total == 0 { "Close" } else { "Cancel" })
+        let cancel =
+            controls::quiet_button("import-cancel", if total == 0 { "Close" } else { "Cancel" })
                 .on_click(cx.listener(|_, _, _, cx| {
                     cx.emit(ImportViewEvent::Cancelled);
+                }));
+        let confirm = (total > 0).then(|| {
+            controls::primary_button("import-confirm", format!("Import {selected}"))
+                .disabled(selected == 0)
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.import_selected(cx);
+                }))
+        });
+
+        card.child(controls::dialog_footer(cancel, div().children(confirm)))
+    }
+}
+
+impl ImportView {
+    /// "Select all" on the left, the file sources on the right.
+    fn render_toolbar(
+        &self,
+        total: usize,
+        selected: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let select_all = (total > 0).then(|| {
+            Checkbox::new("import-all")
+                .checked(selected == total)
+                .label("Select all")
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.set_all(*checked, cx);
+                }))
+        });
+        let mut actions = h_flex().gap(rems_from_px(6.));
+        // Reading an installed Termius only works on Windows: see
+        // `crate::termius_local`. Elsewhere, only the file import is offered.
+        #[cfg(windows)]
+        {
+            actions = actions.child(
+                controls::quiet_button(
+                    "import-termius-installed",
+                    "Import from Termius on this computer",
+                )
+                .loading(self.is_reading_termius)
+                .disabled(self.is_reading_termius)
+                .tooltip(
+                    "Read the Termius installed here directly. \
+                     Needs access to its data and the system keychain.",
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.pick_installed_termius(window, cx);
+                })),
+            );
+        }
+        actions = actions.child(
+            controls::quiet_button("import-termius-file", "Load termius-export JSON…")
+                .tooltip("flint's own termius-export JSON format.")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.pick_termius_file(window, cx);
                 })),
         );
-        if total > 0 {
-            footer = footer.child(
-                Button::new("import-confirm")
-                    .primary()
-                    .child(format!("Import {selected}"))
-                    .disabled(selected == 0)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.import_selected(cx);
-                    })),
+        h_flex()
+            .px(rems_from_px(ROW_PADDING))
+            .items_center()
+            .justify_between()
+            .child(div().children(select_all))
+            .child(actions)
+    }
+
+    /// The hosts by source, then the snippets, each source under its label.
+    fn render_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let muted = cx.theme().muted_foreground;
+        let warning = cx.theme().warning;
+        let mut list_items: Vec<gpui::AnyElement> = Vec::new();
+        let mut previous_source = None;
+        for (ix, c) in self.candidates.iter().enumerate() {
+            if previous_source != Some(c.host.source) {
+                list_items.push(section_head(
+                    c.host.source.display_label(),
+                    previous_source.is_none(),
+                ));
+                previous_source = Some(c.host.source);
+            }
+            let addr = format!(
+                "{}{}:{}",
+                c.host
+                    .username
+                    .as_deref()
+                    .map(|u| format!("{u}@"))
+                    .unwrap_or_default(),
+                c.host.host,
+                c.host.port,
+            );
+            let name = if c.host.label.is_empty() {
+                c.host.host.clone()
+            } else {
+                c.host.label.clone()
+            };
+            let jump_badge = match &c.host.jump {
+                None => None,
+                Some(ImportedJump::Single(target)) => Some((format!("via {}", target.name), muted)),
+                Some(ImportedJump::MultiHop(_)) => {
+                    Some(("multi-hop jump skipped".to_string(), warning))
+                }
+                Some(ImportedJump::Malformed(_)) => {
+                    Some(("jump not understood".to_string(), warning))
+                }
+            };
+
+            let check = Checkbox::new(("import-check", ix)).checked(c.is_selected);
+            let row = list_row(("import-row", ix), check, name, addr, true)
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
+                .when(!c.host.group_path.is_empty(), |el| {
+                    el.child(badge(&c.host.group_path.join(" / "), muted))
+                })
+                .children(c.host.tags.iter().map(|t| badge(&format!("#{t}"), muted)))
+                .when(
+                    c.key_pem.is_some() || c.host.identity_file.is_some(),
+                    |el| {
+                        // A default key shows its file name, so it is clear
+                        // which key is copied into the vault.
+                        let text = if c.host.is_default_identity {
+                            imported_key_name(&c.host)
+                        } else {
+                            "key".to_string()
+                        };
+                        el.child(badge(&text, muted))
+                    },
+                )
+                .when(c.key_pem.is_none() && falls_back_to_agent(&c.host), |el| {
+                    el.child(badge("agent", muted))
+                })
+                .when_some(c.host.startup_snippet.as_deref(), |el, name| {
+                    el.child(badge(&format!("startup: {name}"), muted))
+                })
+                .when_some(jump_badge, |el, (text, color)| {
+                    el.child(badge(&text, color))
+                })
+                .when(c.is_in_vault, |el| el.child(exists_marker(cx)));
+
+            // The only place this dialog asks for a passphrase: under
+            // the row of an encrypted key whose passphrase is not known.
+            let passphrase_row =
+                c.passphrase_input
+                    .as_ref()
+                    .filter(|_| c.is_selected)
+                    .map(|input| {
+                        h_flex()
+                            .pl(rems_from_px(ROW_PADDING + 24.))
+                            .pr(rems_from_px(ROW_PADDING))
+                            .py(rems_from_px(4.))
+                            .gap(rems_from_px(8.))
+                            .items_center()
+                            .child(
+                                div()
+                                    .text_size(rems_from_px(12.))
+                                    .text_color(flint_theme::muted_gray())
+                                    .child("Passphrase"),
+                            )
+                            .child(div().flex_1().child(controls::text_field(input)))
+                    });
+
+            list_items.push(
+                v_flex()
+                    .child(row)
+                    .children(passphrase_row)
+                    .into_any_element(),
             );
         }
 
-        card.child(footer)
+        if !self.snippets.is_empty() {
+            list_items.push(section_head("Snippets", self.candidates.is_empty()));
+        }
+        for (ix, c) in self.snippets.iter().enumerate() {
+            let preview = c.snippet.script.lines().next().unwrap_or_default().trim();
+            let row = list_row(
+                ("import-snippet-row", ix),
+                Checkbox::new(("import-snippet-check", ix)).checked(c.is_selected),
+                c.snippet.name.clone(),
+                preview.to_string(),
+                false,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_snippet(ix, cx)))
+            .when(c.is_in_vault, |el| el.child(exists_marker(cx)));
+            list_items.push(row.into_any_element());
+        }
+        list_items
     }
+}
+
+/// A row's own side padding, so the toolbar and the labels line up with it.
+const ROW_PADDING: f32 = 8.;
+
+/// One selectable row: name, then the dim secondary text (mono for data).
+fn list_row(
+    id: impl Into<gpui::ElementId>,
+    check: Checkbox,
+    name: String,
+    secondary: String,
+    is_data: bool,
+) -> gpui::Stateful<gpui::Div> {
+    h_flex()
+        .id(id)
+        .w_full()
+        .min_h(rems_from_px(flint_theme::row_height_compact()))
+        .px(rems_from_px(ROW_PADDING))
+        .gap(rems_from_px(8.))
+        .items_center()
+        .rounded(rems_from_px(flint_theme::row_radius()))
+        .cursor_pointer()
+        .hover(|s| s.bg(flint_theme::row_hover()))
+        .child(check)
+        .child(
+            div()
+                .flex_none()
+                .max_w(rems_from_px(160.))
+                .text_size(rems_from_px(13.))
+                .text_color(flint_theme::text())
+                .truncate()
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(rems_from_px(11.5))
+                .text_color(flint_theme::text_dim())
+                .when(is_data, |el| el.font_family(flint_theme::mono_font()))
+                .truncate()
+                .child(secondary),
+        )
 }
 
 /// Small row metadata ("key", "#tag", group path) as plain coloured text.
 fn badge(text: &str, color: gpui::Hsla) -> gpui::AnyElement {
     div()
         .flex_none()
-        .text_size(rems_from_px(10.5))
+        .text_size(rems_from_px(11.))
         .text_color(color)
         .child(text.to_string())
         .into_any_element()
 }
 
-/// Outlined so a row that is already in the vault stands out from its metadata.
+/// A soft warning chip, so a row that is already in the vault stands out
+/// from its metadata.
 fn exists_marker(cx: &Context<ImportView>) -> gpui::AnyElement {
     let warning = cx.theme().warning;
     div()
         .flex_none()
         .h(rems_from_px(16.))
-        .px(rems_from_px(5.))
+        .px(rems_from_px(6.))
         .flex()
         .items_center()
-        .rounded(rems_from_px(3.))
-        .border_1()
-        .border_color(warning)
-        .text_size(rems_from_px(10.5))
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .bg(warning.opacity(0.12))
+        .text_size(rems_from_px(11.))
         .text_color(warning)
         .child("exists")
         .into_any_element()
 }
 
-fn section_head(label: &str) -> gpui::AnyElement {
-    div()
-        .h(rems_from_px(22.))
-        .px(rems_from_px(6.))
-        .flex()
-        .items_center()
-        .text_size(rems_from_px(10.))
-        .text_color(flint_theme::text_dim())
-        .child(label.to_uppercase())
+fn section_head(label: &str, is_first: bool) -> gpui::AnyElement {
+    controls::group_label(label)
+        .mx(rems_from_px(ROW_PADDING))
+        .mb(rems_from_px(2.))
+        .when(!is_first, |el| el.mt(rems_from_px(10.)))
         .into_any_element()
 }
 

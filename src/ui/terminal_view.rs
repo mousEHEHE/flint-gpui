@@ -25,7 +25,6 @@ use crate::ui::terminal_element::{
 };
 use crate::ui::terminal_keymap;
 use crate::ui::terminal_link::{self, TerminalLink};
-use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_search::{self, SearchState};
 use crate::ui::terminal_suggestions::{NavAction, SuggestionState};
 
@@ -51,8 +50,8 @@ actions!(
 /// How long the "Copied" note stays up after a copy.
 const COPIED_HINT_DURATION: Duration = Duration::from_millis(1500);
 
-/// Space between the side edges of the terminal and its text. The scrollbar
-/// sits inside it, so overlays and the scrollbar's grab band account for it.
+/// Space between the edges of the terminal and its text. The scrollbar sits
+/// inside the side padding, so overlays and its grab band account for it.
 pub(crate) const SIDE_PADDING: f32 = 12.;
 
 pub fn init(cx: &mut App) {
@@ -180,6 +179,8 @@ pub enum TerminalEvent {
     Exited,
     /// Files from Finder or Explorer were dropped on a shell on the server.
     FilesDropped(Vec<std::path::PathBuf>),
+    /// Output came in while this terminal was hidden.
+    HiddenOutput,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -389,13 +390,10 @@ impl TerminalView {
                 .bottom(rems_from_px(8.))
                 // Clear of the scrollbar, like the search bar.
                 .right(px(20. + SIDE_PADDING))
-                .px(rems_from_px(8.))
-                .py(rems_from_px(3.))
-                .bg(flint_theme::pop_surface())
-                .border_1()
-                .border_color(flint_theme::element_active())
-                .rounded(rems_from_px(4.))
-                .text_size(rems_from_px(11.))
+                .px(rems_from_px(10.))
+                .py(rems_from_px(4.))
+                .map(crate::ui::float_chrome)
+                .text_size(rems_from_px(12.))
                 .text_color(flint_theme::muted_gray())
                 .child(copied_hint_text(line_count)),
         )
@@ -638,6 +636,7 @@ impl TerminalView {
                 tracing::warn!(%e, "terminal error");
             }
             ShellEvent::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            ShellEvent::HiddenOutput => cx.emit(TerminalEvent::HiddenOutput),
         }
     }
 
@@ -1418,9 +1417,6 @@ impl Render for TerminalView {
         });
 
         let search_bar = self.render_search_bar(window, cx);
-        // The side margins take the terminal's own background, so a color
-        // scheme other than the app's still reaches the edges.
-        let background = TerminalColors::current(cx).bg;
 
         div()
             .id("terminal-view")
@@ -1428,11 +1424,7 @@ impl Render for TerminalView {
             .key_context("Terminal")
             .size_full()
             .px(px(SIDE_PADDING))
-            .bg(background)
-            // gpui does not clip to the rounded card around the session, so the
-            // background rounds its own bottom corners.
-            // shortcut: a split's inner corners round too, pass the corners in if that shows.
-            .rounded_b(rems_from_px(crate::ui::PANEL_RADIUS - 1.))
+            .py(px(SIDE_PADDING))
             // Anchor for the search bar, which pins itself to the top-right.
             .relative()
             .on_action(cx.listener(Self::on_tab))

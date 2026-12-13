@@ -73,7 +73,7 @@ impl ServerPanel {
             .filter(|s| !s.disks.is_empty() && is_shown(PanelSection::Disks));
         if let Some(sample) = disks {
             details = details.child(
-                list_card("Disks", cx).gap(rems_from_px(10.)).children(
+                list_section("Disks").gap(rems_from_px(10.)).children(
                     sample
                         .disks
                         .iter()
@@ -101,7 +101,7 @@ impl ServerPanel {
             return details;
         }
         details.child(
-            list_card("System", cx).gap(rems_from_px(2.)).children(
+            list_section("System").gap(rems_from_px(2.)).children(
                 rows.into_iter()
                     .filter(|(_, value)| !value.is_empty())
                     .enumerate()
@@ -363,35 +363,15 @@ fn metric_card(
     let header = h_flex()
         .gap(rems_from_px(8.))
         .items_center()
-        .child(
-            div()
-                .flex_none()
-                .text_size(rems_from_px(11.5))
-                .font_medium()
-                .text_color(cx.theme().muted_foreground)
-                .child(title),
-        )
+        .child(super::section_title(title).flex_none())
         .child(value);
-    // flex_none: a clipped card would otherwise shrink to nothing in the column.
-    v_flex()
-        .flex_none()
-        .rounded(rems_from_px(8.))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::card())
-        .overflow_hidden()
-        .child(
-            v_flex()
-                .px(rems_from_px(10.))
-                .pt(rems_from_px(10.))
-                .gap(rems_from_px(4.))
-                .child(header)
-                .child(caption_element),
-        )
-        // Edge to edge: the graph runs to the card's sides and bottom.
+    super::section()
+        .gap(rems_from_px(4.))
+        .child(header)
+        .child(caption_element)
         .child(
             div()
-                .mt(rems_from_px(8.))
+                .mt(rems_from_px(6.))
                 .h(rems_from_px(CHART_HEIGHT))
                 .children(
                     chart.map(|chart| {
@@ -423,23 +403,9 @@ fn legend_item(name: &'static str, rate: f64, color: Hsla) -> Div {
         .child(format!("{name} {rate}"))
 }
 
-/// A card like the graphs' own, for a section that is a list of rows.
-fn list_card(title: &'static str, cx: &Context<ServerPanel>) -> Div {
-    v_flex()
-        .flex_none()
-        .p(rems_from_px(10.))
-        .rounded(rems_from_px(8.))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::card())
-        .child(
-            div()
-                .pb(rems_from_px(6.))
-                .text_size(rems_from_px(11.5))
-                .font_medium()
-                .text_color(cx.theme().muted_foreground)
-                .child(title),
-        )
+/// A section that is a list of rows.
+fn list_section(title: &'static str) -> Div {
+    super::section().child(super::section_title(title).pb(rems_from_px(6.)))
 }
 
 fn disk_row(mount: &str, used: u64, size: u64, cx: &Context<ServerPanel>) -> Div {
@@ -447,7 +413,7 @@ fn disk_row(mount: &str, used: u64, size: u64, cx: &Context<ServerPanel>) -> Div
     let color = match fraction {
         f if f >= 0.9 => cx.theme().danger,
         f if f >= 0.8 => cx.theme().warning,
-        _ => cx.theme().chart_1,
+        _ => theme::accent(),
     };
     v_flex()
         .gap(rems_from_px(5.))
@@ -473,7 +439,7 @@ fn disk_row(mount: &str, used: u64, size: u64, cx: &Context<ServerPanel>) -> Div
         )
         .child(
             div()
-                .h(rems_from_px(4.))
+                .h(rems_from_px(3.))
                 .rounded_full()
                 .bg(theme::field())
                 .child(

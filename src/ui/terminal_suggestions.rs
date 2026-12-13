@@ -29,14 +29,14 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    anchored, deferred, div, px, Anchor, AnyElement, App, Bounds, FontWeight, Pixels, Point,
-    SharedString,
+    anchored, deferred, div, px, Anchor, AnyElement, App, Bounds, Pixels, Point, SharedString,
 };
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 use crate::preferences::Preferences;
 use crate::shell::{SnapshotCell, TermSnapshot};
 use crate::theme as flint_theme;
+use crate::ui::rems_from_px;
 use crate::ui::terminal_element::terminal_font_family;
 
 /// Cap on how many history entries we keep in memory per session.
@@ -718,7 +718,8 @@ impl SuggestionState {
             return None;
         }
         let fg = cx.theme().foreground;
-        let selected_bg = cx.theme().list_hover;
+        let selected_bg = flint_theme::row_selected();
+        let row_gap = flint_theme::row_gap();
         let typed_chars = self.typed.chars().count();
         // The rows complete the line above them, so they use its font and size.
         let font_family = terminal_font_family(cx);
@@ -727,8 +728,8 @@ impl SuggestionState {
 
         let rows = self.matches.iter().enumerate().map(|(ix, cmd)| {
             let is_sel = self.selected == Some(ix);
-            // Bold the matched leading prefix (only when this is a prefix match),
-            // mute the remainder.
+            // Full colour for the matched leading prefix (only when this is a
+            // prefix match), muted for the remainder.
             let is_prefix = cmd.to_lowercase().starts_with(&self.typed.to_lowercase());
             let split = if is_prefix { typed_chars } else { 0 };
             let head: String = cmd.chars().take(split).collect();
@@ -753,7 +754,6 @@ impl SuggestionState {
                     div()
                         .flex_none()
                         .text_color(head_color)
-                        .font_weight(FontWeight::SEMIBOLD)
                         .child(SharedString::from(head)),
                 );
             }
@@ -769,10 +769,10 @@ impl SuggestionState {
             h_flex()
                 .w_full()
                 .h(px(row_height))
-                .px(px(6.))
+                .px(px(8.))
                 .gap(px(8.))
                 .items_center()
-                .rounded(px(4.))
+                .rounded(rems_from_px(flint_theme::row_radius()))
                 .text_size(px(font_size))
                 .font_family(font_family)
                 .when(is_sel, |r| r.bg(selected_bg))
@@ -784,16 +784,12 @@ impl SuggestionState {
             .min_w(px(240.))
             .max_w(px(560.))
             .p(px(4.))
-            .gap(px(1.))
-            .bg(flint_theme::pop_surface())
-            .border_1()
-            .border_color(flint_theme::border_focused())
-            .rounded(px(6.))
-            .shadow_md()
+            .gap(px(row_gap))
+            .map(crate::ui::float_chrome)
             .children(rows)
             .child(
                 div()
-                    .px(px(6.))
+                    .px(px(8.))
                     .pt(px(3.))
                     .text_size(px(11.))
                     .text_color(flint_theme::text_dim())
@@ -803,7 +799,7 @@ impl SuggestionState {
         // The height is estimated from the row count. A popup that does not fit
         // below is anchored by its bottom to the top of the cursor cell, so it
         // grows upward and leaves the current line visible.
-        let est_height = 10.0 + self.matches.len() as f32 * (row_height + 1.0) + FOOTER_HEIGHT;
+        let est_height = 10.0 + self.matches.len() as f32 * (row_height + row_gap) + FOOTER_HEIGHT;
         let below_y = cursor.origin.y + cursor.size.height;
         let place_above = below_y.as_f32() + est_height + 8.0 > area_bottom.as_f32();
 

@@ -3,8 +3,8 @@ use std::mem;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, Entity, FocusHandle, Focusable, Subscription, Window};
 use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    input::{Input, InputEvent, InputState},
+    button::Button,
+    input::{InputEvent, InputState},
     ActiveTheme as _,
 };
 use secrecy::SecretString;
@@ -186,6 +186,11 @@ impl CreateVaultView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The button look follows what is typed.
+        if matches!(event, InputEvent::Change) {
+            cx.notify();
+            return;
+        }
         if !matches!(event, InputEvent::PressEnter { .. }) {
             return;
         }
@@ -312,7 +317,7 @@ fn masked_input(
 }
 
 impl CreateVaultView {
-    fn render_plain(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_plain(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.step, Step::Working) {
             return lock_screen::working("Creating vault\u{2026}", cx);
         }
@@ -322,41 +327,73 @@ impl CreateVaultView {
                 Some("Pick a master password. It locks your hosts and keys."),
                 cx,
             ))
-            .child(Input::new(&self.password).mask_toggle())
-            .child(Input::new(&self.confirm).mask_toggle())
+            .child(lock_screen::field(&self.password, true, window, cx))
+            .child(lock_screen::field(&self.confirm, true, window, cx))
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(
-                Button::new("create-vault")
-                    .primary()
-                    .child(lock_screen::enter_label("Create vault"))
-                    .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
+                lock_screen::submit_button(
+                    "create-vault",
+                    self.are_filled(&[&self.password, &self.confirm], cx),
+                )
+                .child(lock_screen::enter_label("Create vault"))
+                .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
-            .child(lock_screen::links().child(
-                lock_screen::link("have-account", "I already have a flint account").on_click(
-                    cx.listener(|this, _, window, cx| this.start_account_sign_in(window, cx)),
-                ),
-            ))
             .into_any_element()
     }
 
-    fn render_account(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn are_filled(&self, inputs: &[&Entity<InputState>], cx: &App) -> bool {
+        inputs
+            .iter()
+            .all(|input| !input.read(cx).value().is_empty())
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let service = SyncService::global(cx).read(cx);
+        let has_error = self.error.is_some() || service.sign_in_error.is_some();
+        let has_unsaved_vault = service.has_unsaved_vault();
+        let back = match (&self.mode, &service.sign_in) {
+            (Mode::Plain, _) => None,
+            (Mode::Account, SignIn::Idle) if !has_error => None,
+            (Mode::Account, SignIn::Browser) => Some(("account-cancel", "", "Cancel")),
+            (Mode::Account, SignIn::Password(_)) => Some(("account-back", "", "Back")),
+            (Mode::Account, SignIn::Working(_)) => return None,
+            (Mode::Account, SignIn::Idle) if has_unsaved_vault => return None,
+            (Mode::Account, SignIn::Idle) => {
+                Some(("account-plain", "Create a vault", "without an account"))
+            }
+        };
+        let link = match back {
+            Some((id, dim, action)) => lock_screen::footer_link(id, dim, action)
+                .on_click(cx.listener(|this, _, window, cx| this.leave_account(window, cx))),
+            None if matches!(self.step, Step::Form) => {
+                lock_screen::footer_link("have-account", "I already have a", "flint account")
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.start_account_sign_in(window, cx)),
+                    )
+            }
+            None => return None,
+        };
+        Some(lock_screen::footer(vec![link]))
+    }
+
+    fn render_account(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let service = SyncService::global(cx).read(cx);
         let error = self.error.clone().or_else(|| service.sign_in_error.clone());
         match &service.sign_in {
             SignIn::Browser => self.render_browser(cx),
             SignIn::Password(step) if step.is_new => {
                 let login = step.github_login.clone();
-                self.render_new_account(&login, error, cx)
+                self.render_new_account(&login, error, window, cx)
             }
             SignIn::Password(step) => {
                 let login = step.github_login.clone();
-                self.render_existing_account(&login, error, cx)
+                self.render_existing_account(&login, error, window, cx)
             }
             SignIn::Working(step) => lock_screen::working(working_label(step), cx),
             SignIn::Idle => match error {
                 Some(error) => self.render_retry(&error, cx),
                 // The sync observer goes back to the plain form.
-                None => self.render_plain(cx),
+                None => self.render_plain(window, cx),
             },
         }
     }
@@ -370,7 +407,6 @@ impl CreateVaultView {
                 ),
                 cx,
             ))
-            .child(lock_screen::links().child(self.back_link("account-cancel", "Cancel", cx)))
             .into_any_element()
     }
 
@@ -378,6 +414,7 @@ impl CreateVaultView {
         &self,
         login: &str,
         error: Option<String>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
@@ -390,15 +427,19 @@ impl CreateVaultView {
                 ),
                 cx,
             ))
-            .child(Input::new(&self.account_password).mask_toggle())
+            .child(lock_screen::field(&self.account_password, true, window, cx))
             .children(error.as_deref().map(|e| lock_screen::error(e, cx)))
-            .child(self.submit_button("account-sign-in", "Sign in", cx))
+            .child(self.submit_button(
+                "account-sign-in",
+                "Sign in",
+                self.are_filled(&[&self.account_password], cx),
+                cx,
+            ))
             .child(lock_screen::note(
                 "Don't have your recovery phrase? After signing in, make a new one in \
                  Settings, Vault.",
                 muted,
             ))
-            .child(lock_screen::links().child(self.back_link("account-back", "Back", cx)))
             .into_any_element()
     }
 
@@ -406,6 +447,7 @@ impl CreateVaultView {
         &self,
         login: &str,
         error: Option<String>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         lock_screen::column()
@@ -417,11 +459,15 @@ impl CreateVaultView {
                 ),
                 cx,
             ))
-            .child(Input::new(&self.password).mask_toggle())
-            .child(Input::new(&self.confirm).mask_toggle())
+            .child(lock_screen::field(&self.password, true, window, cx))
+            .child(lock_screen::field(&self.confirm, true, window, cx))
             .children(error.as_deref().map(|e| lock_screen::error(e, cx)))
-            .child(self.submit_button("account-create", "Create account", cx))
-            .child(lock_screen::links().child(self.back_link("account-back", "Back", cx)))
+            .child(self.submit_button(
+                "account-create",
+                "Create account",
+                self.are_filled(&[&self.password, &self.confirm], cx),
+                cx,
+            ))
             .into_any_element()
     }
 
@@ -434,8 +480,7 @@ impl CreateVaultView {
         if SyncService::global(cx).read(cx).has_unsaved_vault() {
             return column
                 .child(
-                    Button::new("account-save-again")
-                        .primary()
+                    lock_screen::primary_button("account-save-again")
                         .child("Try again")
                         .on_click(cx.listener(|_, _, _, cx| {
                             SyncService::global(cx)
@@ -446,18 +491,12 @@ impl CreateVaultView {
         }
         column
             .child(
-                Button::new("account-retry")
-                    .primary()
+                lock_screen::primary_button("account-retry")
                     .child("Try again")
                     .on_click(
                         cx.listener(|this, _, window, cx| this.start_account_sign_in(window, cx)),
                     ),
             )
-            .child(lock_screen::links().child(self.back_link(
-                "account-plain",
-                "Create a vault without an account",
-                cx,
-            )))
             .into_any_element()
     }
 
@@ -465,17 +504,12 @@ impl CreateVaultView {
         &self,
         id: &'static str,
         label: &'static str,
+        is_ready: bool,
         cx: &mut Context<Self>,
     ) -> Button {
-        Button::new(id)
-            .primary()
+        lock_screen::submit_button(id, is_ready)
             .child(lock_screen::enter_label(label))
             .on_click(cx.listener(|this, _, window, cx| this.submit_account(window, cx)))
-    }
-
-    fn back_link(&self, id: &'static str, label: &'static str, cx: &mut Context<Self>) -> Button {
-        lock_screen::link(id, label)
-            .on_click(cx.listener(|this, _, window, cx| this.leave_account(window, cx)))
     }
 }
 
@@ -490,9 +524,10 @@ fn working_label(step: &GitHubStep) -> &'static str {
 impl Render for CreateVaultView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.mode {
-            Mode::Plain => self.render_plain(cx),
-            Mode::Account => self.render_account(cx),
+            Mode::Plain => self.render_plain(window, cx),
+            Mode::Account => self.render_account(window, cx),
         };
-        lock_screen::screen(content, window, cx)
+        let footer = self.footer(cx);
+        lock_screen::screen(content, footer, window)
     }
 }

@@ -42,6 +42,7 @@ impl UpdateView {
     fn close_button(label: &'static str, cx: &mut Context<Self>) -> Button {
         Button::new("update-close")
             .small()
+            .h(crate::ui::controls::button_height())
             .ghost()
             .child(label)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(UpdateViewEvent::Closed)))
@@ -50,6 +51,7 @@ impl UpdateView {
     fn download_button(label: &'static str) -> Button {
         Button::new("update-download")
             .small()
+            .h(crate::ui::controls::button_height())
             .primary()
             .child(label)
             .on_click(|_, _, cx| {
@@ -70,6 +72,7 @@ impl UpdateView {
             Download::Running { .. } => vec![
                 Button::new("update-cancel")
                     .small()
+                    .h(crate::ui::controls::button_height())
                     .ghost()
                     .child("Cancel")
                     .on_click(|_, _, cx| {
@@ -79,6 +82,7 @@ impl UpdateView {
                 // The download goes on; the title bar keeps showing it.
                 Button::new("update-hide")
                     .small()
+                    .h(crate::ui::controls::button_height())
                     .child("Hide")
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(UpdateViewEvent::Closed))),
             ],
@@ -87,6 +91,7 @@ impl UpdateView {
                 Self::close_button("Later", cx),
                 Button::new("update-restart")
                     .small()
+                    .h(crate::ui::controls::button_height())
                     .primary()
                     .child("Restart now")
                     .on_click(|_, _, cx| {
@@ -97,6 +102,7 @@ impl UpdateView {
                 Self::close_button("Close", cx),
                 Button::new("update-reveal")
                     .small()
+                    .h(crate::ui::controls::button_height())
                     .primary()
                     .child(REVEAL_LABEL)
                     .on_click(|_, _, cx| {
@@ -156,7 +162,7 @@ impl Render for UpdateView {
         };
         let text = |text: String| {
             div()
-                .text_size(rems_from_px(12.5))
+                .text_size(rems_from_px(13.))
                 .text_color(fg)
                 .child(text)
         };
@@ -224,7 +230,7 @@ impl Render for UpdateView {
                     .id("update-notes")
                     .max_h(rems_from_px(200.))
                     .overflow_y_scroll()
-                    .text_size(rems_from_px(12.5))
+                    .text_size(rems_from_px(13.))
                     .text_color(fg)
                     // Plain text: a string child is never read as markup.
                     .child(release.notes.clone()),

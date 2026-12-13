@@ -13,12 +13,16 @@ pub const DEFAULT_TERMINAL_FONT_SIZE: f32 = 12.0;
 pub const MIN_TERMINAL_FONT_SIZE: f32 = 6.0;
 pub const MAX_TERMINAL_FONT_SIZE: f32 = 40.0;
 
+/// Interface font size in pixels: the base text size at 100% interface size.
+pub const DEFAULT_UI_FONT_SIZE: f32 = 14.0;
+pub const MIN_UI_FONT_SIZE: f32 = 11.0;
+pub const MAX_UI_FONT_SIZE: f32 = 20.0;
+
 /// Side panel widths at 100% interface size, and the bounds a drag clamps to.
-pub const DEFAULT_SIDEBAR_WIDTH: f32 = 232.;
-// The footer needs it: "New host" and two icon buttons.
+/// The sidebar's default width comes from the theme.
+// The footer needs it: the account name and two icon buttons.
 pub const MIN_SIDEBAR_WIDTH: f32 = 190.;
 const MAX_SIDEBAR_WIDTH: f32 = 480.;
-pub const DEFAULT_SERVER_PANEL_WIDTH: f32 = 320.;
 pub const MIN_SERVER_PANEL_WIDTH: f32 = 260.;
 const MAX_SERVER_PANEL_WIDTH: f32 = 640.;
 
@@ -308,6 +312,18 @@ const DEFAULT_RECENT_HOSTS_LIMIT: usize = 6;
 pub struct Preferences {
     #[serde(default, deserialize_with = "or_default")]
     pub theme: ThemePreference,
+    /// Theme ids: a built-in or a file stem in the themes folder.
+    #[serde(default = "default_dark_theme", deserialize_with = "or_default")]
+    pub dark_theme: String,
+    #[serde(default = "default_light_theme", deserialize_with = "or_default")]
+    pub light_theme: String,
+    /// 0 to 100; 0 turns the window blur off. Read it through
+    /// `Preferences::translucency`, which clamps a hand-edited value.
+    #[serde(
+        default = "default_translucency",
+        deserialize_with = "translucency_or_full"
+    )]
+    pub translucency: u8,
     /// Show the history suggestions popup in the terminal, and read the
     /// server's shell history for it.
     #[serde(default = "default_true")]
@@ -328,6 +344,15 @@ pub struct Preferences {
     /// Whole-interface zoom. `None` follows the display, see `theme::auto_ui_scale`.
     #[serde(default, deserialize_with = "or_default")]
     pub ui_scale: Option<f32>,
+    /// Family of the interface font. `None` is the system font.
+    #[serde(default, deserialize_with = "or_default")]
+    pub ui_font_family: Option<String>,
+    /// Read it through `Preferences::ui_font_size`, which clamps a hand-edited value.
+    #[serde(default = "default_ui_font_size")]
+    pub ui_font_size: f32,
+    /// Family for addresses, paths and other data text. `None` is the bundled Cascadia Code.
+    #[serde(default, deserialize_with = "or_default")]
+    pub mono_font_family: Option<String>,
     /// `None` until the user answers the question, and until then the app
     /// makes no update request on its own. Set by `load_from` from the raw
     /// file, see `update_checks_in`.
@@ -353,8 +378,12 @@ pub struct Preferences {
     #[serde(default)]
     pub is_server_panel_shown: bool,
     /// Read the widths through their getters, which clamp a hand-edited value.
-    #[serde(default = "default_sidebar_width")]
-    pub sidebar_width: f32,
+    /// `None` until the sidebar's edge is dragged: the theme's width.
+    #[serde(default)]
+    pub sidebar_width: Option<f32>,
+    /// Whether the hosts screen shows the selected host on its right.
+    #[serde(default = "default_true")]
+    pub is_inspector_shown: bool,
     #[serde(default = "default_server_panel_width")]
     pub server_panel_width: f32,
     #[serde(default, deserialize_with = "or_default")]
@@ -389,6 +418,13 @@ pub struct Preferences {
     pub host_subtitle: HostSubtitle,
     #[serde(default)]
     pub is_sidebar_compact: bool,
+    /// Distro icons in the sidebar in their brand colours, not one muted one.
+    #[serde(default)]
+    pub is_sidebar_icons_colored: bool,
+    #[serde(default = "default_true")]
+    pub is_sidebar_groups_shown: bool,
+    #[serde(default = "default_true")]
+    pub is_sidebar_pinned_shown: bool,
     #[serde(default = "default_true")]
     pub is_feedback_button_shown: bool,
     /// The sort of the file panes, so it outlives a restart.
@@ -397,6 +433,64 @@ pub struct Preferences {
     /// Selecting text in the terminal copies it.
     #[serde(default)]
     pub is_copy_on_select: bool,
+    /// The gradient from the sidebar into the content; off leaves the hairline.
+    #[serde(default = "default_true")]
+    pub is_soft_sidebar_edge: bool,
+    /// Replaces the old relative `pane_translucency` key, which is ignored.
+    #[serde(default, deserialize_with = "or_default")]
+    pub pane_transparency: PaneTransparency,
+}
+
+/// The strongest see-through a pane can be set to, in percent.
+pub const MAX_PANE_TRANSPARENCY: u8 = 60;
+
+/// Each pane's own see-through in percent (alpha = 1 - value / 100), on top of
+/// the master translucency. `None` follows the theme.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PaneTransparency {
+    #[serde(default, deserialize_with = "or_default")]
+    pub sidebar: Option<u8>,
+    /// The list, the file panes and the settings page.
+    #[serde(default, deserialize_with = "or_default")]
+    pub content: Option<u8>,
+    /// The inspector, the host form and the server panel.
+    #[serde(default, deserialize_with = "or_default")]
+    pub side_panel: Option<u8>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub terminal: Option<u8>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Sidebar,
+    Content,
+    SidePanel,
+    Terminal,
+}
+
+impl PaneTransparency {
+    pub fn get(&self, pane: Pane) -> Option<u8> {
+        match pane {
+            Pane::Sidebar => self.sidebar,
+            Pane::Content => self.content,
+            Pane::SidePanel => self.side_panel,
+            Pane::Terminal => self.terminal,
+        }
+    }
+
+    pub fn set(&mut self, pane: Pane, amount: u8) {
+        let slot = match pane {
+            Pane::Sidebar => &mut self.sidebar,
+            Pane::Content => &mut self.content,
+            Pane::SidePanel => &mut self.side_panel,
+            Pane::Terminal => &mut self.terminal,
+        };
+        *slot = Some(amount.min(MAX_PANE_TRANSPARENCY));
+    }
+
+    pub fn is_any_set(&self) -> bool {
+        *self != Self::default()
+    }
 }
 
 /// The update answer the raw file holds. Read on its own so that a file that
@@ -427,6 +521,18 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(T::deserialize(value).unwrap_or_default())
+}
+
+/// A hand-edited value that is not a whole number keeps the blur on rather
+/// than turning it off.
+fn translucency_or_full<'de, D>(deserializer: D) -> Result<u8, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value
+        .as_u64()
+        .map_or(default_translucency(), |amount| amount.min(100) as u8))
 }
 
 /// A hand-edited chord gpui cannot parse would panic when bound, so it is
@@ -468,12 +574,13 @@ fn default_terminal_font_size() -> f32 {
     DEFAULT_TERMINAL_FONT_SIZE
 }
 
-fn default_sidebar_width() -> f32 {
-    DEFAULT_SIDEBAR_WIDTH
+fn default_ui_font_size() -> f32 {
+    DEFAULT_UI_FONT_SIZE
 }
 
-fn default_server_panel_width() -> f32 {
-    DEFAULT_SERVER_PANEL_WIDTH
+/// The server panel starts as wide as the theme's inspector.
+pub fn default_server_panel_width() -> f32 {
+    crate::theme::inspector_width()
 }
 
 /// A size the terminal can lay out. The file is hand-editable, so the stored
@@ -490,7 +597,7 @@ fn clamp_terminal_font_size(size: f32) -> f32 {
 fn clamp_sidebar_width(width: f32) -> f32 {
     clamp_or_default(
         width,
-        DEFAULT_SIDEBAR_WIDTH,
+        crate::theme::default_sidebar_width(),
         MIN_SIDEBAR_WIDTH,
         MAX_SIDEBAR_WIDTH,
     )
@@ -499,9 +606,30 @@ fn clamp_sidebar_width(width: f32) -> f32 {
 fn clamp_server_panel_width(width: f32) -> f32 {
     clamp_or_default(
         width,
-        DEFAULT_SERVER_PANEL_WIDTH,
+        default_server_panel_width(),
         MIN_SERVER_PANEL_WIDTH,
         MAX_SERVER_PANEL_WIDTH,
+    )
+}
+
+fn default_dark_theme() -> String {
+    crate::theme::DEFAULT_DARK.to_string()
+}
+
+fn default_light_theme() -> String {
+    crate::theme::DEFAULT_LIGHT.to_string()
+}
+
+fn default_translucency() -> u8 {
+    100
+}
+
+fn clamp_ui_font_size(size: f32) -> f32 {
+    clamp_or_default(
+        size,
+        DEFAULT_UI_FONT_SIZE,
+        MIN_UI_FONT_SIZE,
+        MAX_UI_FONT_SIZE,
     )
 }
 
@@ -516,12 +644,18 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             theme: ThemePreference::default(),
+            dark_theme: default_dark_theme(),
+            light_theme: default_light_theme(),
+            translucency: default_translucency(),
             is_suggestions_enabled: true,
             is_option_meta: false,
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_font: TerminalFont::default(),
             terminal_scheme: TerminalScheme::default(),
             ui_scale: None,
+            ui_font_family: None,
+            ui_font_size: DEFAULT_UI_FONT_SIZE,
+            mono_font_family: None,
             update_checks: None,
             terminal_position: TerminalPosition::default(),
             is_second_pane_shown: false,
@@ -529,8 +663,9 @@ impl Default for Preferences {
             is_touch_id_enabled: false,
             remember_unlock: RememberUnlock::Never,
             is_server_panel_shown: false,
-            sidebar_width: DEFAULT_SIDEBAR_WIDTH,
-            server_panel_width: DEFAULT_SERVER_PANEL_WIDTH,
+            sidebar_width: None,
+            is_inspector_shown: true,
+            server_panel_width: default_server_panel_width(),
             hidden_panel_sections: Vec::new(),
             editor_command: default_editor_command(),
             is_editor_default_open: false,
@@ -541,9 +676,14 @@ impl Default for Preferences {
             recent_hosts_limit: DEFAULT_RECENT_HOSTS_LIMIT,
             host_subtitle: HostSubtitle::default(),
             is_sidebar_compact: false,
+            is_sidebar_icons_colored: false,
+            is_sidebar_groups_shown: true,
+            is_sidebar_pinned_shown: true,
             is_feedback_button_shown: true,
             file_sort: Default::default(),
             is_copy_on_select: false,
+            is_soft_sidebar_edge: true,
+            pane_transparency: PaneTransparency::default(),
         }
     }
 }
@@ -579,11 +719,39 @@ impl Preferences {
             })
     }
 
+    /// The theme id used in light or in dark mode.
+    pub fn theme_id(is_light: bool, cx: &gpui::App) -> String {
+        let chosen = cx.try_global::<Self>().map(|prefs| {
+            if is_light {
+                prefs.light_theme.clone()
+            } else {
+                prefs.dark_theme.clone()
+            }
+        });
+        match chosen {
+            Some(id) if !id.is_empty() => id,
+            _ if is_light => default_light_theme(),
+            _ => default_dark_theme(),
+        }
+    }
+
+    pub fn translucency(cx: &gpui::App) -> u8 {
+        cx.try_global::<Self>()
+            .map_or(default_translucency(), |prefs| prefs.translucency.min(100))
+    }
+
     pub fn ui_scale(cx: &gpui::App) -> Option<f32> {
         cx.try_global::<Self>()
             .and_then(|prefs| prefs.ui_scale)
             .filter(|scale| scale.is_finite())
             .map(|scale| scale.clamp(0.75, 2.0))
+    }
+
+    pub fn ui_font_size(cx: &gpui::App) -> f32 {
+        cx.try_global::<Self>()
+            .map_or(DEFAULT_UI_FONT_SIZE, |prefs| {
+                clamp_ui_font_size(prefs.ui_font_size)
+            })
     }
 
     pub fn terminal_font(cx: &gpui::App) -> TerminalFont {
@@ -609,6 +777,17 @@ impl Preferences {
             .is_some_and(|prefs| prefs.is_second_pane_shown)
     }
 
+    pub fn is_soft_sidebar_edge(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_none_or(|prefs| prefs.is_soft_sidebar_edge)
+    }
+
+    pub fn pane_transparency(cx: &gpui::App) -> PaneTransparency {
+        cx.try_global::<Self>()
+            .map(|prefs| prefs.pane_transparency)
+            .unwrap_or_default()
+    }
+
     /// True when the preferences were never loaded, which matches the default.
     pub fn is_sidebar_shown(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
@@ -632,14 +811,18 @@ impl Preferences {
 
     pub fn sidebar_width(cx: &gpui::App) -> f32 {
         cx.try_global::<Self>()
-            .map_or(DEFAULT_SIDEBAR_WIDTH, |prefs| {
-                clamp_sidebar_width(prefs.sidebar_width)
-            })
+            .and_then(|prefs| prefs.sidebar_width)
+            .map_or_else(crate::theme::default_sidebar_width, clamp_sidebar_width)
+    }
+
+    pub fn is_inspector_shown(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_none_or(|prefs| prefs.is_inspector_shown)
     }
 
     pub fn server_panel_width(cx: &gpui::App) -> f32 {
         cx.try_global::<Self>()
-            .map_or(DEFAULT_SERVER_PANEL_WIDTH, |prefs| {
+            .map_or_else(default_server_panel_width, |prefs| {
                 clamp_server_panel_width(prefs.server_panel_width)
             })
     }
@@ -732,6 +915,21 @@ impl Preferences {
             .is_some_and(|prefs| prefs.is_sidebar_compact)
     }
 
+    pub fn is_sidebar_icons_colored(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.is_sidebar_icons_colored)
+    }
+
+    pub fn is_sidebar_groups_shown(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_none_or(|prefs| prefs.is_sidebar_groups_shown)
+    }
+
+    pub fn is_sidebar_pinned_shown(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_none_or(|prefs| prefs.is_sidebar_pinned_shown)
+    }
+
     pub fn is_feedback_button_shown(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
             .is_none_or(|prefs| prefs.is_feedback_button_shown)
@@ -769,13 +967,23 @@ impl Preferences {
         Self::save_when_settled(cx, move |prefs| prefs.terminal_font_size == size);
     }
 
+    pub fn set_ui_font_size(size: f32, cx: &mut gpui::App) {
+        let size = clamp_ui_font_size(size);
+        Self::update(cx, |prefs| prefs.ui_font_size = size);
+    }
+
     pub fn set_sidebar_width(width: f32, cx: &mut gpui::App) {
         let width = clamp_sidebar_width(width);
         if Self::sidebar_width(cx) == width {
             return;
         }
-        cx.default_global::<Self>().sidebar_width = width;
-        Self::save_when_settled(cx, move |prefs| prefs.sidebar_width == width);
+        cx.default_global::<Self>().sidebar_width = Some(width);
+        Self::save_when_settled(cx, move |prefs| prefs.sidebar_width == Some(width));
+    }
+
+    /// Back to the theme's width.
+    pub fn reset_sidebar_width(cx: &mut gpui::App) {
+        Self::update(cx, |prefs| prefs.sidebar_width = None);
     }
 
     pub fn set_server_panel_width(width: f32, cx: &mut gpui::App) {
@@ -911,6 +1119,42 @@ mod tests {
         let future: Preferences =
             serde_json::from_str(r#"{"theme":"light","future_field":42}"#).unwrap();
         assert_eq!(future.theme, ThemePreference::Light);
+    }
+
+    #[test]
+    fn appearance_extras_default_on_and_load_from_old_files() {
+        let fresh = Preferences::default();
+        assert!(fresh.is_soft_sidebar_edge);
+        assert_eq!(fresh.pane_transparency, PaneTransparency::default());
+        assert!(!fresh.pane_transparency.is_any_set());
+
+        let old: Preferences =
+            serde_json::from_str(r#"{"theme":"light","translucency":40}"#).unwrap();
+        assert_eq!(old.translucency, 40);
+        assert!(old.is_soft_sidebar_edge);
+        assert_eq!(old.pane_transparency, PaneTransparency::default());
+
+        let old_default: Preferences = serde_json::from_str(
+            r#"{"pane_translucency":{"sidebar":100,"content":100,"side_panel":100,"terminal":100}}"#,
+        )
+        .unwrap();
+        assert_eq!(old_default.pane_transparency, PaneTransparency::default());
+
+        let partial: Preferences = serde_json::from_str(
+            r#"{"pane_transparency":{"sidebar":25,"terminal":"x","content":400}}"#,
+        )
+        .unwrap();
+        assert_eq!(partial.pane_transparency.sidebar, Some(25));
+        assert_eq!(partial.pane_transparency.content, None);
+        assert_eq!(partial.pane_transparency.terminal, None);
+        assert!(partial.pane_transparency.is_any_set());
+
+        let broken: Preferences = serde_json::from_str(r#"{"pane_transparency":7}"#).unwrap();
+        assert_eq!(broken.pane_transparency, PaneTransparency::default());
+
+        let mut set = PaneTransparency::default();
+        set.set(Pane::Content, 200);
+        assert_eq!(set.content, Some(MAX_PANE_TRANSPARENCY));
     }
 
     #[test]
@@ -1130,6 +1374,9 @@ mod tests {
         assert_eq!(old.recent_hosts_limit, 6);
         assert_eq!(old.host_subtitle, HostSubtitle::LastOpened);
         assert!(!old.is_sidebar_compact);
+        assert!(!old.is_sidebar_icons_colored);
+        assert!(old.is_sidebar_groups_shown);
+        assert!(old.is_sidebar_pinned_shown);
         assert!(old.is_feedback_button_shown);
 
         let pinned = uuid::Uuid::new_v4();
@@ -1139,6 +1386,7 @@ mod tests {
             recent_hosts_limit: 10,
             host_subtitle: HostSubtitle::UserAtHost,
             is_sidebar_compact: true,
+            is_sidebar_icons_colored: true,
             is_feedback_button_shown: false,
             ..Preferences::default()
         };
@@ -1149,6 +1397,7 @@ mod tests {
         assert_eq!(back.recent_hosts_limit, 10);
         assert_eq!(back.host_subtitle, HostSubtitle::UserAtHost);
         assert!(back.is_sidebar_compact);
+        assert!(back.is_sidebar_icons_colored);
         assert!(!back.is_feedback_button_shown);
     }
 
@@ -1303,6 +1552,27 @@ mod tests {
     }
 
     #[test]
+    fn interface_font_settings_default_clamp_and_load_from_old_files() {
+        let old: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(old.ui_font_family, None);
+        assert_eq!(old.mono_font_family, None);
+        assert_eq!(old.ui_font_size, DEFAULT_UI_FONT_SIZE);
+
+        let set: Preferences = serde_json::from_str(
+            r#"{"ui_font_family":"Inter","mono_font_family":"Menlo","ui_font_size":16}"#,
+        )
+        .unwrap();
+        assert_eq!(set.ui_font_family.as_deref(), Some("Inter"));
+        assert_eq!(set.mono_font_family.as_deref(), Some("Menlo"));
+        assert_eq!(set.ui_font_size, 16.0);
+
+        assert_eq!(clamp_ui_font_size(14.0), 14.0);
+        assert_eq!(clamp_ui_font_size(2.0), MIN_UI_FONT_SIZE);
+        assert_eq!(clamp_ui_font_size(99.0), MAX_UI_FONT_SIZE);
+        assert_eq!(clamp_ui_font_size(f32::NAN), DEFAULT_UI_FONT_SIZE);
+    }
+
+    #[test]
     fn terminal_font_size_is_clamped_to_a_usable_range() {
         assert_eq!(clamp_terminal_font_size(14.0), 14.0);
         assert_eq!(clamp_terminal_font_size(0.0), MIN_TERMINAL_FONT_SIZE);
@@ -1323,15 +1593,19 @@ mod tests {
         assert_eq!(clamp_sidebar_width(300.), 300.);
         assert_eq!(clamp_sidebar_width(10.), MIN_SIDEBAR_WIDTH);
         assert_eq!(clamp_sidebar_width(9e9), MAX_SIDEBAR_WIDTH);
-        assert_eq!(clamp_sidebar_width(f32::NAN), DEFAULT_SIDEBAR_WIDTH);
+        assert_eq!(
+            clamp_sidebar_width(f32::NAN),
+            crate::theme::default_sidebar_width()
+        );
         assert_eq!(clamp_server_panel_width(0.), MIN_SERVER_PANEL_WIDTH);
         assert_eq!(
             clamp_server_panel_width(f32::INFINITY),
-            DEFAULT_SERVER_PANEL_WIDTH
+            default_server_panel_width()
         );
         let empty: Preferences = serde_json::from_str("{}").unwrap();
-        assert_eq!(empty.sidebar_width, DEFAULT_SIDEBAR_WIDTH);
-        assert_eq!(empty.server_panel_width, DEFAULT_SERVER_PANEL_WIDTH);
+        assert_eq!(empty.sidebar_width, None);
+        assert!(empty.is_inspector_shown);
+        assert_eq!(empty.server_panel_width, default_server_panel_width());
     }
 
     #[test]

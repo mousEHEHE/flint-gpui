@@ -4,6 +4,7 @@ pub mod closed_tabs;
 pub mod command_palette;
 pub mod confirm_dialog;
 pub mod context_menu;
+pub mod controls;
 pub mod create_vault_view;
 pub mod feedback_view;
 pub mod file_pane;
@@ -52,26 +53,28 @@ pub mod update_service;
 pub mod update_view;
 pub mod window_chrome;
 
-/// The chrome every dialog shares.
-///
-/// gpui-component paints a dialog in `theme.background`, the very colour of
-/// the ground behind it, with the faint `border` token and no shadow, so it
-/// reads as text floating on the app rather than a surface above it. This
-/// swaps in the floating-surface colour, the border meant for surfaces that
-/// sit above the chrome, and the four-layer shadow Zed gives its modals.
+/// The chrome every dialog shares: the opaque floating surface, the hairline
+/// meant for surfaces above the chrome, and the dialog radius.
+/// gpui-component paints its own soft shadow over any we set here.
 pub fn dialog_chrome(dialog: gpui_component::dialog::Dialog) -> gpui_component::dialog::Dialog {
     use gpui::prelude::*;
 
     dialog
         .bg(crate::theme::pop_surface())
         .border_color(crate::theme::float_border())
-        .rounded(rems_from_px(12.))
+        .rounded(rems_from_px(crate::theme::dialog_radius()))
         .shadow(modal_shadow())
 }
 
-/// Corner radius of the working area, the card that holds the host list or
-/// a session.
-pub const PANEL_RADIUS: f32 = 10.;
+/// The chrome of a menu, popover or other small floating surface.
+pub fn float_chrome<E: gpui::Styled>(element: E) -> E {
+    element
+        .bg(crate::theme::pop_surface())
+        .border_1()
+        .border_color(crate::theme::float_border())
+        .rounded(rems_from_px(crate::theme::menu_radius()))
+        .shadow(modal_shadow())
+}
 
 /// A size that follows the interface scale; equals `px(value)` at 100%.
 pub const fn rems_from_px(value: f32) -> gpui::Rems {
@@ -104,11 +107,12 @@ impl ResizeEdge {
     }
 
     fn reset_width(self, cx: &mut gpui::App) {
-        let width = match self {
-            Self::Sidebar => crate::preferences::DEFAULT_SIDEBAR_WIDTH,
-            Self::ServerPanel => crate::preferences::DEFAULT_SERVER_PANEL_WIDTH,
-        };
-        self.set_unscaled_width(width, cx);
+        match self {
+            Self::Sidebar => crate::preferences::Preferences::reset_sidebar_width(cx),
+            Self::ServerPanel => {
+                self.set_unscaled_width(crate::preferences::default_server_panel_width(), cx)
+            }
+        }
     }
 }
 
@@ -161,28 +165,18 @@ pub fn resize_edge(edge: ResizeEdge) -> gpui::Stateful<gpui::Div> {
 
 pub const DIALOG_NARROW: gpui::Pixels = gpui::px(400.);
 pub const DIALOG_WIDE: gpui::Pixels = gpui::px(480.);
-/// The host form: user, host and port share a row, and so do the folder and
-/// the tags.
-pub const DIALOG_FORM: gpui::Pixels = gpui::px(620.);
 
-/// The four-layer shadow Zed gives its modals, shared by dialogs, the palette
-/// and the settings card so they all sit at the same height.
+/// The one soft shadow every floating surface casts, so they all sit at the
+/// same height. Nothing else in the app has a shadow.
 pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
-    let is_light = crate::theme::is_light();
-    let layer = |y: f32, blur: f32, alpha: f32| gpui::BoxShadow {
-        color: gpui::hsla(0., 0., 0., alpha),
-        offset: gpui::point(gpui::px(0.), gpui::px(y)),
-        blur_radius: gpui::px(blur),
+    let alpha = if crate::theme::is_light() { 0.14 } else { 0.36 };
+    vec![gpui::BoxShadow {
+        color: crate::theme::shadow().opacity(alpha),
+        offset: gpui::point(gpui::px(0.), gpui::px(8.)),
+        blur_radius: gpui::px(24.),
         spread_radius: gpui::px(0.),
         inset: false,
-    };
-    vec![
-        layer(2., 3., if is_light { 0.06 } else { 0.12 }),
-        layer(3., 6., if is_light { 0.06 } else { 0.08 }),
-        layer(6., 12., 0.04),
-        // Contact shadow: unblurred, it draws the panel's own edge.
-        layer(1., 0., if is_light { 0.04 } else { 0.12 }),
-    ]
+    }]
 }
 
 /// How tall a dialog's content may grow before it has to scroll.

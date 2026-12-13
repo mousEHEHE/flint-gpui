@@ -8,11 +8,10 @@ use gpui::{
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogFooter, DialogHeader, DialogTitle},
+    dialog::DialogAction,
     h_flex,
     notification::Notification,
-    tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -27,10 +26,10 @@ use crate::ui::app_picker::{AppPicker, AppPickerEvent};
 use crate::ui::closed_tabs::ClosedTabs;
 use crate::ui::command_palette::{CommandPalette, CommandPaletteEvent, PaletteCommand};
 use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::controls;
 use crate::ui::feedback_view::{FeedbackEvent, FeedbackView};
 use crate::ui::hidden_hosts;
 use crate::ui::import_view::{plural, ImportView, ImportViewEvent};
-use crate::ui::keymap;
 use crate::ui::passphrase_prompt::{PassphrasePromptEvent, PassphrasePromptView};
 use crate::ui::server_form::{FormEvent, FormMode, ServerFormView};
 use crate::ui::server_session::{
@@ -44,10 +43,10 @@ use crate::ui::sidebar::{HostStatus, Sidebar, SidebarEvent};
 use crate::ui::sync_service::SyncService;
 use crate::ui::transfer_conflict::transfer_conflict_dialog;
 use crate::ui::update_consent_view::{UpdateConsentEvent, UpdateConsentView};
-use crate::ui::update_service::{Download, UpdateService};
+use crate::ui::update_service::UpdateService;
 use crate::ui::update_view::{UpdateView, UpdateViewEvent};
 use crate::ui::window_chrome;
-use crate::ui::{dialog_chrome, VaultState, DIALOG_FORM, DIALOG_NARROW, DIALOG_WIDE};
+use crate::ui::{dialog_chrome, VaultState, DIALOG_NARROW, DIALOG_WIDE};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::ui::{resize_edge, ResizeEdge};
 use crate::vault::{AuthMethod, ServerEntry};
@@ -188,8 +187,12 @@ impl AppView {
         cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
             SidebarEvent::OpenServer(id) => this.open_server_by_id(*id, window, cx),
             SidebarEvent::CloseServer(id) => this.close_server_by_id(*id, window, cx),
-            SidebarEvent::AddServerRequested => this.show_server_form(FormMode::Add, window, cx),
-            SidebarEvent::ShowAllServers => this.show_all_servers(cx),
+            SidebarEvent::ShowHosts(scope) => {
+                this.show_all_servers(cx);
+                let scope = scope.clone();
+                this.servers_view
+                    .update(cx, |view, cx| view.set_scope(scope, cx));
+            }
             SidebarEvent::EditServerRequested(id) => this.show_edit_form(*id, window, cx),
             SidebarEvent::DeleteServerRequested(id) => this.delete_hosts(vec![*id], window, cx),
             SidebarEvent::ConnectInNewTab(id) => this.connect_in_new_tab(*id, window, cx),
@@ -198,7 +201,18 @@ impl AppView {
                 this.move_hosts_to_group(&[*host], *group, cx)
             }
             SidebarEvent::SettingsRequested => this.toggle_settings(window, cx),
+            SidebarEvent::CloseSettings => this.close_settings(window, cx),
+            SidebarEvent::ShowSettingsSection(section) => {
+                // The account menu asks for a section while Settings is closed.
+                this.open_settings(window, cx);
+                if let Some(settings) = this.settings_view.clone() {
+                    settings.update(cx, |settings, cx| settings.show_section(*section, cx));
+                    // A clicked row took the focus; Esc works from the page.
+                    settings.focus_handle(cx).focus(window, cx);
+                }
+            }
             SidebarEvent::FeedbackRequested => this.show_feedback_dialog(window, cx),
+            SidebarEvent::LockRequested => this.lock_vault(window, cx),
             SidebarEvent::ExportKeyRequested { host, key } => {
                 this.add_key_to_host(*host, *key, window, cx)
             }
@@ -239,6 +253,14 @@ impl AppView {
                 ServersViewEvent::ExportKeyRequested { host, key } => {
                     this.add_key_to_host(*host, *key, window, cx)
                 }
+                ServersViewEvent::ScopeChanged(scope) => {
+                    let scope = scope.clone();
+                    this.sidebar
+                        .update(cx, |sidebar, cx| sidebar.set_scope(scope, cx));
+                }
+                ServersViewEvent::ToggleSidebar => this.toggle_sidebar(cx),
+                ServersViewEvent::OpenCommandPalette => this.toggle_command_palette(window, cx),
+                ServersViewEvent::ShowUpdate => this.show_update_dialog(window, cx),
             },
         )
         .detach();
@@ -351,9 +373,11 @@ impl AppView {
     /// vault data alive (an edit form holds cleartext credentials) and would
     /// be back on screen after the next unlock.
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings_view = None;
+        self.drop_settings(cx);
         self.command_palette = None;
         window.close_all_dialogs(cx);
+        self.key_share_asked = None;
+        self.servers_view.update(cx, |view, cx| view.close_form(cx));
         self.status.clear();
         self.status_clear_task = None;
     }
@@ -474,50 +498,87 @@ impl AppView {
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_view.is_some() {
-            self.settings_view = None;
-            self.focus_handle.focus(window, cx);
+            self.close_settings(window, cx);
         } else {
-            self.command_palette = None;
-            let sv = cx.new(|cx| SettingsView::new(self.vault_state.clone(), window, cx));
-            cx.subscribe_in(
-                &sv,
-                window,
-                |this, _, event: &SettingsViewEvent, window, cx| match event {
-                    SettingsViewEvent::Close => {
-                        this.settings_view = None;
-                        this.focus_handle.focus(window, cx);
-                        cx.notify();
-                    }
-                    SettingsViewEvent::LockRequested => this.lock_vault(window, cx),
-                    SettingsViewEvent::ViewUpdate => {
-                        this.settings_view = None;
-                        this.show_update_dialog(window, cx);
-                    }
-                    SettingsViewEvent::AddKeyToHost(key_id) => {
-                        this.settings_view = None;
-                        this.show_host_picker_for_key(*key_id, window, cx);
-                    }
-                    SettingsViewEvent::RunSnippet(snippet_id) => {
-                        let id = *snippet_id;
-                        this.settings_view = None;
-                        this.run_snippet_on_active_session(id, cx);
-                        this.focus_handle.focus(window, cx);
-                        cx.notify();
-                    }
-                },
-            )
-            .detach();
-            self.settings_view = Some(sv);
+            self.open_settings(window, cx);
         }
+    }
+
+    /// Settings take the window's main area and the sidebar; the tab or host
+    /// list that was in front stays as it was underneath.
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_view.is_some() {
+            return;
+        }
+        self.command_palette = None;
+        let sv = cx.new(|cx| SettingsView::new(self.vault_state.clone(), window, cx));
+        cx.subscribe_in(
+            &sv,
+            window,
+            |this, _, event: &SettingsViewEvent, window, cx| match event {
+                SettingsViewEvent::Close => this.close_settings(window, cx),
+                SettingsViewEvent::SectionShown(section) => {
+                    let section = Some(*section);
+                    this.sidebar
+                        .update(cx, |sidebar, cx| sidebar.set_settings_section(section, cx));
+                }
+                SettingsViewEvent::LockRequested => this.lock_vault(window, cx),
+                SettingsViewEvent::ViewUpdate => {
+                    this.close_settings(window, cx);
+                    this.show_update_dialog(window, cx);
+                }
+                SettingsViewEvent::AddKeyToHost(key_id) => {
+                    this.close_settings(window, cx);
+                    this.show_host_picker_for_key(*key_id, window, cx);
+                }
+                SettingsViewEvent::RunSnippet(snippet_id) => {
+                    let id = *snippet_id;
+                    this.close_settings(window, cx);
+                    this.run_snippet_on_active_session(id, cx);
+                }
+            },
+        )
+        .detach();
+        let section = sv.read(cx).active_section();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_settings_section(Some(section), cx)
+        });
+        self.settings_view = Some(sv);
         cx.notify();
+    }
+
+    /// Back to where the user was: the host list or the tab in front.
+    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.drop_settings(cx) {
+            return;
+        }
+        self.focus_front_tab(window, cx);
+        cx.notify();
+    }
+
+    /// The keys back to Settings while they are open, else to this view.
+    fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match &self.settings_view {
+            Some(settings) => settings.focus_handle(cx).focus(window, cx),
+            None => self.focus_handle.focus(window, cx),
+        }
+    }
+
+    /// Settings gone without moving the focus. False if they were not open.
+    fn drop_settings(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.settings_view.take().is_none() {
+            return false;
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_settings_section(None, cx));
+        true
     }
 
     fn toggle_command_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.command_palette.is_some() {
             self.command_palette = None;
-            self.focus_handle.focus(window, cx);
+            self.focus_main(window, cx);
         } else {
-            self.settings_view = None;
             let has_active_server = self.active_session_shell_handle(cx).is_some();
             let is_split = self
                 .tabs
@@ -551,16 +612,18 @@ impl AppView {
                     match event {
                         CommandPaletteEvent::Close => {
                             this.command_palette = None;
-                            this.focus_handle.focus(window, cx);
+                            this.focus_main(window, cx);
                             cx.notify();
                         }
                         CommandPaletteEvent::OpenServer(id) => {
                             this.command_palette = None;
+                            this.drop_settings(cx);
                             this.open_server_by_id(*id, window, cx);
                             cx.notify();
                         }
                         CommandPaletteEvent::QuickConnect(target) => {
                             this.command_palette = None;
+                            this.drop_settings(cx);
                             this.quick_connect(target, window, cx);
                             cx.notify();
                         }
@@ -570,6 +633,7 @@ impl AppView {
                         } => {
                             let snip = *snippet_id;
                             this.command_palette = None;
+                            this.drop_settings(cx);
                             match server_id {
                                 None => {
                                     this.run_snippet_on_active_session(snip, cx);
@@ -587,7 +651,16 @@ impl AppView {
                         }
                         CommandPaletteEvent::RunCommand(command) => {
                             this.command_palette = None;
-                            this.focus_handle.focus(window, cx);
+                            // Commands that act on a session show it.
+                            if !matches!(
+                                command,
+                                PaletteCommand::OpenSettings
+                                    | PaletteCommand::SetTheme(_)
+                                    | PaletteCommand::LockVault
+                            ) {
+                                this.drop_settings(cx);
+                            }
+                            this.focus_main(window, cx);
                             this.run_palette_command(*command, window, cx);
                             cx.notify();
                         }
@@ -612,7 +685,7 @@ impl AppView {
         match command {
             PaletteCommand::NewHost => self.show_server_form(FormMode::Add, window, cx),
             PaletteCommand::ImportHosts => self.show_import_dialog(window, cx),
-            PaletteCommand::OpenSettings => self.toggle_settings(window, cx),
+            PaletteCommand::OpenSettings => self.open_settings(window, cx),
             PaletteCommand::LockVault => self.lock_vault(window, cx),
             PaletteCommand::SetTheme(pref) => {
                 crate::ui::settings::set_theme_preference(pref, window, cx)
@@ -685,7 +758,7 @@ impl AppView {
             .map(|s| s.read(cx).server_id.clone())
             .collect();
 
-        self.settings_view = None;
+        self.drop_settings(cx);
         let vault_state = self.vault_state.clone();
         let palette = cx.new(|cx| {
             CommandPalette::new_left_source_picker(
@@ -1096,8 +1169,8 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Over the palette or the settings the hints would only shine through
-        // the dimmed window.
+        // Over the palette the hints would only shine through the dimmed
+        // window, and Settings hide what they point at.
         if !shortcut_hints::is_hint_modifier(&event.modifiers) || self.is_overlay_open(window, cx) {
             self.hint_task = None;
             shortcut_hints::set_shown(false, window, cx);
@@ -1230,7 +1303,10 @@ impl AppView {
     fn change_active_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
         self.active_tab = idx;
         for (ix, session) in self.tabs.iter().enumerate() {
-            session.read(cx).set_in_front(ix == idx, cx);
+            session.update(cx, |session, cx| {
+                session.set_in_front(ix == idx, cx);
+                session.unseen.set_shown(ix == idx);
+            });
         }
         let active_id = self.tabs.get(idx).map(|s| s.read(cx).server_id.clone());
         self.sidebar
@@ -1268,10 +1344,14 @@ impl AppView {
         // In tab order, so the sidebar's OPEN zone does not reshuffle as
         // sessions come and go.
         let mut sessions: Vec<(String, HostStatus)> = Vec::with_capacity(self.tabs.len());
-        let mut open_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut connected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut unseen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
         for s in &self.tabs {
             let sess = s.read(cx);
             let id = sess.server_id.clone();
+            if sess.unseen.has_unseen {
+                unseen_ids.insert(id.clone());
+            }
             let status = if sess.browser.is_some() || sess.is_local {
                 HostStatus::Connected
             } else if sess.disconnected.is_some() || sess.has_connect_failure() {
@@ -1279,13 +1359,17 @@ impl AppView {
             } else {
                 HostStatus::Connecting
             };
-            sessions.push((id.clone(), status));
-            open_ids.insert(id);
+            if status == HostStatus::Connected {
+                connected_ids.insert(id.clone());
+            }
+            sessions.push((id, status));
         }
-        self.sidebar
-            .update(cx, |s, cx| s.set_sessions(sessions, cx));
+        self.sidebar.update(cx, |s, cx| {
+            s.set_sessions(sessions, cx);
+            s.set_unseen_sessions(unseen_ids, cx);
+        });
         self.servers_view
-            .update(cx, |s, cx| s.set_connected_ids(open_ids, cx));
+            .update(cx, |s, cx| s.set_connected_ids(connected_ids, cx));
     }
 
     /// A host whose team vault was lost goes on under a new id. Move the
@@ -1719,6 +1803,7 @@ impl AppView {
                 ServerSessionEvent::ReconnectRequested => {
                     this.reconnect_session(session_entity, window, cx);
                 }
+                ServerSessionEvent::UnseenOutput => this.sync_session_states(cx),
                 ServerSessionEvent::ConnectionStateChanged => {
                     this.sync_session_states(cx);
                     // A snippet queued for a host that could not be reached must
@@ -2077,26 +2162,21 @@ impl AppView {
                         })
                         .child(
                             v_flex()
-                                .p(rems_from_px(12.))
-                                .gap(rems_from_px(8.))
-                                .child(
-                                    DialogHeader::new().child(
-                                        DialogTitle::new()
-                                            .child(format!("{filename} changed on the host")),
-                                    ),
-                                )
-                                .child(div().text_size(rems_from_px(12.5)).child(format!(
-                                    "\"{filename}\" changed on the host while you were editing it here.",
+                                .gap(rems_from_px(10.))
+                                .child(controls::dialog_title(format!(
+                                    "{filename} changed on the host"
                                 )))
                                 .child(
-                                    DialogFooter::new().child(
-                                        DialogAction::new().child(
-                                            h_flex()
-                                                .gap_2()
-                                                .child(
-                                                    Button::new("conflict-cancel")
-                                                        .ghost()
-                                                        .child("Cancel")
+                                    div()
+                                        .text_size(rems_from_px(13.))
+                                        .text_color(crate::theme::text())
+                                        .child(format!(
+                                            "\"{filename}\" changed on the host while you were editing it here.",
+                                        )),
+                                )
+                                .child(div().mt(rems_from_px(4.)).child(controls::dialog_footer(
+                                    DialogAction::new().child(
+                                                    controls::quiet_button("conflict-cancel", "Cancel")
                                                         .on_click(move |_, window, cx| {
                                                             answer_conflict(
                                                                 &ws_c,
@@ -2110,10 +2190,12 @@ impl AppView {
                                                             );
                                                             window.close_dialog(cx);
                                                         }),
-                                                )
-                                                .child(
-                                                    Button::new("conflict-reload")
-                                                        .child("Reload from host")
+                                    ),
+                                    DialogAction::new().child(
+                                        h_flex()
+                                            .gap(rems_from_px(8.))
+                                            .child(
+                                                    controls::quiet_button("conflict-reload", "Reload from host")
                                                         .on_click(move |_, window, cx| {
                                                             answer_conflict(
                                                                 &ws_r,
@@ -2127,11 +2209,9 @@ impl AppView {
                                                             );
                                                             window.close_dialog(cx);
                                                         }),
-                                                )
-                                                .child(
-                                                    Button::new("conflict-overwrite")
-                                                        .primary()
-                                                        .child("Overwrite on host")
+                                            )
+                                            .child(
+                                                    controls::primary_button("conflict-overwrite", "Overwrite on host")
                                                         .on_click(move |_, window, cx| {
                                                             answer_conflict(
                                                                 &ws_o,
@@ -2145,10 +2225,9 @@ impl AppView {
                                                             );
                                                             window.close_dialog(cx);
                                                         }),
-                                                ),
-                                        ),
+                                            ),
                                     ),
-                                ),
+                                ))),
                         )
                 });
             })
@@ -2555,118 +2634,6 @@ impl AppView {
         });
     }
 
-    /// The title bar's mark for a newer build: a soft accent chip with the
-    /// version, or the percent while it downloads. `None` when there is
-    /// nothing newer.
-    fn render_update_mark(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let service = UpdateService::global(cx);
-        let service = service.read(cx);
-        let version = &service.release.as_ref()?.version;
-        let theme = cx.theme();
-        let danger = theme.danger;
-        let soft = (
-            crate::theme::accent_soft(),
-            theme.primary,
-            crate::theme::accent_soft_press(),
-        );
-        // (label, icon, fill, text, hover fill)
-        let (text, icon, (bg, fg, hover_bg)) = match service.download {
-            Download::Running { percent } => (
-                format!("Downloading {percent}%"),
-                "icons/download.svg",
-                soft,
-            ),
-            Download::Installing => ("Installing\u{2026}".into(), "icons/download.svg", soft),
-            // The one state that waits for the user, so it is the loud one.
-            Download::Installed { .. } => (
-                "Restart to update".into(),
-                "icons/rotate-cw.svg",
-                (theme.primary, theme.primary_foreground, theme.primary_hover),
-            ),
-            Download::Failed(_) | Download::Done { .. } => (
-                "Update failed".into(),
-                "icons/download.svg",
-                (danger.opacity(0.16), danger, danger.opacity(0.24)),
-            ),
-            Download::Idle => (format!("Update {version}"), "icons/download.svg", soft),
-        };
-        let progress = match service.download {
-            Download::Running { percent } => Some(f32::from(percent) / 100.),
-            _ => None,
-        };
-
-        Some(
-            h_flex()
-                .id("titlebar-update")
-                .flex_none()
-                .relative()
-                .overflow_hidden()
-                .h(rems_from_px(22.))
-                .px(rems_from_px(8.))
-                .gap(rems_from_px(4.))
-                .items_center()
-                .rounded(rems_from_px(4.))
-                .bg(bg)
-                .text_size(rems_from_px(11.))
-                .text_color(fg)
-                .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
-                // The chip fills up as the download goes.
-                .children(progress.map(|done| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .bottom_0()
-                        .left_0()
-                        .w(gpui::relative(done))
-                        .bg(crate::theme::accent_soft_press())
-                }))
-                .child(
-                    Icon::empty()
-                        .path(icon)
-                        .size(rems_from_px(11.))
-                        .text_color(fg),
-                )
-                .child(text)
-                .on_click(cx.listener(|this, _, window, cx| this.show_update_dialog(window, cx))),
-        )
-    }
-
-    fn render_sidebar_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tooltip = if Preferences::is_sidebar_shown(cx) {
-            keymap::with_label("Hide sidebar", "app.toggle_sidebar", cx)
-        } else {
-            keymap::with_label("Show sidebar", "app.toggle_sidebar", cx)
-        };
-        let hint = shortcut_hints::key("app.toggle_sidebar", cx);
-        let text = cx.theme().foreground;
-        div()
-            .id("titlebar-sidebar-toggle")
-            .flex_none()
-            .h(rems_from_px(24.))
-            .min_w(rems_from_px(24.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(rems_from_px(6.))
-            .text_color(cx.theme().muted_foreground)
-            .cursor_pointer()
-            .hover(move |s| s.bg(crate::theme::field()).text_color(text))
-            .active(|s| s.bg(crate::theme::element_active()))
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
-            .child(
-                if let Some(hint) = hint.filter(|_| shortcut_hints::is_shown(cx)) {
-                    shortcut_hints::badge(hint).into_any_element()
-                } else {
-                    Icon::empty()
-                        .path("icons/panel-left.svg")
-                        .size(rems_from_px(16.))
-                        .into_any_element()
-                },
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
-    }
-
     /// The dialog for writing to the developer.
     fn show_feedback_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| FeedbackView::new(self.vault_state.clone(), window, cx));
@@ -2719,7 +2686,10 @@ impl AppView {
 
         cx.subscribe_in(&form, window, move |this, form, event, window, cx| {
             match event {
-                FormEvent::Saved(entry) => {
+                FormEvent::Saved {
+                    entry,
+                    should_connect,
+                } => {
                     let id = entry.id;
                     if !is_add && this.asks_before_sharing_key(entry, form, cx) {
                         return;
@@ -2758,7 +2728,7 @@ impl AppView {
                         })
                     });
                     if let Some(Err(e)) = result {
-                        // A rejected jump-host link lands here; the dialog stays
+                        // A rejected jump-host link lands here; the form stays
                         // open, so the reason has to be shown in it.
                         tracing::error!(?e, "failed to save vault entry");
                         let message = e.to_string();
@@ -2777,18 +2747,22 @@ impl AppView {
                         this.push_forwards_to_session(id, forwards, cx);
                     }
                     this.key_share_asked = None;
-                    window.close_dialog(cx);
-                    if is_add {
-                        this.open_server_by_id(id, window, cx);
-                    } else {
+                    this.close_server_form(window, cx);
+                    if !is_add {
                         this.reconnect_failed_sessions(id, window, cx);
+                    }
+                    if *should_connect {
+                        this.open_server_by_id(id, window, cx);
+                    } else if is_add {
+                        this.servers_view
+                            .update(cx, |view, cx| view.select_host(id, cx));
                     }
                 }
                 FormEvent::Cancelled => {
                     this.key_share_asked = None;
-                    window.close_dialog(cx);
+                    this.close_server_form(window, cx);
                 }
-                // The dialog stays open, so the user's edits survive.
+                // The form stays open, so the user's edits survive.
                 FormEvent::ExportKeyToHost { host, key } => {
                     this.add_key_to_host(*host, *key, window, cx)
                 }
@@ -2796,23 +2770,28 @@ impl AppView {
         })
         .detach();
 
-        let form_for_dialog = form.clone();
-        window.open_dialog(&mut *cx, move |dialog, _, cx| {
-            dialog_chrome(dialog)
-                .w(scaled_px(DIALOG_FORM, cx))
-                // Enter saves through the form, which closes the dialog itself;
-                // the dialog's own Enter would close an unfinished form.
-                .on_ok(|_, _, _| false)
-                .child(form_for_dialog.clone())
-        });
-        // A new host starts from its address; pasting `user@host:port` there
+        // The form opens in the hosts screen's right pane, beside the list.
+        // The hosts screen is now in front; marking it as focused keeps
+        // `focus_front_tab_if_changed` from moving the keys to the list.
+        self.key_share_asked = None;
+        self.show_all_servers(cx);
+        self.focused_tab = None;
+        self.servers_view
+            .update(cx, |view, cx| view.show_form(form.clone(), cx));
+        // A host starts from its address; pasting `user@host:port` there
         // fills the user and the port too.
-        if is_add {
-            form.update(cx, |form, cx| form.focus_host(window, cx));
+        form.update(cx, |form, cx| form.focus_host(window, cx));
+    }
+
+    fn close_server_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.servers_view.update(cx, |view, cx| view.close_form(cx));
+        if self.active_tab >= self.tabs.len() {
+            self.servers_view.focus_handle(cx).focus(window, cx);
         }
     }
 
-    /// Settings, the palette or a dialog sits on top of the main view.
+    /// Settings fill the main area, or the palette or a dialog sits on top
+    /// of it: session shortcuts would act on something out of sight.
     fn is_overlay_open(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         self.settings_view.is_some()
             || self.command_palette.is_some()
@@ -2957,125 +2936,86 @@ impl AppView {
         crate::ui::sidebar::tab_order(&ids, &Preferences::pinned_hosts(cx))
     }
 
-    fn render_title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
-        #[cfg(target_os = "macos")]
-        let left_pad = if window.is_fullscreen() {
-            px(8.)
-        } else {
-            px(80.)
-        };
-        #[cfg(not(target_os = "macos"))]
-        let left_pad = px(6.);
-
-        let theme = cx.theme();
-        let bg_elevated = theme.title_bar;
-        let text_muted = theme.muted_foreground;
-        let text_placeholder = crate::theme::text_placeholder();
-        let field = crate::theme::field();
-
-        // Placed at the centre of the bar, whatever sits to its left and right.
-        let palette_trigger = h_flex()
-            .id("titlebar-palette-trigger")
-            .absolute()
-            .left(gpui::relative(0.5))
-            .top(gpui::relative(0.5))
-            .h(rems_from_px(24.))
-            .w(rems_from_px(360.))
-            .px(rems_from_px(10.))
-            .gap(rems_from_px(8.))
-            .items_center()
-            .bg(field)
-            .rounded(rems_from_px(7.))
-            .text_size(rems_from_px(12.5))
-            .text_color(text_placeholder)
-            .cursor_pointer()
-            .hover(|s| s.bg(crate::theme::element()).text_color(text_muted))
-            .active(|s| s.bg(crate::theme::element_active()).text_color(text_muted))
-            .child(
-                Icon::new(IconName::Search)
-                    .size(rems_from_px(13.))
-                    .text_color(text_placeholder),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child("Go to host, snippet or command"),
-            )
-            // Lit up like the other shortcut hints while the modifier is held.
-            .when_some(
-                keymap::label("app.command_palette", cx),
-                |el, palette_label| {
-                    el.child(if shortcut_hints::is_shown(cx) {
-                        shortcut_hints::badge(palette_label).into_any_element()
-                    } else {
-                        div()
-                            .flex()
-                            .items_center()
-                            .px(rems_from_px(5.))
-                            .py(px(1.))
-                            .rounded(rems_from_px(4.))
-                            .bg(field)
-                            .text_size(rems_from_px(10.5))
-                            .text_color(text_muted)
-                            .child(palette_label)
-                            .into_any_element()
-                    })
-                },
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx)));
-
-        // Pull palette trigger up & left by half its size via negative margins.
-        // `.occlude()` makes its hitbox opaque so clicks land on it instead of
-        // falling through to the draggable title-bar region beneath it.
-        let palette_trigger = palette_trigger
-            .ml(rems_from_px(-180.))
-            .mt(rems_from_px(-12.))
-            .occlude();
-
-        let update_mark = self.render_update_mark(cx);
-        let sidebar_toggle = self.render_sidebar_toggle(cx);
-
-        // Fills the space between "flint" and the right edge. The palette
-        // floats over its centre but `.occlude()`s itself, so the gaps on
-        // either side of the palette remain grab handles.
-        let drag_region = window_chrome::drag_region("titlebar-drag");
-
-        #[cfg(not(target_os = "macos"))]
-        let window_controls = window_chrome::window_controls(window);
-
-        // The title bar and the sidebar are one surface, so no line under it.
-        // The sidebar button comes right after the traffic lights on macOS.
-        let bar = h_flex()
-            .relative()
+    /// The top of the sidebar: room for the traffic lights, the sidebar
+    /// button, and the rest of the strip moves the window.
+    fn render_sidebar_title_row(
+        &self,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .flex_none()
             .w_full()
             .h(window_chrome::TITLE_BAR_HEIGHT)
-            .pl(left_pad)
-            .pr(rems_from_px(6.))
-            .gap(rems_from_px(8.))
-            .bg(bg_elevated)
             .items_center()
-            .child(sidebar_toggle)
-            .when(cfg!(not(target_os = "macos")), |bar| {
-                bar.child(
-                    div()
-                        .text_size(rems_from_px(12.))
-                        .text_color(text_muted)
-                        .child("Flint"),
-                )
-            })
-            .child(drag_region)
-            // Right of the drag region, which shrinks to make room: the
-            // search field is placed on its own and does not move.
-            .children(update_mark);
+            .child(window_chrome::title_leading(
+                window,
+                cx,
+                Box::new(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            ))
+            .child(window_chrome::drag_region("sidebar-title-drag"))
+    }
 
-        // Window controls sit at the far right (Windows/Linux).
+    /// Above a session or Settings: the palette's field across the pane, the
+    /// update mark on the right.
+    fn render_session_title_row(
+        &self,
+        is_sidebar_shown: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let leading = (!is_sidebar_shown).then(|| {
+            window_chrome::title_leading(
+                window,
+                cx,
+                Box::new(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            )
+        });
+        let update_mark = window_chrome::update_mark(
+            cx,
+            Box::new(cx.listener(|this, _, window, cx| this.show_update_dialog(window, cx))),
+        );
+        let palette_trigger = window_chrome::palette_trigger(
+            cx,
+            Box::new(cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))),
+        )
+        .flex_1();
+
         #[cfg(not(target_os = "macos"))]
-        let bar = bar.child(window_controls);
+        let window_controls = Some(window_chrome::window_controls(window));
+        #[cfg(target_os = "macos")]
+        let window_controls: Option<gpui::Div> = None;
 
-        // Palette is added last so it paints on top of the drag region.
-        bar.child(palette_trigger)
+        // Same insets as the hosts screen; the margins around the field move the window.
+        let margin = |id: &'static str, width: f32| {
+            window_chrome::drag_region(id)
+                .flex_none()
+                .w(rems_from_px(width))
+        };
+        h_flex()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(window_chrome::TITLE_BAR_HEIGHT)
+            .items_center()
+            .child(crate::ui::servers_view::list_backdrop(is_sidebar_shown, cx))
+            .map(|row| match leading {
+                Some(leading) => row
+                    .child(leading)
+                    .child(margin("session-title-drag-left", 12.)),
+                None => row.child(margin("session-title-drag-left", 20.)),
+            })
+            .child(palette_trigger)
+            .child(margin("session-title-drag-right", 8.))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .pr(rems_from_px(12.))
+                    .gap(rems_from_px(8.))
+                    .items_center()
+                    .children(update_mark)
+                    .children(window_controls),
+            )
     }
 
     fn render_active_tab(&self) -> AnyElement {
@@ -3098,10 +3038,8 @@ impl Render for AppView {
         if self.active_tab >= self.tabs.len() && self.focus_handle.is_focused(window) {
             self.servers_view.focus_handle(cx).focus(window, cx);
         }
-        let chrome = crate::theme::chrome();
-        let panel = cx.theme().background;
-        let border = crate::theme::border();
-        let is_sidebar_shown = Preferences::is_sidebar_shown(cx);
+        // Settings navigate from the sidebar, so it shows even if hidden.
+        let is_sidebar_shown = Preferences::is_sidebar_shown(cx) || self.settings_view.is_some();
         let sidebar_width = rems_from_px(Preferences::sidebar_width(cx));
         // At a large UI scale the two minimums outgrow the smallest window; the
         // card gives way, or the row would cut off the terminal's right side.
@@ -3114,8 +3052,42 @@ impl Render for AppView {
         };
         let min_card_width = MIN_CARD_WIDTH.min((window_width - beside_card).max(0.));
 
-        let title_bar = self.render_title_bar(window, cx);
-        let active_body = self.render_active_tab();
+        let is_hosts_screen = self.active_tab >= self.tabs.len();
+        let sidebar_column = is_sidebar_shown.then(|| {
+            div()
+                .relative()
+                .flex_shrink(1.)
+                .min_w(rems_from_px(crate::preferences::MIN_SIDEBAR_WIDTH))
+                .w(sidebar_width)
+                .h_full()
+                .bg(crate::theme::sidebar_background())
+                .child(
+                    v_flex()
+                        .size_full()
+                        .child(self.render_sidebar_title_row(window, cx))
+                        // Cached like the hosts view: a terminal frame or a
+                        // transfer tick redraws this view, and the sidebar has
+                        // not changed.
+                        .child(
+                            div().flex_1().min_h_0().child(
+                                self.sidebar
+                                    .clone()
+                                    .cached(StyleRefinement::default().size_full()),
+                            ),
+                        ),
+                )
+                // After the sidebar so its hitbox is on top.
+                .child(resize_edge(ResizeEdge::Sidebar))
+        });
+        let is_settings_screen = self.settings_view.is_some();
+        let session_title_row = (!is_hosts_screen || is_settings_screen)
+            .then(|| self.render_session_title_row(is_sidebar_shown, window, cx));
+        // Under Settings the tab or host list in front is not drawn; its
+        // sessions keep running.
+        let active_body = match &self.settings_view {
+            Some(settings) => settings.clone().into_any_element(),
+            None => self.render_active_tab(),
+        };
 
         // A short message from the last action floats over the bottom of the
         // working area for a few seconds.
@@ -3128,25 +3100,54 @@ impl Render for AppView {
                 .flex()
                 .justify_center()
                 .child(
-                    div()
+                    crate::ui::float_chrome(div())
                         .max_w(rems_from_px(480.))
                         .px(rems_from_px(12.))
-                        .py(rems_from_px(6.))
-                        .rounded(rems_from_px(8.))
-                        .border_1()
-                        .border_color(border)
-                        .bg(crate::theme::card())
-                        .shadow_md()
+                        .py(rems_from_px(7.))
                         .truncate()
-                        .text_size(rems_from_px(12.))
+                        .text_size(rems_from_px(13.))
                         .text_color(cx.theme().foreground)
                         .child(self.status.clone()),
                 )
         });
 
-        v_flex()
+        // Each pane paints its own fill once: the hosts view and a session
+        // their own panes, Settings the list's fill under the title row.
+        let main_column = if is_hosts_screen && !is_settings_screen {
+            div()
+                .relative()
+                .flex_1()
+                .min_w(rems_from_px(min_card_width))
+                .h_full()
+                .child(active_body)
+                .children(toast)
+                .into_any_element()
+        } else {
+            v_flex()
+                .relative()
+                .flex_1()
+                .min_w(rems_from_px(min_card_width))
+                .h_full()
+                .children(session_title_row)
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_hidden()
+                        .when(is_settings_screen, |body| {
+                            body.child(crate::ui::servers_view::list_backdrop(is_sidebar_shown, cx))
+                        })
+                        .child(active_body),
+                )
+                .children(toast)
+                .into_any_element()
+        };
+
+        h_flex()
             .size_full()
-            .bg(chrome)
+            .items_stretch()
+            .overflow_hidden()
             .track_focus(&self.focus_handle)
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_action(cx.listener(|this, _: &ToggleSettings, window, cx| {
@@ -3169,6 +3170,7 @@ impl Render for AppView {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenLocalTerminal, window, cx| {
+                this.drop_settings(cx);
                 this.open_local_terminal(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
@@ -3231,70 +3233,19 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ActivateTab9, window, cx| {
                 this.shortcut_activate_tab(8, window, cx)
             }))
-            .child(title_bar)
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .overflow_hidden()
-                    .on_drag_move(cx.listener(|_, event: &DragMoveEvent<ResizeEdge>, _, cx| {
-                        if *event.drag(cx) != ResizeEdge::Sidebar {
-                            return;
-                        }
-                        // The sidebar starts at the row's left edge.
-                        let width = (event.event.position.x - event.bounds.left()).min(
-                            event.bounds.size.width
-                                - px(MIN_CARD_WIDTH + 8.) * crate::theme::ui_scale(cx),
-                        );
-                        ResizeEdge::Sidebar.set_width(f32::from(width), cx);
-                        cx.notify();
-                    }))
-                    // Cached like the hosts view: a terminal frame or a
-                    // transfer tick redraws this view, and the sidebar has
-                    // not changed.
-                    .when(is_sidebar_shown, |row| {
-                        row.child(
-                            div()
-                                .relative()
-                                .flex_shrink(1.)
-                                .min_w(rems_from_px(crate::preferences::MIN_SIDEBAR_WIDTH))
-                                .h_full()
-                                .w(sidebar_width)
-                                .child(
-                                    self.sidebar
-                                        .clone()
-                                        .cached(StyleRefinement::default().size_full()),
-                                )
-                                // After the sidebar so its hitbox is on top.
-                                .child(resize_edge(ResizeEdge::Sidebar)),
-                        )
-                    })
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w(rems_from_px(min_card_width))
-                            .min_h_0()
-                            .when(!is_sidebar_shown, |card| card.ml(rems_from_px(8.)))
-                            .mr(rems_from_px(8.))
-                            .mb(rems_from_px(8.))
-                            .rounded(rems_from_px(crate::ui::PANEL_RADIUS))
-                            .border_1()
-                            .border_color(border)
-                            .relative()
-                            .bg(panel)
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_hidden()
-                                    .child(active_body),
-                            )
-                            .children(toast),
-                    ),
-            )
-            .when_some(self.settings_view.as_ref(), |el, sv| el.child(sv.clone()))
+            .on_drag_move(cx.listener(|_, event: &DragMoveEvent<ResizeEdge>, _, cx| {
+                if *event.drag(cx) != ResizeEdge::Sidebar {
+                    return;
+                }
+                // The sidebar starts at the row's left edge.
+                let width = (event.event.position.x - event.bounds.left()).min(
+                    event.bounds.size.width - px(MIN_CARD_WIDTH + 8.) * crate::theme::ui_scale(cx),
+                );
+                ResizeEdge::Sidebar.set_width(f32::from(width), cx);
+                cx.notify();
+            }))
+            .children(sidebar_column)
+            .child(main_column)
             .when_some(self.command_palette.as_ref(), |el, sl| el.child(sl.clone()))
     }
 }

@@ -9,7 +9,7 @@
 //! that file stays about the connection lifecycle.
 
 use gpui::prelude::*;
-use gpui::{div, px, AnyElement, Context, Hsla, SharedString};
+use gpui::{div, AnyElement, Context, Hsla, SharedString};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -106,11 +106,7 @@ impl ServerSession {
             .right(rems_from_px(8.))
             .top(rems_from_px(SESSION_HEADER_HEIGHT + 4.))
             .w(rems_from_px(POPOVER_W))
-            .bg(theme::pop_surface())
-            .border_1()
-            .border_color(theme::border_focused())
-            .rounded(rems_from_px(6.))
-            .shadow_lg()
+            .map(crate::ui::float_chrome)
             .overflow_hidden()
             .child(self.render_forwards_head(cx))
             .child(
@@ -118,8 +114,8 @@ impl ServerSession {
                     .id("forwards-pop-body")
                     .max_h(rems_from_px(360.))
                     .overflow_y_scroll()
-                    .p(rems_from_px(3.))
-                    .child(v_flex().gap(px(1.)).children(rows)),
+                    .p(rems_from_px(6.))
+                    .child(v_flex().gap(rems_from_px(theme::row_gap())).children(rows)),
             );
 
         Some(popover.into_any_element())
@@ -127,19 +123,18 @@ impl ServerSession {
 
     fn render_forwards_head(&self, cx: &Context<Self>) -> AnyElement {
         h_flex()
-            .h(rems_from_px(28.))
-            .pl(rems_from_px(11.))
+            .h(rems_from_px(36.))
+            .pl(rems_from_px(14.))
             .pr(rems_from_px(6.))
             .items_center()
             .gap(rems_from_px(8.))
-            .border_b_1()
+            .border_b(rems_from_px(theme::border_width()))
             .border_color(cx.theme().border)
-            .bg(theme::sunken_soft())
             .child(
                 div()
-                    .text_size(rems_from_px(10.))
+                    .text_size(rems_from_px(11.))
                     .font_semibold()
-                    .text_color(theme::muted_gray())
+                    .text_color(theme::text_dim())
                     .child("PORT FORWARDING"),
             )
             .child(div().flex_1())
@@ -169,7 +164,8 @@ impl ServerSession {
             .items_center()
             .gap(rems_from_px(8.))
             .px(rems_from_px(8.))
-            .rounded(rems_from_px(3.))
+            .rounded(rems_from_px(theme::row_radius()))
+            .hover(|s| s.bg(theme::row_hover()))
             .child(forward_kind_pill(forward.spec.kind))
             .child(
                 v_flex()
@@ -183,8 +179,7 @@ impl ServerSession {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(rems_from_px(12.))
-                                    .font_semibold()
+                                    .text_size(rems_from_px(13.))
                                     .text_color(cx.theme().foreground)
                                     .truncate()
                                     .child(SharedString::from(forward.name.clone())),
@@ -193,7 +188,7 @@ impl ServerSession {
                                 el.child(
                                     div()
                                         .flex_shrink_0()
-                                        .text_size(rems_from_px(10.))
+                                        .text_size(rems_from_px(11.))
                                         .font_semibold()
                                         .text_color(theme::warning())
                                         .child("PUBLIC"),
@@ -212,7 +207,7 @@ impl ServerSession {
                                     .flex_shrink_0()
                                     .max_w(rems_from_px(140.))
                                     .truncate()
-                                    .text_size(rems_from_px(10.5))
+                                    .text_size(rems_from_px(11.5))
                                     .text_color(state_color(&forward.state))
                                     .tooltip(move |window, cx| {
                                         Tooltip::new(tooltip_text.clone()).build(window, cx)
@@ -222,8 +217,9 @@ impl ServerSession {
                     )
                     .child(
                         div()
-                            .text_size(rems_from_px(11.))
-                            .text_color(cx.theme().muted_foreground)
+                            .font_family(theme::mono_font())
+                            .text_size(rems_from_px(11.5))
+                            .text_color(theme::text_dim())
                             .truncate()
                             .child(SharedString::from(forward.spec.route_label())),
                     ),
@@ -282,9 +278,9 @@ fn forward_kind_pill(kind: ForwardKind) -> impl IntoElement {
         .px(rems_from_px(4.))
         .flex()
         .items_center()
-        .rounded(rems_from_px(3.))
+        .rounded(rems_from_px(theme::control_radius()))
         .bg(theme::element())
-        .text_size(rems_from_px(10.))
+        .text_size(rems_from_px(11.))
         .text_color(theme::muted_gray())
         .child(kind.display_label())
 }

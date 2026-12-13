@@ -1,0 +1,764 @@
+//! The flat pieces settings pages and dialogs are built from: the page column,
+//! groups of rows, and the controls at the right end of a row.
+
+use std::rc::Rc;
+
+use gpui::prelude::*;
+use gpui::{
+    div, px, AnyElement, App, Div, ElementId, Entity, Focusable as _, SharedString, Stateful,
+    Window,
+};
+use gpui_component::{
+    button::{Button, ButtonVariants as _},
+    h_flex,
+    input::{Input, InputState},
+    searchable_list::{SearchableListItem, SearchableVec},
+    select::SelectState,
+    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+};
+
+use crate::theme as flint_theme;
+use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
+use crate::ui::rems_from_px;
+
+pub(crate) const PAGE_WIDTH: f32 = 640.;
+pub(crate) const PAGE_MARGIN: f32 = 48.;
+/// Room on the right when the window is narrower than the column.
+pub(crate) const PAGE_END: f32 = 24.;
+/// Side padding of every row in a group body.
+pub(crate) const ROW_INSET: f32 = 16.;
+/// The width of every dropdown and select at the end of a row.
+pub(crate) const CONTROL_WIDTH: f32 = 220.;
+/// The `group` name of a list row, for the actions shown on hover.
+pub(crate) const LIST_ROW_GROUP: &str = "list-row";
+
+/// A page in one column: scrolls as a whole, title included.
+pub(crate) fn page(
+    id: &'static str,
+    title: impl IntoElement,
+    content: impl IntoElement,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .size_full()
+        .overflow_y_scroll()
+        .flex()
+        .flex_col()
+        .items_center()
+        .child(
+            v_flex()
+                .w_full()
+                .max_w(rems_from_px(PAGE_MARGIN + PAGE_WIDTH + PAGE_END))
+                .pl(rems_from_px(PAGE_MARGIN))
+                .pr(rems_from_px(PAGE_END))
+                .pt(rems_from_px(20.))
+                .pb(rems_from_px(32.))
+                .flex_none()
+                .child(title)
+                .child(content),
+        )
+}
+
+/// The title row of a page: the title, then the actions the caller adds,
+/// 8px apart, at the column's right edge.
+pub(crate) fn title_row(title: impl IntoElement) -> Div {
+    h_flex()
+        .min_h(button_height())
+        .gap(rems_from_px(8.))
+        .items_center()
+        .child(h_flex().flex_1().min_w_0().items_center().child(title))
+}
+
+pub(crate) fn page_title(title: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(rems_from_px(20.))
+        .line_height(rems_from_px(28.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(flint_theme::text())
+        .child(title.into())
+}
+
+/// A labelled block of rows, with a hairline between two rows.
+pub(crate) fn group(label: impl Into<SharedString>, rows: Vec<AnyElement>) -> Div {
+    let label = label.into();
+    v_flex()
+        .mt(rems_from_px(20.))
+        .when(!label.is_empty(), |el| el.child(group_label(label)))
+        .child(group_body(rows))
+}
+
+pub(crate) fn group_label(label: impl Into<SharedString>) -> Div {
+    h_flex()
+        .h(rems_from_px(20.))
+        .mx(rems_from_px(2.))
+        .mb(rems_from_px(6.))
+        .gap(rems_from_px(6.))
+        .items_center()
+        .text_size(rems_from_px(11.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(flint_theme::text_dim())
+        .child(label.into().to_uppercase())
+}
+
+fn group_radius() -> f32 {
+    flint_theme::control_radius() + 2.
+}
+
+pub(crate) fn group_body(rows: Vec<AnyElement>) -> Div {
+    v_flex()
+        .rounded(rems_from_px(group_radius()))
+        .border_1()
+        .border_color(flint_theme::float_border())
+        .bg(flint_theme::card())
+        .children(rows.into_iter().enumerate().map(|(ix, row)| {
+            div()
+                .when(ix > 0, |el| {
+                    el.border_t_1().border_color(flint_theme::border())
+                })
+                .child(row)
+        }))
+}
+
+/// Label and optional description on the left, the control on the right.
+pub(crate) fn row(
+    label: impl Into<SharedString>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    h_flex()
+        .min_h(rems_from_px(44.))
+        .px(rems_from_px(ROW_INSET))
+        .py(rems_from_px(8.))
+        .gap(rems_from_px(24.))
+        .items_center()
+        .child(
+            v_flex()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(rems_from_px(13.))
+                        .text_color(flint_theme::text())
+                        .child(label.into()),
+                )
+                .children(description.map(description_text)),
+        )
+        .child(
+            h_flex()
+                .flex_none()
+                .gap(rems_from_px(8.))
+                .items_center()
+                .child(control),
+        )
+}
+
+/// A row with free content, for forms and lists that are not label + control.
+pub(crate) fn block(content: impl IntoElement) -> Div {
+    v_flex()
+        .px(rems_from_px(ROW_INSET))
+        .py(rems_from_px(12.))
+        .gap(rems_from_px(8.))
+        .child(content)
+}
+
+pub(crate) fn description_text(text: impl Into<SharedString>) -> Div {
+    div()
+        .mt(px(1.))
+        .text_size(rems_from_px(11.5))
+        .line_height(rems_from_px(16.))
+        .text_color(flint_theme::text_dim())
+        .child(text.into())
+}
+
+pub(crate) fn error_text(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_size(rems_from_px(12.))
+        .text_color(cx.theme().danger)
+        .child(text.into())
+}
+
+pub(crate) fn switch(
+    id: impl Into<ElementId>,
+    is_on: bool,
+    on_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> gpui_component::switch::Switch {
+    gpui_component::switch::Switch::new(id)
+        .small()
+        .checked(is_on)
+        .on_click(move |is_on: &bool, window, cx| on_change(*is_on, window, cx))
+}
+
+/// A tick box. The caller adds `.on_click` unless a parent row handles it.
+pub(crate) fn checkbox(
+    id: impl Into<ElementId>,
+    is_checked: bool,
+    is_disabled: bool,
+) -> Stateful<Div> {
+    let accent = flint_theme::accent();
+    let border = flint_theme::text_dim().opacity(0.45);
+    let border_hover = flint_theme::text_dim().opacity(0.75);
+    div()
+        .id(id)
+        .size(rems_from_px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(4.))
+        .border_1()
+        .border_color(if is_checked { accent } else { border })
+        .bg(if is_checked {
+            accent
+        } else {
+            flint_theme::field()
+        })
+        .when(is_disabled, |el| el.opacity(0.45))
+        .when(!is_disabled, |el| {
+            el.cursor_pointer()
+                .hover(move |s| s.border_color(if is_checked { accent } else { border_hover }))
+        })
+        .when(is_checked, |el| {
+            el.child(
+                Icon::new(IconName::Check)
+                    .size(rems_from_px(11.))
+                    .text_color(flint_theme::accent_ink()),
+            )
+        })
+}
+
+/// One choice out of a few, drawn as one flat control.
+pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
+    id: impl Into<SharedString>,
+    options: Vec<(T, SharedString)>,
+    selected: Option<T>,
+    on_pick: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> Div {
+    let id: SharedString = id.into();
+    let on_pick = Rc::new(on_pick);
+    h_flex()
+        .flex_none()
+        .p(px(2.))
+        .gap(px(2.))
+        .rounded(rems_from_px(flint_theme::control_radius() + 1.))
+        .bg(flint_theme::element())
+        .border_1()
+        .border_color(flint_theme::border())
+        .children(options.into_iter().enumerate().map(|(ix, (value, label))| {
+            let is_selected = selected == Some(value);
+            let on_pick = on_pick.clone();
+            div()
+                .id(ElementId::NamedInteger(id.clone(), ix as u64))
+                .focusable()
+                .tab_stop(true)
+                .h(rems_from_px(22.))
+                .px(rems_from_px(10.))
+                .flex()
+                .items_center()
+                .rounded(rems_from_px(flint_theme::control_radius() - 1.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .focus_visible(|s| s.border_color(flint_theme::accent()))
+                .text_size(rems_from_px(12.))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .cursor_pointer()
+                .map(|el| {
+                    if is_selected {
+                        el.bg(flint_theme::element_active())
+                            .text_color(flint_theme::text())
+                    } else {
+                        el.text_color(flint_theme::muted_gray()).hover(|s| {
+                            s.bg(flint_theme::row_hover())
+                                .text_color(flint_theme::text())
+                        })
+                    }
+                })
+                .child(label)
+                .on_click(move |_, window, cx| on_pick(value, window, cx))
+        }))
+}
+
+/// − value +, for a number with steps.
+pub(crate) fn stepper(
+    id: &'static str,
+    value: impl Into<SharedString>,
+    on_step: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> Div {
+    let on_step = Rc::new(on_step);
+    let button = |is_up: bool| {
+        let on_step = on_step.clone();
+        let icon = if is_up {
+            IconName::Plus
+        } else {
+            IconName::Minus
+        };
+        div()
+            .id((id, is_up as usize))
+            .focusable()
+            .tab_stop(true)
+            .size(rems_from_px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(rems_from_px(flint_theme::control_radius()))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|s| s.border_color(flint_theme::accent()))
+            .text_color(flint_theme::muted_gray())
+            .cursor_pointer()
+            .hover(|s| {
+                s.bg(flint_theme::element_hover())
+                    .text_color(flint_theme::text())
+            })
+            .active(|s| s.bg(flint_theme::element_active()))
+            .child(Icon::new(icon).size(rems_from_px(13.)))
+            .on_click(move |_, window, cx| on_step(is_up, window, cx))
+    };
+    h_flex()
+        .flex_none()
+        .h(rems_from_px(26.))
+        .items_center()
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .bg(flint_theme::element())
+        .border_1()
+        .border_color(flint_theme::border())
+        .child(button(false))
+        .child(
+            div()
+                .min_w(rems_from_px(52.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_l_1()
+                .border_r_1()
+                .border_color(flint_theme::border())
+                .text_size(rems_from_px(12.5))
+                .text_color(flint_theme::text())
+                .child(value.into()),
+        )
+        .child(button(true))
+}
+
+/// gpui-component's small button is 1.5rem, 21px at this app's 14px rem.
+pub(crate) fn button_height() -> gpui::Rems {
+    rems_from_px(28.)
+}
+
+/// The plain button of a settings row.
+pub(crate) fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .small()
+        .h(button_height())
+        .child(label.into())
+}
+
+/// A red text button for a step that removes or ends something. The step
+/// itself still asks before it acts, as it did.
+pub(crate) fn danger_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    is_enabled: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let danger = cx.theme().danger;
+    div()
+        .id(id)
+        .focusable()
+        .tab_stop(is_enabled)
+        .flex_none()
+        .h(button_height())
+        .px(rems_from_px(10.))
+        .flex()
+        .items_center()
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(flint_theme::accent()))
+        .text_size(rems_from_px(13.))
+        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_color(danger)
+        .map(|el| {
+            if is_enabled {
+                el.cursor_pointer()
+                    .hover(move |s| s.bg(danger.opacity(0.1)))
+            } else {
+                el.opacity(0.5)
+            }
+        })
+        .child(label.into())
+}
+
+/// A 30px single-line field on the field fill.
+pub(crate) fn text_field(input: &Entity<InputState>) -> Input {
+    Input::new(input)
+        .small()
+        .h(rems_from_px(30.))
+        .bg(flint_theme::field())
+        // Inside a group body the fill alone is too faint to read as a field.
+        .border_1()
+        .border_color(flint_theme::border())
+}
+
+/// The filter box of a page's title row. The library input ignores a set
+/// height, so the box is drawn here around a bare input.
+pub(crate) fn filter_field(input: &Entity<InputState>, window: &Window, cx: &App) -> Div {
+    let is_focused = input.read(cx).focus_handle(cx).is_focused(window);
+    h_flex()
+        .flex_none()
+        .w(rems_from_px(200.))
+        .h(button_height())
+        .items_center()
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .border_1()
+        .border_color(if is_focused {
+            flint_theme::accent()
+        } else {
+            flint_theme::border()
+        })
+        .bg(flint_theme::field())
+        .child(
+            Input::new(input).small().appearance(false).prefix(
+                Icon::new(IconName::Search)
+                    .size(rems_from_px(14.))
+                    .text_color(flint_theme::text_dim()),
+            ),
+        )
+}
+
+/// A quiet button with only an icon. A danger one has red ink.
+pub(crate) fn icon_button(
+    id: impl Into<ElementId>,
+    icon: Icon,
+    is_danger: bool,
+    cx: &App,
+) -> Stateful<Div> {
+    let ink = if is_danger {
+        cx.theme().danger
+    } else {
+        flint_theme::muted_gray()
+    };
+    let hover_ink = if is_danger { ink } else { flint_theme::text() };
+    div()
+        .id(id)
+        .focusable()
+        .tab_stop(true)
+        .flex_none()
+        .size(button_height())
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(flint_theme::accent()))
+        .text_color(ink)
+        .cursor_pointer()
+        .hover(move |s| s.bg(flint_theme::element_hover()).text_color(hover_ink))
+        .active(|s| s.bg(flint_theme::element_active()))
+        .child(icon.size(rems_from_px(14.)))
+}
+
+/// One row of a list in a group body. The end rows round their own corners,
+/// since the hover plate is not clipped to the group's. Has its hover set.
+pub(crate) fn list_row(
+    id: impl Into<ElementId>,
+    is_first: bool,
+    is_last: bool,
+    is_selected: bool,
+) -> Stateful<Div> {
+    let radius = rems_from_px(group_radius() - 1.);
+    h_flex()
+        .id(id)
+        .group(LIST_ROW_GROUP)
+        .w_full()
+        .min_h(rems_from_px(44.))
+        .px(rems_from_px(ROW_INSET))
+        .py(rems_from_px(6.))
+        .gap(rems_from_px(12.))
+        .items_center()
+        .when(is_first, |el| el.rounded_t(radius))
+        .when(is_last, |el| el.rounded_b(radius))
+        .map(|el| {
+            if is_selected {
+                el.bg(flint_theme::row_selected())
+                    .hover(|s| s.bg(flint_theme::row_selected_hover()))
+            } else {
+                el.hover(|s| s.bg(flint_theme::row_hover()))
+            }
+        })
+}
+
+/// The icon buttons at the end of a list row: shown on hover or selection.
+pub(crate) fn row_actions(is_selected: bool) -> Div {
+    h_flex()
+        .flex_none()
+        .gap(rems_from_px(2.))
+        .items_center()
+        .when(!is_selected, |el| {
+            el.invisible().group_hover(LIST_ROW_GROUP, |s| s.visible())
+        })
+}
+
+/// The name of a list row, in the UI font.
+pub(crate) fn list_name(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_shrink(1.)
+        .min_w(rems_from_px(80.))
+        .max_w(rems_from_px(220.))
+        .truncate()
+        .text_size(rems_from_px(13.))
+        .text_color(flint_theme::text())
+        .child(text.into())
+}
+
+/// Technical data of a list row: a key type, an address, a command.
+pub(crate) fn list_mono(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .truncate()
+        .font_family(flint_theme::mono_font())
+        .text_size(rems_from_px(12.))
+        .text_color(flint_theme::text_dim())
+        .child(text.into())
+}
+
+/// The meta at the end of a list row.
+pub(crate) fn list_meta(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .text_size(rems_from_px(12.))
+        .text_color(flint_theme::text_dim())
+        .child(text.into())
+}
+
+/// A list with nothing in it: one dim line in a normal group body.
+pub(crate) fn list_empty(text: impl Into<SharedString>) -> Div {
+    group_body(vec![h_flex()
+        .min_h(rems_from_px(44.))
+        .px(rems_from_px(ROW_INSET))
+        .justify_center()
+        .text_size(rems_from_px(13.))
+        .text_color(flint_theme::text_dim())
+        .child(text.into())
+        .into_any_element()])
+}
+
+/// The single primary action of a surface.
+pub(crate) fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .small()
+        .primary()
+        .h(button_height())
+        .child(label.into())
+}
+
+/// A dialog's title, level with gpui-component's close button.
+pub(crate) fn dialog_title(title: impl Into<SharedString>) -> Div {
+    h_flex()
+        .min_h(rems_from_px(28.))
+        .pr(rems_from_px(28.))
+        .items_center()
+        .text_size(rems_from_px(15.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(flint_theme::text())
+        .child(title.into())
+}
+
+/// A dialog's footer: the quiet way out on the left, the primary action on
+/// the right. Either side may be empty.
+pub(crate) fn dialog_footer(start: impl IntoElement, end: impl IntoElement) -> Div {
+    h_flex()
+        .w_full()
+        .pt(rems_from_px(12.))
+        .gap(rems_from_px(8.))
+        .items_center()
+        .justify_between()
+        .border_t_1()
+        .border_color(flint_theme::border())
+        .child(h_flex().gap(rems_from_px(8.)).items_center().child(start))
+        .child(h_flex().gap(rems_from_px(8.)).items_center().child(end))
+}
+
+/// A quiet status line: progress, a result, a problem.
+pub(crate) fn status_line(text: impl Into<SharedString>, color: gpui::Hsla) -> Div {
+    div()
+        .text_size(rems_from_px(12.))
+        .line_height(rems_from_px(16.))
+        .text_color(color)
+        .child(text.into())
+}
+
+/// The trigger of a dropdown: the current choice and a chevron.
+pub(crate) fn dropdown_trigger(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .focusable()
+        .tab_stop(true)
+        .flex_none()
+        .h(rems_from_px(26.))
+        .w(rems_from_px(CONTROL_WIDTH))
+        .pl(rems_from_px(10.))
+        .pr(rems_from_px(6.))
+        .gap(rems_from_px(8.))
+        .items_center()
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .bg(flint_theme::element())
+        .border_1()
+        .border_color(flint_theme::border())
+        .focus_visible(|s| s.border_color(flint_theme::accent()))
+        .cursor_pointer()
+        .hover(|s| s.bg(flint_theme::element_hover()))
+        .text_size(rems_from_px(12.5))
+        .text_color(flint_theme::text())
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(
+            Icon::new(IconName::ChevronDown)
+                .size(rems_from_px(13.))
+                .text_color(flint_theme::text_dim()),
+        )
+}
+
+/// One entry of a dropdown: its label, whether it is the current one, and
+/// what picking it does.
+pub(crate) struct Choice {
+    pub label: SharedString,
+    pub is_current: bool,
+    pub on_pick: Rc<dyn Fn(&mut Window, &mut App)>,
+}
+
+impl Choice {
+    pub fn new(
+        label: impl Into<SharedString>,
+        is_current: bool,
+        on_pick: impl Fn(&mut Window, &mut App) + 'static,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            is_current,
+            on_pick: Rc::new(on_pick),
+        }
+    }
+}
+
+/// A short list in a dropdown menu. The owner keeps which menu is open:
+/// `on_open_change(true)` asks to open this one, `false` to close it.
+pub(crate) fn dropdown(
+    id: impl Into<SharedString>,
+    is_open: bool,
+    choices: Vec<Choice>,
+    on_open_change: impl Fn(bool, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    let id: SharedString = id.into();
+    let on_open_change = Rc::new(on_open_change);
+    let label = choices
+        .iter()
+        .find(|choice| choice.is_current)
+        .map(|choice| choice.label.clone())
+        .unwrap_or_default();
+    let toggle = on_open_change.clone();
+    let trigger = dropdown_trigger(ElementId::Name(format!("{id}-trigger").into()), label)
+        .on_click(move |_, window, cx| toggle(!is_open, window, cx));
+    let item_id: SharedString = format!("{id}-item").into();
+    let items: Vec<ContextMenuItem> = choices
+        .into_iter()
+        .enumerate()
+        .map(|(ix, choice)| {
+            let close = on_open_change.clone();
+            let on_pick = choice.on_pick.clone();
+            let item = ContextMenuItem::new(
+                ElementId::NamedInteger(item_id.clone(), ix as u64),
+                choice.label,
+                move |_, window, cx| {
+                    close(false, window, cx);
+                    on_pick(window, cx);
+                },
+            );
+            if choice.is_current {
+                item.icon("icons/check.svg")
+            } else {
+                item
+            }
+        })
+        .collect();
+    let dismiss = on_open_change.clone();
+    PopoverMenu::new(ElementId::Name(id), is_open, trigger)
+        .anchor(gpui::Anchor::TopRight)
+        .items(items)
+        .on_dismiss(move |_, window, cx| dismiss(false, window, cx))
+}
+
+/// An entry of a searchable select: a label, the value it stands for, and
+/// the family to draw the label in when it names a font.
+#[derive(Clone, PartialEq)]
+pub(crate) struct SelectChoice {
+    pub label: SharedString,
+    pub value: SharedString,
+    pub font: Option<SharedString>,
+}
+
+impl SearchableListItem for SelectChoice {
+    type Value = SharedString;
+
+    fn title(&self) -> SharedString {
+        self.label.clone()
+    }
+
+    fn render(&self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .when_some(self.font.clone(), |el, font| el.font_family(font))
+            .child(self.label.clone())
+    }
+
+    fn value(&self) -> &SharedString {
+        &self.value
+    }
+}
+
+pub(crate) type SelectList = SearchableVec<SelectChoice>;
+
+/// A select whose list can change while it is shown: the items it was last
+/// given are kept, so it is only rebuilt when they differ.
+pub(crate) struct ListSelect {
+    pub state: Entity<SelectState<SelectList>>,
+    items: Vec<SelectChoice>,
+}
+
+impl ListSelect {
+    pub fn new(state: Entity<SelectState<SelectList>>) -> Self {
+        Self {
+            state,
+            items: Vec::new(),
+        }
+    }
+
+    /// Bring the list and the mark up to date. Only touches the select when
+    /// something changed: a needless update would redraw the window again.
+    pub fn sync(
+        &mut self,
+        items: Vec<SelectChoice>,
+        current: &SharedString,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let is_new_list = items != self.items;
+        if is_new_list {
+            self.items = items.clone();
+            self.state.update(cx, |state, cx| {
+                state.set_items(SearchableVec::new(items), window, cx)
+            });
+        }
+        let has_current = self.items.iter().any(|item| &item.value == current);
+        let is_moved = has_current && self.state.read(cx).selected_value() != Some(current);
+        // A new list moves every index, so the mark is set again even if it
+        // names the same value (or cleared, if the list lacks it).
+        if is_new_list || is_moved {
+            self.state.update(cx, |state, cx| {
+                state.set_selected_value(current, window, cx)
+            });
+        }
+    }
+}

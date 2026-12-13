@@ -15,7 +15,7 @@ pub fn init(cx: &mut App) {
 }
 
 /// "just now", "5 min ago", "2 h ago".
-fn ago(since: std::time::Instant) -> String {
+pub(crate) fn ago(since: std::time::Instant) -> String {
     let minutes = since.elapsed().as_secs() / 60;
     match minutes {
         0 => "just now".into(),

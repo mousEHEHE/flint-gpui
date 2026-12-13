@@ -1,276 +1,488 @@
 //! The app palette.
 //!
-//! Every colour the app paints lives in one `Palette`, instantiated twice:
-//! `DARK` (Andromeda) and `LIGHT`. A process-wide flag picks which one the
-//! zero-argument accessors below read, so switching the theme is one atomic
-//! store plus a repaint.
+//! Every colour the app paints, and a few sizes, come from a theme file (see
+//! `files`). The resolved dark and light palettes sit in two statics, and a
+//! process-wide flag picks which one the zero-argument accessors below read.
+
+mod files;
+
+pub use files::{
+    export_current_theme, open_themes_folder, ThemeLibrary, DEFAULT_DARK, DEFAULT_LIGHT,
+};
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-use gpui::{px, App, Hsla, Window, WindowAppearance};
+use gpui::{px, App, Hsla, SharedString, Window, WindowAppearance, WindowBackgroundAppearance};
 use gpui_component::theme::{Theme, ThemeMode, ThemeTokens};
 
-use crate::preferences::{Preferences, ThemePreference};
+use crate::preferences::{Pane, Preferences, ThemePreference, MAX_PANE_TRANSPARENCY};
 
-/// One complete set of app colours. `DARK` and `LIGHT` are the only instances.
-struct Palette {
-    // Surfaces and text
-    /// The window itself: title bar and sidebar. The working panel sits on it
-    /// as a rounded card, so the two read as separate layers without a line.
-    chrome: Hsla,
-    /// The main ground the app sits on.
-    background: Hsla,
-    /// Raised chrome: title bar, sidebar, tab bar, panels.
-    surface: Hsla,
-    /// Recessed strip: list/table headers, code blocks, key chips.
-    surface_sunken: Hsla,
-    /// Floating surfaces: popovers, context menus, dropdowns. In light mode
-    /// these stay pure white and lift off the tinted chrome by border + shadow.
-    surface_float: Hsla,
-    /// The settings modal's content pane, the lighter ground of the two.
-    modal_surface: Hsla,
-    /// The settings modal's nav rail and inner list panes, the tinted one.
-    modal_rail: Hsla,
-    border: Hsla,
-    /// Border for surfaces that float above the chrome, where `border` is too
-    /// faint to read.
-    border_focused: Hsla,
-    /// Outline of a modal card: the settings, the palette, dialogs. Lighter
-    /// than `border` so the card reads against the dimmed window.
-    float_border: Hsla,
-    /// Borderless fill for inputs, quiet buttons and hovered rows.
-    field: Hsla,
-    /// A group of rows set off from the panel, such as a folder of hosts.
-    card: Hsla,
-    text: Hsla,
-    text_muted: Hsla,
-    text_dim: Hsla,
-    text_placeholder: Hsla,
-    /// Code and read-only field text, one notch off `text`.
-    text_editor: Hsla,
+/// Declares the palette once: each field with the token name a theme file
+/// uses for it, so the struct, the parser and the export cannot drift apart.
+macro_rules! palette {
+    ($($field:ident = $token:literal,)*) => {
+        /// One resolved theme. Built by `files`, never by hand.
+        #[derive(Clone)]
+        struct Palette {
+            $($field: Hsla,)*
+            sizes: Sizes,
+            terminal_xterm: &'static [(u8, u8, u8); 256],
+            /// The theme's own alpha of sidebar, content, side panel and terminal.
+            theme_pane_alpha: [f32; 4],
+        }
 
-    // Interactive fills. Light mode inverts the ladder: hover and press get
-    // darker, not lighter.
-    element: Hsla,
-    element_hover: Hsla,
-    element_active: Hsla,
-    /// Switch track in the off position. It has to read against a white thumb.
-    switch_off: Hsla,
-    switch_thumb: Hsla,
+        /// Every colour token a theme file can set, in file order.
+        const COLOR_TOKENS: &[&str] = &[$($token),*];
 
-    // Accent
-    accent: Hsla,
-    accent_hover: Hsla,
-    accent_active: Hsla,
-    /// Text painted on top of a filled accent surface.
-    accent_ink: Hsla,
-    accent_soft: Hsla,
-    accent_soft_press: Hsla,
+        impl Palette {
+            fn empty() -> Self {
+                Self {
+                    $($field: gpui::transparent_black(),)*
+                    sizes: Sizes::default(),
+                    terminal_xterm: &[(0, 0, 0); 256],
+                    theme_pane_alpha: [1.; 4],
+                }
+            }
 
-    // Status
-    status_off: Hsla,
-    conflict: Hsla,
+            fn color(&self, token: &str) -> Option<Hsla> {
+                match token {
+                    $($token => Some(self.$field),)*
+                    _ => None,
+                }
+            }
 
-    // Semantic
-    danger: Hsla,
-    danger_hover: Hsla,
-    danger_active: Hsla,
-    danger_ink: Hsla,
-    success: Hsla,
-    success_hover: Hsla,
-    success_active: Hsla,
-    success_ink: Hsla,
-    warning: Hsla,
-    warning_hover: Hsla,
-    warning_active: Hsla,
-    warning_ink: Hsla,
-
-    // Base hues
-    /// Failed-run red, one step off `danger`.
-    run_red: Hsla,
-    /// Window-control "maximize" green, also the "in use" badge.
-    green_vc: Hsla,
-    blue_light: Hsla,
-    yellow: Hsla,
-    yellow_light: Hsla,
-    magenta: Hsla,
-    magenta_light: Hsla,
-    cyan: Hsla,
-    cyan_light: Hsla,
-
-    // Chrome and detail
-    selection: Hsla,
-    drop_target: Hsla,
-    scrollbar_thumb: Hsla,
-    scrollbar_thumb_hover: Hsla,
-    /// Modal scrim.
-    overlay: Hsla,
-    /// Two depths of "pressed into the surface" wash.
-    sunken_soft: Hsla,
-    sunken: Hsla,
-    search_hit: Hsla,
-    search_hit_active: Hsla,
-
-    // Terminal
-    term_bg: Hsla,
-    term_fg: Hsla,
+            fn color_mut(&mut self, token: &str) -> Option<&mut Hsla> {
+                match token {
+                    $($token => Some(&mut self.$field),)*
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-/// Andromeda.
-#[rustfmt::skip]
-static DARK: LazyLock<Palette> = LazyLock::new(|| Palette {
-    chrome:                gpui::rgb(0x1B1D23).into(),
-    background:            gpui::rgb(0x23262E).into(),
-    surface:               gpui::rgb(0x2B303B).into(),
-    surface_sunken:        gpui::rgb(0x1B1D23).into(),
-    surface_float:         gpui::rgb(0x2B303B).into(),
-    modal_surface:         gpui::rgb(0x23262E).into(),
-    modal_rail:            gpui::rgb(0x1B1D23).into(),
-    // White at low alpha instead of a dark line: it separates without
-    // carving a groove into the surface.
-    border:                gpui::rgba(0xFFFFFF12).into(),
-    border_focused:        gpui::rgb(0x746F77).into(),
-    float_border:          gpui::rgba(0xFFFFFF1C).into(),
-    field:                 gpui::rgba(0xFFFFFF0E).into(),
-    card:                  gpui::rgb(0x272A32).into(),
-    text:                  gpui::rgb(0xE1DDE4).into(),
-    text_muted:            gpui::rgb(0xADADAD).into(),
-    text_dim:              gpui::rgb(0x9A9AA0).into(),
-    text_placeholder:      gpui::rgb(0x69696A).into(),
-    text_editor:           gpui::rgb(0xD5CED9).into(),
+palette! {
+    // Surfaces. The first six are the see-through panes; translucency
+    // moves their alpha toward opaque.
+    window_background = "window.background",
+    panel_background = "panel.background",
+    surface = "surface",
+    sidebar_background = "sidebar.background",
+    list_background = "list.background",
+    inspector_background = "inspector.background",
+    surface_sunken = "surface.sunken",
+    popover_background = "popover.background",
+    modal_background = "modal.background",
+    modal_rail = "modal.rail",
+    modal_overlay = "modal.overlay",
+    card_background = "card.background",
+    field_background = "field.background",
 
-    element:               gpui::rgb(0x383A3F).into(),
-    element_hover:         gpui::rgb(0x434853).into(),
-    element_active:        gpui::rgb(0x4F535C).into(),
-    switch_off:            gpui::rgb(0x383A3F).into(),
-    switch_thumb:          gpui::rgb(0xE1DDE4).into(),
+    border = "border",
+    border_focused = "border.focused",
+    border_float = "border.float",
+    seam = "seam",
 
-    accent:                gpui::rgb(0x74C7EC).into(),
-    accent_hover:          gpui::hsla(0.551, 0.760, 0.770, 1.), // #74C7EC L+8%
-    accent_active:         gpui::hsla(0.551, 0.760, 0.590, 1.), // #74C7EC L-10%
-    accent_ink:            gpui::rgb(0x051A27).into(),
-    accent_soft:           gpui::rgba(0x74C7EC22).into(),
-    accent_soft_press:     gpui::rgba(0x74C7EC33).into(),
+    row_hover = "row.hover",
+    row_selected = "row.selected",
+    row_selected_hover = "row.selected.hover",
 
-    status_off:            gpui::rgb(0x565A64).into(),
-    conflict:              gpui::rgb(0xFAB387).into(),
+    text = "text",
+    text_muted = "text.muted",
+    text_dim = "text.dim",
+    text_placeholder = "text.placeholder",
+    text_editor = "text.editor",
 
-    danger:                gpui::rgb(0xFC644D).into(),
-    danger_hover:          gpui::hsla(0.022, 0.967, 0.715, 1.), // L+7%
-    danger_active:         gpui::hsla(0.022, 0.967, 0.545, 1.), // L-10%
-    danger_ink:            gpui::rgb(0xF7F7F7).into(),
-    success:               gpui::rgb(0x96E072).into(),
-    success_hover:         gpui::hsla(0.279, 0.640, 0.733, 1.), // L+7%
-    success_active:        gpui::hsla(0.279, 0.640, 0.563, 1.), // L-10%
-    success_ink:           gpui::rgb(0x1B1D23).into(),
-    warning:               gpui::rgb(0xFF9F2E).into(),
-    warning_hover:         gpui::hsla(0.090, 1.000, 0.660, 1.), // L+7%
-    warning_active:        gpui::hsla(0.090, 1.000, 0.490, 1.), // L-10%
-    warning_ink:           gpui::rgb(0x1B1D23).into(),
+    control_background = "control.background",
+    control_hover = "control.hover",
+    control_active = "control.active",
+    switch_off = "switch.off",
+    switch_thumb = "switch.thumb",
 
-    run_red:               gpui::rgb(0xEE5D43).into(),
-    green_vc:              gpui::rgb(0x9BC53D).into(),
-    blue_light:            gpui::rgb(0x7CB7FF).into(),
-    yellow:                gpui::rgb(0xFFE66D).into(),
-    yellow_light:          gpui::rgb(0xFBD831).into(),
-    magenta:               gpui::rgb(0xC74DED).into(),
-    magenta_light:         gpui::rgb(0xFF66C4).into(),
-    cyan:                  gpui::rgb(0x00E8C6).into(),
-    cyan_light:            gpui::rgb(0x5DFFDF).into(),
+    button_primary_background = "button.primary.background",
+    button_primary_hover = "button.primary.hover",
+    button_primary_active = "button.primary.active",
+    button_primary_text = "button.primary.text",
 
-    selection:             gpui::hsla(0.551, 0.760, 0.690, 0.30),
-    drop_target:           gpui::rgb(0x3A404E).into(),
-    scrollbar_thumb:       gpui::rgba(0x3A3F4C77).into(),
-    scrollbar_thumb_hover: gpui::rgba(0x3A3F4CAA).into(),
-    overlay:               gpui::rgba(0x00000099).into(),
-    sunken_soft:           gpui::rgba(0x0000002E).into(),
-    sunken:                gpui::rgba(0x00000038).into(),
-    search_hit:            gpui::rgba(0xFFE66D3C).into(),
-    search_hit_active:     gpui::rgba(0xFFE66D8C).into(),
+    accent = "accent",
+    accent_hover = "accent.hover",
+    accent_active = "accent.active",
+    accent_text = "accent.text",
+    accent_soft = "accent.soft",
+    accent_soft_pressed = "accent.soft.pressed",
 
-    term_bg:               gpui::rgb(0x23262E).into(),
-    term_fg:               gpui::rgb(0xD5CED9).into(),
-});
+    selection = "selection",
+    drop_target = "drop.target",
+    scrollbar_thumb = "scrollbar.thumb",
+    scrollbar_thumb_hover = "scrollbar.thumb.hover",
+    inset_soft = "inset.soft",
+    inset = "inset",
+    search_match = "search.match",
+    search_match_active = "search.match.active",
+    shadow = "shadow",
+    window_close_text = "window.close.text",
 
-/// The light counterpart. Every hue that carries text is darkened until it
-/// clears WCAG AA (4.5:1) on every light ground it can land on. The contrast
-/// test owns the matrix.
-#[rustfmt::skip]
-static LIGHT: LazyLock<Palette> = LazyLock::new(|| Palette {
-    chrome:                gpui::rgb(0xF1F3F7).into(),
-    background:            gpui::rgb(0xFFFFFF).into(),
-    surface:               gpui::rgb(0xF1F3F7).into(),
-    surface_sunken:        gpui::rgb(0xE9ECF2).into(),
-    surface_float:         gpui::rgb(0xFFFFFF).into(),
-    modal_surface:         gpui::rgb(0xFFFFFF).into(),
-    modal_rail:            gpui::rgb(0xF1F3F7).into(),
-    border:                gpui::rgb(0xD8DCE4).into(),
-    border_focused:        gpui::rgb(0xB4BAC6).into(),
-    float_border:          gpui::rgb(0xCDD2DB).into(),
-    field:                 gpui::rgba(0x1C1F260A).into(),
-    card:                  gpui::rgb(0xF7F8FA).into(),
-    text:                  gpui::rgb(0x1C1F26).into(),
-    text_muted:            gpui::rgb(0x474D58).into(),
-    text_dim:              gpui::rgb(0x5F6572).into(),
-    text_placeholder:      gpui::rgb(0x8A909C).into(),
-    text_editor:           gpui::rgb(0x2A2F3A).into(),
+    status_offline = "status.offline",
+    status_conflict = "status.conflict",
+    run_failed = "run.failed",
 
-    element:               gpui::rgb(0xE6E9EF).into(),
-    // Hover and press stay close to the pane: they carry body text, and a
-    // darker wash would drag the dim and accent roles under AA.
-    element_hover:         gpui::rgb(0xE1E5EC).into(),
-    element_active:        gpui::rgb(0xDEE2EA).into(),
-    switch_off:            gpui::rgb(0xCBD1DC).into(),
-    switch_thumb:          gpui::rgb(0xFFFFFF).into(),
+    danger = "danger",
+    danger_hover = "danger.hover",
+    danger_active = "danger.active",
+    danger_text = "danger.text",
+    success = "success",
+    success_hover = "success.hover",
+    success_active = "success.active",
+    success_text = "success.text",
+    warning = "warning",
+    warning_hover = "warning.hover",
+    warning_active = "warning.active",
+    warning_text = "warning.text",
 
-    accent:                gpui::rgb(0x0B6C95).into(),
-    accent_hover:          gpui::hsla(0.5495, 0.8625, 0.264, 1.), // #0B6C95 L-5%
-    accent_active:         gpui::hsla(0.5495, 0.8625, 0.214, 1.), // #0B6C95 L-10%
-    accent_ink:            gpui::rgb(0xFFFFFF).into(),
-    accent_soft:           gpui::rgba(0x0B6C951C).into(),
-    accent_soft_press:     gpui::rgba(0x0B6C952E).into(),
+    green_light = "green.light",
+    blue_light = "blue.light",
+    yellow = "yellow",
+    yellow_light = "yellow.light",
+    magenta = "magenta",
+    magenta_light = "magenta.light",
+    cyan = "cyan",
+    cyan_light = "cyan.light",
 
-    status_off:            gpui::rgb(0xA3A9B5).into(),
-    conflict:              gpui::rgb(0x9E4F0F).into(),
+    terminal_background = "terminal.background",
+    terminal_foreground = "terminal.foreground",
+    terminal_pane_background = "terminal.pane.background",
+    ansi_black = "terminal.ansi.black",
+    ansi_red = "terminal.ansi.red",
+    ansi_green = "terminal.ansi.green",
+    ansi_yellow = "terminal.ansi.yellow",
+    ansi_blue = "terminal.ansi.blue",
+    ansi_magenta = "terminal.ansi.magenta",
+    ansi_cyan = "terminal.ansi.cyan",
+    ansi_white = "terminal.ansi.white",
+    ansi_bright_black = "terminal.ansi.bright_black",
+    ansi_bright_red = "terminal.ansi.bright_red",
+    ansi_bright_green = "terminal.ansi.bright_green",
+    ansi_bright_yellow = "terminal.ansi.bright_yellow",
+    ansi_bright_blue = "terminal.ansi.bright_blue",
+    ansi_bright_magenta = "terminal.ansi.bright_magenta",
+    ansi_bright_cyan = "terminal.ansi.bright_cyan",
+    ansi_bright_white = "terminal.ansi.bright_white",
+}
 
-    danger:                gpui::rgb(0xC02A1B).into(),
-    danger_hover:          gpui::hsla(0.0152, 0.7534, 0.369, 1.), // L-6%
-    danger_active:         gpui::hsla(0.0152, 0.7534, 0.319, 1.), // L-11%
-    danger_ink:            gpui::rgb(0xFFFFFF).into(),
-    success:               gpui::rgb(0x1B7335).into(),
-    success_hover:         gpui::hsla(0.3826, 0.6197, 0.228, 1.), // L-5%
-    success_active:        gpui::hsla(0.3826, 0.6197, 0.178, 1.), // L-10%
-    success_ink:           gpui::rgb(0xFFFFFF).into(),
-    warning:               gpui::rgb(0x935600).into(),
-    warning_hover:         gpui::hsla(0.0975, 1.000, 0.238, 1.), // L-5%
-    warning_active:        gpui::hsla(0.0975, 1.000, 0.188, 1.), // L-10%
-    warning_ink:           gpui::rgb(0xFFFFFF).into(),
+/// The sizes a theme file can set, in pixels at 100% interface scale.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Sizes {
+    /// 0 hides every themed border.
+    border_width: f32,
+    /// Stock controls: buttons, inputs, dropdowns.
+    radius_control: f32,
+    /// A host row in the list.
+    row_height: f32,
+    /// A row in the file panes.
+    row_height_compact: f32,
+    /// The space between two rows, so their fills never touch.
+    row_gap: f32,
+    radius_row: f32,
+    /// Until the user drags the sidebar's edge.
+    sidebar_width: f32,
+    inspector_width: f32,
+    /// The inspector's pane while it holds the host form.
+    form_width: f32,
+    radius_dialog: f32,
+    /// Menus, popovers and the command palette.
+    radius_menu: f32,
+    /// The soft gradient from the sidebar into the content; 0 leaves the hairline only.
+    seam_fade_width: f32,
+}
 
-    run_red:               gpui::rgb(0xBA3229).into(),
-    green_vc:              gpui::rgb(0x457010).into(),
-    blue_light:            gpui::rgb(0x1C68C4).into(),
-    yellow:                gpui::rgb(0x7B6200).into(),
-    yellow_light:          gpui::rgb(0x8F7100).into(),
-    magenta:               gpui::rgb(0x8A2BC0).into(),
-    magenta_light:         gpui::rgb(0xAB399B).into(),
-    cyan:                  gpui::rgb(0x0C7162).into(),
-    cyan_light:            gpui::rgb(0x0A7266).into(),
+const SIZE_TOKENS: &[&str] = &[
+    "border.width",
+    "radius.control",
+    "row.height",
+    "row.height.compact",
+    "row.gap",
+    "radius.row",
+    "sidebar.width",
+    "inspector.width",
+    "form.width",
+    "radius.dialog",
+    "radius.menu",
+    "seam.fade.width",
+];
 
-    selection:             gpui::hsla(0.550, 0.865, 0.620, 0.32),
-    drop_target:           gpui::rgb(0xDCE7F2).into(),
-    scrollbar_thumb:       gpui::rgba(0x8A909C66).into(),
-    scrollbar_thumb_hover: gpui::rgba(0x8A909C99).into(),
-    overlay:               gpui::rgba(0x1C1F2659).into(),
-    sunken_soft:           gpui::rgba(0x1C1F260A).into(),
-    sunken:                gpui::rgba(0x1C1F260F).into(),
-    // Andromeda's yellow at 24% is invisible over white, so light uses amber.
-    search_hit:            gpui::rgba(0xFFC53D66).into(),
-    search_hit_active:     gpui::rgba(0xFFC53DB8).into(),
+impl Default for Sizes {
+    fn default() -> Self {
+        Self {
+            border_width: 1.,
+            radius_control: 6.,
+            row_height: 36.,
+            row_height_compact: 28.,
+            row_gap: 2.,
+            radius_row: 6.,
+            sidebar_width: 240.,
+            inspector_width: 344.,
+            form_width: 420.,
+            radius_dialog: 12.,
+            radius_menu: 10.,
+            seam_fade_width: 24.,
+        }
+    }
+}
 
-    term_bg:               gpui::rgb(0xFFFFFF).into(),
-    term_fg:               gpui::rgb(0x2A2F3A).into(),
-});
+impl Sizes {
+    fn get(&self, token: &str) -> Option<f32> {
+        match token {
+            "border.width" => Some(self.border_width),
+            "radius.control" => Some(self.radius_control),
+            "row.height" => Some(self.row_height),
+            "row.height.compact" => Some(self.row_height_compact),
+            "row.gap" => Some(self.row_gap),
+            "radius.row" => Some(self.radius_row),
+            "sidebar.width" => Some(self.sidebar_width),
+            "inspector.width" => Some(self.inspector_width),
+            "form.width" => Some(self.form_width),
+            "radius.dialog" => Some(self.radius_dialog),
+            "radius.menu" => Some(self.radius_menu),
+            "seam.fade.width" => Some(self.seam_fade_width),
+            _ => None,
+        }
+    }
+
+    fn get_mut(&mut self, token: &str) -> Option<&mut f32> {
+        match token {
+            "border.width" => Some(&mut self.border_width),
+            "radius.control" => Some(&mut self.radius_control),
+            "row.height" => Some(&mut self.row_height),
+            "row.height.compact" => Some(&mut self.row_height_compact),
+            "row.gap" => Some(&mut self.row_gap),
+            "radius.row" => Some(&mut self.radius_row),
+            "sidebar.width" => Some(&mut self.sidebar_width),
+            "inspector.width" => Some(&mut self.inspector_width),
+            "form.width" => Some(&mut self.form_width),
+            "radius.dialog" => Some(&mut self.radius_dialog),
+            "radius.menu" => Some(&mut self.radius_menu),
+            "seam.fade.width" => Some(&mut self.seam_fade_width),
+            _ => None,
+        }
+    }
+}
+
+/// The master (0..=1) and each pane's own transparency (0..=1); `None` keeps the theme's alpha.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Translucency {
+    master: f32,
+    sidebar: Option<f32>,
+    content: Option<f32>,
+    side_panel: Option<f32>,
+    terminal: Option<f32>,
+}
+
+impl Translucency {
+    const fn uniform(master: f32) -> Self {
+        Self {
+            master,
+            sidebar: None,
+            content: None,
+            side_panel: None,
+            terminal: None,
+        }
+    }
+}
+
+impl Palette {
+    /// Final alpha = 1 - (1 - base) * master, where base is 1 - the pane's own transparency (or the theme's alpha).
+    fn apply_translucency(&mut self, amount: Translucency) {
+        self.theme_pane_alpha = [
+            self.sidebar_background.a,
+            self.list_background.a,
+            self.inspector_background.a,
+            self.terminal_pane_background.a,
+        ];
+        let max = f32::from(MAX_PANE_TRANSPARENCY) / 100.;
+        for (pane, own) in [
+            (&mut self.window_background, None),
+            (&mut self.panel_background, None),
+            (&mut self.surface, None),
+            (&mut self.sidebar_background, amount.sidebar),
+            (&mut self.list_background, amount.content),
+            (&mut self.inspector_background, amount.side_panel),
+            (&mut self.terminal_pane_background, amount.terminal),
+        ] {
+            let base = own.map_or(pane.a, |own| 1. - own.clamp(0., max));
+            pane.a = pane_alpha(base, amount.master);
+        }
+    }
+
+    fn hide_borders(&mut self) {
+        for border in [
+            &mut self.border,
+            &mut self.border_focused,
+            &mut self.border_float,
+            &mut self.seam,
+        ] {
+            border.a = 0.;
+        }
+    }
+
+    fn ansi(&self) -> [Hsla; 16] {
+        [
+            self.ansi_black,
+            self.ansi_red,
+            self.ansi_green,
+            self.ansi_yellow,
+            self.ansi_blue,
+            self.ansi_magenta,
+            self.ansi_cyan,
+            self.ansi_white,
+            self.ansi_bright_black,
+            self.ansi_bright_red,
+            self.ansi_bright_green,
+            self.ansi_bright_yellow,
+            self.ansi_bright_blue,
+            self.ansi_bright_magenta,
+            self.ansi_bright_cyan,
+            self.ansi_bright_white,
+        ]
+    }
+}
+
+/// `alpha` at full translucency, 1 (solid) at none.
+fn pane_alpha(alpha: f32, translucency: f32) -> f32 {
+    alpha + (1. - alpha) * (1. - translucency.clamp(0., 1.))
+}
+
+/// macOS and Windows can blur what is behind the window; Linux stays opaque.
+pub fn can_blur() -> bool {
+    cfg!(any(target_os = "macos", target_os = "windows"))
+}
+
+/// The translucency preference as 0..=1; always 0 where the window cannot blur.
+pub fn translucency(cx: &App) -> f32 {
+    if !can_blur() {
+        return 0.;
+    }
+    f32::from(Preferences::translucency(cx)) / 100.
+}
+
+fn translucency_amounts(cx: &App) -> Translucency {
+    let panes = Preferences::pane_transparency(cx);
+    let own = |amount: Option<u8>| amount.map(|percent| f32::from(percent) / 100.);
+    Translucency {
+        master: translucency(cx),
+        sidebar: own(panes.sidebar),
+        content: own(panes.content),
+        side_panel: own(panes.side_panel),
+        terminal: own(panes.terminal),
+    }
+}
+
+/// What a pane's slider shows: its own value, else the one its theme gives.
+pub fn pane_transparency(pane: Pane, cx: &App) -> u8 {
+    if let Some(amount) = Preferences::pane_transparency(cx).get(pane) {
+        return amount.min(MAX_PANE_TRANSPARENCY);
+    }
+    let index = match pane {
+        Pane::Sidebar => 0,
+        Pane::Content => 1,
+        Pane::SidePanel => 2,
+        Pane::Terminal => 3,
+    };
+    let percent = ((1. - active().theme_pane_alpha[index]) * 100.).round();
+    percent.clamp(0., f32::from(MAX_PANE_TRANSPARENCY)) as u8
+}
+
+pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
+    if translucency(cx) > 0. {
+        WindowBackgroundAppearance::Blurred
+    } else {
+        WindowBackgroundAppearance::Opaque
+    }
+}
+
+/// What the root paints under every screen where the window can blur: nothing
+/// while it does, so the panes' own fills show, else the solid panel colour
+/// that gpui-component's root paints elsewhere.
+pub fn root_fill(cx: &App) -> Hsla {
+    if !can_blur() || translucency(cx) > 0. {
+        gpui::transparent_black()
+    } else {
+        active().panel_background
+    }
+}
+
+static DARK: LazyLock<RwLock<Arc<Palette>>> =
+    LazyLock::new(|| RwLock::new(Arc::new(files::default_palette(false))));
+static LIGHT: LazyLock<RwLock<Arc<Palette>>> =
+    LazyLock::new(|| RwLock::new(Arc::new(files::default_palette(true))));
+
+/// A swap drops the old palette once the last reader lets go of it.
+fn store_palettes(dark: Palette, light: Palette) {
+    *DARK.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(dark);
+    *LIGHT.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(light);
+    GENERATION.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Re-resolves both palettes from the theme files and the preferences.
+fn refresh_palettes(cx: &mut App) {
+    let translucency = translucency_amounts(cx);
+    let dark_id = Preferences::theme_id(false, cx);
+    let light_id = Preferences::theme_id(true, cx);
+    let library = cx.default_global::<ThemeLibrary>();
+    let (dark, light) = library.select(&dark_id, &light_id, translucency);
+    store_palettes(dark, light);
+}
+
+/// Loads every theme file and starts watching the themes folder. Runs once,
+/// before the first window opens.
+pub fn init(cx: &mut App) {
+    apply_fonts(cx);
+    cx.set_global(ThemeLibrary::load());
+    files::watch_themes_folder(cx);
+}
+
+/// Re-reads the palettes and repaints in the current mode.
+pub fn reapply(cx: &mut App) {
+    refresh_palettes(cx);
+    let mode = if is_light() {
+        ThemeMode::Light
+    } else {
+        ThemeMode::Dark
+    };
+    apply_mode(mode, None, cx);
+    cx.refresh_windows();
+}
+
+/// Picks the theme used in dark (or light) mode and repaints.
+pub fn set_theme_choice(is_light: bool, id: String, cx: &mut App) {
+    Preferences::update(cx, |prefs| {
+        if is_light {
+            prefs.light_theme = id;
+        } else {
+            prefs.dark_theme = id;
+        }
+    });
+    reapply(cx);
+}
+
+/// 0 turns the blur off and paints every pane solid.
+pub fn set_translucency(amount: u8, window: &mut Window, cx: &mut App) {
+    Preferences::update(cx, |prefs| prefs.translucency = amount.min(100));
+    window.set_background_appearance(window_background(cx));
+    reapply(cx);
+}
+
+/// Pins one pane's transparency, in percent.
+pub fn set_pane_transparency(pane: Pane, amount: u8, cx: &mut App) {
+    Preferences::update(cx, |prefs| prefs.pane_transparency.set(pane, amount));
+    reapply(cx);
+}
+
+/// Every pane follows its theme again.
+pub fn reset_pane_transparency(cx: &mut App) {
+    Preferences::update(cx, |prefs| prefs.pane_transparency = Default::default());
+    reapply(cx);
+}
 
 static IS_LIGHT: AtomicBool = AtomicBool::new(false);
 static GENERATION: AtomicU32 = AtomicU32::new(0);
@@ -336,20 +548,48 @@ pub fn set_ui_scale(scale: Option<f32>, cx: &mut App) {
     apply_ui_scale(cx);
 }
 
+/// The window's rem: the font size times the interface scale.
+fn base_rem(cx: &App) -> gpui::Pixels {
+    px(Preferences::ui_font_size(cx) * ui_scale(cx))
+}
+
 pub fn apply_ui_scale(cx: &mut App) {
-    let scale = ui_scale(cx);
-    Theme::global_mut(cx).font_size = px(UI_REM_BASE * scale);
+    let rem = base_rem(cx);
+    let theme = Theme::global_mut(cx);
+    theme.font_size = rem;
+    theme.font_family = ui_font();
     cx.refresh_windows();
 }
 
 /// A relaxed atomic load costs nothing on the render path, and unlike a
 /// `thread_local!` it hands a background thread a complete palette rather than
 /// a silently stale dark one.
-fn active() -> &'static Palette {
-    if IS_LIGHT.load(Ordering::Relaxed) {
+fn active() -> Arc<Palette> {
+    let slot = if IS_LIGHT.load(Ordering::Relaxed) {
         &LIGHT
     } else {
         &DARK
+    };
+    slot.read().unwrap_or_else(PoisonError::into_inner).clone()
+}
+
+/// Colours for a small picture of the window in the dark or light theme,
+/// whichever is in front: the solid ground and sidebar, then lines on them.
+pub struct WindowSketch {
+    pub ground: Hsla,
+    pub sidebar: Hsla,
+    pub line: Hsla,
+    pub line_strong: Hsla,
+}
+
+pub fn window_sketch(is_light: bool) -> WindowSketch {
+    let slot = if is_light { &LIGHT } else { &DARK };
+    let palette = slot.read().unwrap_or_else(PoisonError::into_inner).clone();
+    WindowSketch {
+        ground: palette.modal_background,
+        sidebar: palette.modal_rail,
+        line: palette.text_dim.opacity(0.6),
+        line_strong: palette.text_muted,
     }
 }
 
@@ -357,7 +597,7 @@ pub fn is_light() -> bool {
     IS_LIGHT.load(Ordering::Relaxed)
 }
 
-/// Bumped on every real mode change. The terminal bakes colours into its grid
+/// Bumped on every real mode or palette change. The terminal bakes colours into its grid
 /// cache, so it keys on this to know when to throw the cache away.
 pub fn generation() -> u32 {
     GENERATION.load(Ordering::Relaxed)
@@ -373,14 +613,65 @@ fn set_mode(mode: ThemeMode) {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
-/// The interface font. Monospace gives the app the feel of the terminal it
-/// sits next to; the terminal itself has its own font setting.
-pub const UI_FONT: &str = "Cascadia Code";
+/// gpui maps this name to the platform's system font (SF on macOS, the
+/// system UI face on Windows, a fallback on Linux).
+pub const DEFAULT_UI_FONT: &str = ".SystemUIFont";
+// Cascadia Code's Regular draws heavy next to the system font on macOS, so data text
+// uses a static light instance of it (wght 320). The terminal keeps the real family.
+pub const DEFAULT_MONO_FONT: &str = "Flint Mono";
+
+static UI_FAMILY: RwLock<SharedString> = RwLock::new(SharedString::new_static(DEFAULT_UI_FONT));
+static MONO_FAMILY: RwLock<SharedString> = RwLock::new(SharedString::new_static(DEFAULT_MONO_FONT));
+
+/// The interface font.
+pub fn ui_font() -> SharedString {
+    UI_FAMILY
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
 
 /// Font for everything that is data rather than interface: addresses,
-/// paths, permissions. Kept apart from `UI_FONT` so data stays monospace
+/// paths, permissions. Kept apart from `ui_font` so data stays monospace
 /// whatever the interface uses.
-pub const MONO_FONT: &str = "Cascadia Code";
+pub fn mono_font() -> SharedString {
+    MONO_FAMILY
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The chosen family if this computer has it, else the default.
+fn resolve_family(
+    chosen: Option<&str>,
+    installed: &[String],
+    default: &'static str,
+) -> SharedString {
+    let Some(name) = chosen else {
+        return default.into();
+    };
+    if installed.iter().any(|family| family == name) {
+        return name.to_string().into();
+    }
+    tracing::warn!(
+        font = name,
+        "chosen font is not installed, using the default"
+    );
+    default.into()
+}
+
+/// Reads the font preferences and stores the families the accessors return.
+pub fn apply_fonts(cx: &mut App) {
+    let installed = cx.text_system().all_font_names();
+    let (ui, mono) = cx
+        .try_global::<Preferences>()
+        .map(|prefs| (prefs.ui_font_family.clone(), prefs.mono_font_family.clone()))
+        .unwrap_or_default();
+    let ui = resolve_family(ui.as_deref(), &installed, DEFAULT_UI_FONT);
+    let mono = resolve_family(mono.as_deref(), &installed, DEFAULT_MONO_FONT);
+    *UI_FAMILY.write().unwrap_or_else(PoisonError::into_inner) = ui;
+    *MONO_FAMILY.write().unwrap_or_else(PoisonError::into_inner) = mono;
+}
 
 pub fn text() -> Hsla {
     active().text
@@ -388,16 +679,17 @@ pub fn text() -> Hsla {
 
 /// The window surface: title bar and sidebar.
 pub fn chrome() -> Hsla {
-    active().chrome
+    active().window_background
 }
 
 /// Borderless fill: inputs, quiet buttons, hovered rows on the chrome.
 pub fn field() -> Hsla {
-    active().field
+    active().field_background
 }
 
+/// A raised block inside a surface.
 pub fn card() -> Hsla {
-    active().card
+    active().card_background
 }
 
 /// Divider and panel outline.
@@ -425,28 +717,18 @@ pub fn text_editor() -> Hsla {
     active().text_editor
 }
 
-/// Recessed strip: list/table headers, code blocks, key chips.
-pub fn surface_sunken() -> Hsla {
-    active().surface_sunken
-}
-
 /// Popover surface: tasks popover, terminal suggestions, search bar.
 pub fn pop_surface() -> Hsla {
-    active().surface_float
+    active().popover_background
 }
 
 pub fn float_border() -> Hsla {
-    active().float_border
+    active().border_float
 }
 
 /// The settings modal's content pane.
 pub fn modal_surface() -> Hsla {
-    active().modal_surface
-}
-
-/// The settings modal's nav rail and inner list panes.
-pub fn modal_rail() -> Hsla {
-    active().modal_rail
+    active().modal_background
 }
 
 /// Focused/variant border for popovers and context menus where the default
@@ -462,7 +744,7 @@ pub fn status_online() -> Hsla {
 
 /// Status indicator "off"/idle gray.
 pub fn status_off() -> Hsla {
-    active().status_off
+    active().status_offline
 }
 
 /// Accent base: the primary blue of progress bars and active runs.
@@ -472,7 +754,7 @@ pub fn accent() -> Hsla {
 
 /// Text and icons drawn on the accent colour.
 pub fn accent_ink() -> Hsla {
-    active().accent_ink
+    active().accent_text
 }
 
 /// Accent soft tint: selected backgrounds.
@@ -482,41 +764,36 @@ pub fn accent_soft() -> Hsla {
 
 /// Accent pressed tint: pressed accent buttons.
 pub fn accent_soft_press() -> Hsla {
-    active().accent_soft_press
+    active().accent_soft_pressed
 }
 
 /// Tasks-popover error red: failed run glyph/bar.
 pub fn run_red() -> Hsla {
-    active().run_red
+    active().run_failed
 }
 
 /// Interactive element fill: pills, idle chips.
 pub fn element() -> Hsla {
-    active().element
+    active().control_background
 }
 
 pub fn element_hover() -> Hsla {
-    active().element_hover
+    active().control_hover
 }
 
 /// Pressed fill, one step past hover.
 pub fn element_active() -> Hsla {
-    active().element_active
+    active().control_active
 }
 
 /// Sync-conflict badge color. No ThemeColor field for this.
 pub fn conflict() -> Hsla {
-    active().conflict
+    active().status_conflict
 }
 
-/// Warning orange, for free helpers that have no `cx` to reach the theme.
+/// Warning amber, for free helpers that have no `cx` to reach the theme.
 pub fn warning() -> Hsla {
     active().warning
-}
-
-/// Window-control "minimize" accent, and code-block variable chips.
-pub fn yellow() -> Hsla {
-    active().yellow
 }
 
 /// Window-control "close" accent, and the danger red.
@@ -532,31 +809,142 @@ pub fn cyan() -> Hsla {
 /// Terminal search hit. Yellow/amber, not the blue of `selection`, so a hit
 /// inside a selection still stands out.
 pub fn search_hit() -> Hsla {
-    active().search_hit
+    active().search_match
 }
 
 /// The search hit the user stepped to.
 pub fn search_hit_active() -> Hsla {
-    active().search_hit_active
-}
-
-/// Faintest recessed wash: popover header strip.
-pub fn sunken_soft() -> Hsla {
-    active().sunken_soft
+    active().search_match_active
 }
 
 /// Recessed wash: inset detail panels, key chips.
 pub fn sunken() -> Hsla {
-    active().sunken
+    active().inset
 }
 
-/// Terminal default background. Kept equal to `background`.
+/// Terminal default background: opaque, one step below `background`.
 pub fn term_bg() -> Hsla {
-    active().term_bg
+    active().terminal_background
 }
 
 pub fn term_fg() -> Hsla {
-    active().term_fg
+    active().terminal_foreground
+}
+
+/// What the terminal pane is filled with: dense enough that the wallpaper
+/// never shows through text.
+pub fn terminal_pane_background() -> Hsla {
+    active().terminal_pane_background
+}
+
+/// The 256 terminal colours of the theme: its 16 ANSI tokens, then the
+/// standard xterm cube and grey ramp.
+pub fn terminal_xterm() -> &'static [(u8, u8, u8); 256] {
+    active().terminal_xterm
+}
+
+/// Modal shadow colour; each shadow layer scales its alpha.
+pub fn shadow() -> Hsla {
+    active().shadow
+}
+
+/// The close glyph on the red hover of the Windows/Linux close button.
+#[cfg(not(target_os = "macos"))]
+pub fn window_close_text() -> Hsla {
+    active().window_close_text
+}
+
+/// The hosts screen's three panes, most see-through first.
+pub fn sidebar_background() -> Hsla {
+    active().sidebar_background
+}
+
+pub fn list_background() -> Hsla {
+    active().list_background
+}
+
+pub fn inspector_background() -> Hsla {
+    active().inspector_background
+}
+
+/// The hairline where two panes meet.
+pub fn seam() -> Hsla {
+    active().seam
+}
+
+/// The fills of a list row: hovered, selected, and selected under the pointer.
+pub fn row_hover() -> Hsla {
+    active().row_hover
+}
+
+pub fn row_selected() -> Hsla {
+    active().row_selected
+}
+
+pub fn row_selected_hover() -> Hsla {
+    active().row_selected_hover
+}
+
+/// The sizes below are px at 100%.
+pub fn border_width() -> f32 {
+    active().sizes.border_width
+}
+
+pub fn row_height() -> f32 {
+    active().sizes.row_height
+}
+
+pub fn row_height_compact() -> f32 {
+    active().sizes.row_height_compact
+}
+
+pub fn row_gap() -> f32 {
+    active().sizes.row_gap
+}
+
+pub fn row_radius() -> f32 {
+    active().sizes.radius_row
+}
+
+pub fn default_sidebar_width() -> f32 {
+    active().sizes.sidebar_width
+}
+
+pub fn inspector_width() -> f32 {
+    active().sizes.inspector_width
+}
+
+pub fn form_width() -> f32 {
+    active().sizes.form_width
+}
+
+pub fn control_radius() -> f32 {
+    active().sizes.radius_control
+}
+
+pub fn dialog_radius() -> f32 {
+    active().sizes.radius_dialog
+}
+
+/// Menus, popovers, tooltips and the command palette.
+pub fn menu_radius() -> f32 {
+    active().sizes.radius_menu
+}
+
+/// The soft edge beside the sidebar, or 0 when the user turned it off.
+pub fn seam_fade_width(cx: &App) -> f32 {
+    effective_seam_fade(
+        active().sizes.seam_fade_width,
+        Preferences::is_soft_sidebar_edge(cx),
+    )
+}
+
+fn effective_seam_fade(theme_width: f32, is_on: bool) -> f32 {
+    if is_on {
+        theme_width
+    } else {
+        0.
+    }
 }
 
 /// Applies a theme preference: forces (or releases) the native window
@@ -566,6 +954,7 @@ pub fn apply_preference(pref: ThemePreference, window: Option<&mut Window>, cx: 
     // override is active, so System has to be resolved after the override is
     // cleared or it resolves to the mode we are leaving.
     cx.set_window_appearance(forced_appearance(pref));
+    refresh_palettes(cx);
     let mode = resolve_mode(pref, cx.window_appearance());
     apply_mode(mode, window, cx);
 }
@@ -605,95 +994,96 @@ pub fn apply_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
 #[rustfmt::skip]
 fn apply_theme(cx: &mut App) {
     let p = active();
-    let scale = ui_scale(cx);
+    let rem = base_rem(cx);
     let t = Theme::global_mut(cx);
 
-    t.font_family = UI_FONT.into();
+    t.font_family = ui_font();
     // gpui-component sizes every stock control off the theme's font size: it
     // is the window's rem, so `h_6`, `px_2`, `text_sm` and friends all scale
     // with it. 16px puts a plain Input at 32px and `text_sm` at 14px, both a
     // size up from the rest of the chrome; 14px lands them on the 22/28px
     // ladder the hand-built rows use.
-    t.font_size = px(UI_REM_BASE * scale);
+    t.font_size = rem;
+    t.radius = px(p.sizes.radius_control);
 
-    t.background       = p.background;
+    t.background       = p.panel_background;
     t.foreground       = p.text;
     t.muted            = p.surface;
     t.muted_foreground = p.text_muted;
 
     t.border = p.border;
-    t.input  = p.element;
+    t.input  = p.control_background;
     t.ring   = p.accent;
 
     t.primary            = p.accent;
     t.primary_hover      = p.accent_hover;
     t.primary_active     = p.accent_active;
-    t.primary_foreground = p.accent_ink;
+    t.primary_foreground = p.accent_text;
 
-    // Set explicitly: do not rely on the fallback to `primary`.
-    t.button_primary            = p.accent;
-    t.button_primary_hover      = p.accent_hover;
-    t.button_primary_active     = p.accent_active;
-    t.button_primary_foreground = p.accent_ink;
+    // The primary button is near-white (dark) or near-black (light), not the accent.
+    t.button_primary            = p.button_primary_background;
+    t.button_primary_hover      = p.button_primary_hover;
+    t.button_primary_active     = p.button_primary_active;
+    t.button_primary_foreground = p.button_primary_text;
 
     // Unset, these fall back to a stock grey that looks muddy on our background.
-    t.button_secondary            = p.element;
-    t.button_secondary_hover      = p.element_hover;
-    t.button_secondary_active     = p.element_active;
+    t.button_secondary            = p.control_background;
+    t.button_secondary_hover      = p.control_hover;
+    t.button_secondary_active     = p.control_active;
     t.button_secondary_foreground = p.text;
 
     t.secondary            = p.surface;
-    t.secondary_hover      = p.element_hover;
-    t.secondary_active     = p.element_active;
+    t.secondary_hover      = p.control_hover;
+    t.secondary_active     = p.control_active;
     t.secondary_foreground = p.text;
 
     // gpui-component's "accent" is its hover fill, not our accent blue. Ghost
     // buttons show it at half strength, so a plain surface colour vanished on dialogs.
-    t.accent            = p.element_hover;
+    t.accent            = p.control_hover;
     t.accent_foreground = p.text;
 
-    t.popover            = p.surface_float;
+    t.popover            = p.popover_background;
     t.popover_foreground = p.text;
 
     t.tab_bar               = p.surface;
-    t.tab_bar_segmented     = p.element;
+    t.tab_bar_segmented     = p.control_background;
     t.tab                   = p.surface;
-    t.tab_active            = p.background; // active tab "down" onto the ground
+    t.tab_active            = p.panel_background; // active tab "down" onto the ground
     t.tab_active_foreground = p.text;
     t.tab_foreground        = p.text_muted;
 
-    t.title_bar        = p.chrome;
+    t.title_bar        = p.window_background;
     t.title_bar_border = p.border;
 
     // `Theme.list` is `ListSettings`, so the colour only reaches the theme
     // through `t.colors.list`.
     t.colors.list        = gpui::rgba(0x00000000).into(); // transparent, inherits parent bg
     t.list_head          = p.surface_sunken;
-    t.list_hover         = p.element_hover;
-    t.list_active        = p.element_active;
+    t.list_hover         = p.control_hover;
+    t.list_active        = p.control_active;
     t.list_active_border = p.accent;
     t.list_even          = gpui::rgba(0x00000000).into(); // transparent, no stripes
 
     t.danger            = p.danger;
     t.danger_hover      = p.danger_hover;
     t.danger_active     = p.danger_active;
-    t.danger_foreground = p.danger_ink;
+    t.danger_foreground = p.danger_text;
 
     t.success            = p.success;
     t.success_hover      = p.success_hover;
     t.success_active     = p.success_active;
-    t.success_foreground = p.success_ink;
+    t.success_foreground = p.success_text;
 
     t.warning            = p.warning;
     t.warning_hover      = p.warning_hover;
     t.warning_active     = p.warning_active;
-    t.warning_foreground = p.warning_ink;
+    t.warning_foreground = p.warning_text;
 
-    // Andromeda has no info colour, so info is the accent blue.
+    // No info colour of its own: info is the accent.
     t.info            = p.accent;
     t.info_hover      = p.accent_hover;
     t.info_active     = p.accent_active;
-    t.info_foreground = p.accent_ink;
+    t.info_foreground = p.accent_text;
 
     t.selection   = p.selection;
     t.drop_target = p.drop_target;
@@ -702,15 +1092,15 @@ fn apply_theme(cx: &mut App) {
     t.scrollbar_thumb       = p.scrollbar_thumb;
     t.scrollbar_thumb_hover = p.scrollbar_thumb_hover;
 
-    t.overlay = p.overlay;
+    t.overlay = p.modal_overlay;
 
-    t.sidebar                    = p.chrome;
-    t.sidebar_accent             = p.element_hover;
+    t.sidebar                    = p.window_background;
+    t.sidebar_accent             = p.control_hover;
     t.sidebar_accent_foreground  = p.text;
     t.sidebar_border             = p.border;
     t.sidebar_foreground         = p.text;
     t.sidebar_primary            = p.accent;
-    t.sidebar_primary_foreground = p.accent_ink;
+    t.sidebar_primary_foreground = p.accent_text;
 
     t.accordion = p.surface;
 
@@ -724,12 +1114,12 @@ fn apply_theme(cx: &mut App) {
     t.link_active = p.accent_active;
 
     t.progress_bar = p.accent;
-    t.slider_bar   = p.element;
+    t.slider_bar   = p.control_background;
     t.slider_thumb = p.accent;
     t.switch       = p.switch_off;
     t.switch_thumb = p.switch_thumb;
 
-    t.skeleton = p.element;
+    t.skeleton = p.control_background;
 
     t.drag_border = p.accent;
 
@@ -737,14 +1127,14 @@ fn apply_theme(cx: &mut App) {
     t.description_list_label_foreground = p.text_muted;
 
     t.table                 = gpui::rgba(0x00000000).into(); // transparent
-    t.table_active          = p.element_active;
+    t.table_active          = p.control_active;
     t.table_active_border   = p.accent;
     t.table_even            = p.surface; // subtle stripe
     t.table_head            = p.surface_sunken;
     t.table_head_foreground = p.text_muted;
     t.table_foot            = p.surface_sunken;
     t.table_foot_foreground = p.text_muted;
-    t.table_hover           = p.element_hover;
+    t.table_hover           = p.control_hover;
     t.table_row_border      = p.border;
 
     // Linux only.
@@ -759,9 +1149,9 @@ fn apply_theme(cx: &mut App) {
     t.chart_bearish = p.danger;
 
     t.red           = p.danger;
-    t.red_light     = p.run_red;
+    t.red_light     = p.run_failed;
     t.green         = p.success;
-    t.green_light   = p.green_vc;
+    t.green_light   = p.green_light;
     t.blue          = p.accent;
     t.blue_light    = p.blue_light;
     t.yellow        = p.yellow;
@@ -780,6 +1170,20 @@ fn apply_theme(cx: &mut App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn missing_font_falls_back_to_the_default() {
+        let installed = vec!["Inter".to_string()];
+        assert_eq!(resolve_family(None, &installed, "Default"), "Default");
+        assert_eq!(
+            resolve_family(Some("Inter"), &installed, "Default"),
+            "Inter"
+        );
+        assert_eq!(
+            resolve_family(Some("Gone"), &installed, "Default"),
+            "Default"
+        );
+    }
 
     #[test]
     fn auto_ui_scale_grows_only_on_wide_displays() {
@@ -815,18 +1219,50 @@ mod tests {
         (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
     }
 
+    fn over(top: Hsla, bottom: Hsla) -> Hsla {
+        let (top, bottom) = (gpui::Rgba::from(top), gpui::Rgba::from(bottom));
+        let mix = |t: f32, b: f32| top.a * t + (1. - top.a) * b;
+        gpui::Rgba {
+            r: mix(top.r, bottom.r),
+            g: mix(top.g, bottom.g),
+            b: mix(top.b, bottom.b),
+            a: 1.,
+        }
+        .into()
+    }
+
+    /// Grounds and roles carry alpha, so both are flattened over the opaque
+    /// list fill first. The design sets tertiary text near 3:1 on purpose.
+    fn assert_roles_readable(base: Hsla, grounds: &[(&str, Hsla)], roles: &[(&str, Hsla)]) {
+        for (role_name, role) in roles {
+            let minimum = if *role_name == "text_dim" { 3.0 } else { 4.5 };
+            for (ground_name, ground) in grounds {
+                let ground = over(*ground, base);
+                let ratio = contrast(over(*role, ground), ground);
+                assert!(
+                    ratio >= minimum,
+                    "{role_name} on {ground_name} is {ratio:.2}:1, below {minimum}"
+                );
+            }
+        }
+    }
+
     /// The palette selector is process-wide and `cargo test` runs test functions
     /// in parallel, so every assertion that flips it lives in this one test and
     /// it restores Dark before returning.
+    fn stored(slot: &RwLock<Arc<Palette>>) -> Arc<Palette> {
+        slot.read().unwrap().clone()
+    }
+
     #[test]
     fn palette_switches_and_restores() {
-        assert_eq!(text_dim(), DARK.text_dim);
-        assert_eq!(accent(), DARK.accent);
+        assert_eq!(text_dim(), stored(&DARK).text_dim);
+        assert_eq!(accent(), stored(&DARK).accent);
 
         let before = generation();
         set_mode(ThemeMode::Light);
-        assert_eq!(text_dim(), LIGHT.text_dim);
-        assert_eq!(accent(), LIGHT.accent);
+        assert_eq!(text_dim(), stored(&LIGHT).text_dim);
+        assert_eq!(accent(), stored(&LIGHT).accent);
         assert!(is_light());
         assert!(generation() > before);
 
@@ -837,8 +1273,8 @@ mod tests {
 
         set_mode(ThemeMode::Dark);
         assert!(!is_light());
-        assert_eq!(text_dim(), DARK.text_dim);
-        assert_eq!(accent(), DARK.accent);
+        assert_eq!(text_dim(), stored(&DARK).text_dim);
+        assert_eq!(accent(), stored(&DARK).accent);
     }
 
     /// Every light role the app paints as text or as a legible glyph, against
@@ -847,15 +1283,29 @@ mod tests {
     /// `list_hover` and `list_active` are exactly those two.
     #[test]
     fn light_text_roles_meet_wcag_aa() {
-        let p = &*LIGHT;
+        let p = &files::builtin_palette(DEFAULT_LIGHT);
         let grounds = [
-            ("background", p.background),
-            ("card", p.card),
+            ("background", p.panel_background),
+            ("card", p.card_background),
             ("surface", p.surface),
+            ("sidebar", p.sidebar_background),
+            ("list", p.list_background),
+            ("inspector", p.inspector_background),
+            (
+                "row_selected",
+                over(p.row_selected, over(p.list_background, p.modal_background)),
+            ),
+            (
+                "row_selected_hover",
+                over(
+                    p.row_selected_hover,
+                    over(p.list_background, p.modal_background),
+                ),
+            ),
             ("surface_sunken", p.surface_sunken),
-            ("element", p.element),
-            ("element_hover", p.element_hover),
-            ("element_active", p.element_active),
+            ("element", p.control_background),
+            ("element_hover", p.control_hover),
+            ("element_active", p.control_active),
             ("drop_target", p.drop_target),
         ];
         let roles = [
@@ -867,63 +1317,164 @@ mod tests {
             ("success", p.success),
             ("warning", p.warning),
             ("danger", p.danger),
-            ("run_red", p.run_red),
-            ("green_vc", p.green_vc),
-            ("conflict", p.conflict),
+            ("run_red", p.run_failed),
+            ("green_vc", p.green_light),
+            ("conflict", p.status_conflict),
             ("yellow", p.yellow),
             ("cyan", p.cyan),
         ];
-
-        for (role_name, role) in roles {
-            for (ground_name, ground) in grounds {
-                let ratio = contrast(role, ground);
-                assert!(
-                    ratio >= 4.5,
-                    "{role_name} on {ground_name} is {ratio:.2}:1, below AA"
-                );
-            }
-        }
+        assert_roles_readable(p.modal_background, &grounds, &roles);
     }
 
     #[test]
     fn dark_text_roles_meet_wcag_aa() {
-        let p = &*DARK;
+        for id in [DEFAULT_DARK, "graphite", "midnight"] {
+            assert_dark_roles_readable(&files::builtin_palette(id));
+        }
+    }
+
+    fn assert_dark_roles_readable(p: &Palette) {
         let grounds = [
-            ("chrome", p.chrome),
-            ("background", p.background),
-            ("card", p.card),
+            ("chrome", p.window_background),
+            ("background", p.panel_background),
+            ("card", p.card_background),
             ("surface", p.surface),
+            ("sidebar", p.sidebar_background),
+            ("list", p.list_background),
+            ("inspector", p.inspector_background),
+            (
+                "row_selected",
+                over(p.row_selected, over(p.list_background, p.modal_background)),
+            ),
+            (
+                "row_selected_hover",
+                over(
+                    p.row_selected_hover,
+                    over(p.list_background, p.modal_background),
+                ),
+            ),
         ];
         let roles = [
             ("text", p.text),
             ("text_muted", p.text_muted),
             ("text_dim", p.text_dim),
         ];
-
-        for (role_name, role) in roles {
-            for (ground_name, ground) in grounds {
-                let ratio = contrast(role, ground);
-                assert!(
-                    ratio >= 4.5,
-                    "{role_name} on {ground_name} is {ratio:.2}:1, below AA"
-                );
-            }
-        }
+        assert_roles_readable(p.modal_background, &grounds, &roles);
     }
 
     /// Ink is painted on its own filled surface, so it is measured against that.
     #[test]
     fn light_ink_meets_wcag_aa() {
-        let p = &*LIGHT;
+        let p = &files::builtin_palette(DEFAULT_LIGHT);
         for (name, ink, fill) in [
-            ("accent_ink", p.accent_ink, p.accent),
-            ("danger_ink", p.danger_ink, p.danger),
-            ("success_ink", p.success_ink, p.success),
-            ("warning_ink", p.warning_ink, p.warning),
+            ("accent_ink", p.accent_text, p.accent),
+            ("danger_ink", p.danger_text, p.danger),
+            ("success_ink", p.success_text, p.success),
+            ("warning_ink", p.warning_text, p.warning),
         ] {
             let ratio = contrast(ink, fill);
             assert!(ratio >= 4.5, "{name} is {ratio:.2}:1 on its fill, below AA");
         }
+    }
+
+    #[test]
+    fn translucency_moves_pane_alpha_toward_opaque() {
+        assert_eq!(pane_alpha(0.78, 1.), 0.78);
+        assert_eq!(pane_alpha(0.78, 0.), 1.);
+        assert!((pane_alpha(0.6, 0.5) - 0.8).abs() < 1e-6);
+
+        let theme = files::builtin_palette(DEFAULT_DARK);
+        let mut solid = theme.clone();
+        solid.apply_translucency(Translucency::uniform(0.));
+        assert_eq!(solid.window_background.a, 1.);
+        assert_eq!(solid.panel_background.a, 1.);
+        assert_eq!(solid.surface.a, 1.);
+        let mut full = theme.clone();
+        full.apply_translucency(Translucency::uniform(1.));
+        assert_eq!(full.window_background.a, theme.window_background.a);
+        assert!(theme.window_background.a < 1.);
+    }
+
+    fn panes_after(amount: Translucency) -> [f32; 4] {
+        let mut palette = files::builtin_palette(DEFAULT_DARK);
+        palette.apply_translucency(amount);
+        [
+            palette.sidebar_background.a,
+            palette.list_background.a,
+            palette.inspector_background.a,
+            palette.terminal_pane_background.a,
+        ]
+    }
+
+    fn all_panes(own: Option<f32>, master: f32) -> Translucency {
+        Translucency {
+            master,
+            sidebar: own,
+            content: own,
+            side_panel: own,
+            terminal: own,
+        }
+    }
+
+    #[test]
+    fn unset_panes_keep_the_theme_alpha_exactly() {
+        let mut palette = files::builtin_palette(DEFAULT_DARK);
+        palette.apply_translucency(Translucency::uniform(1.));
+        assert_eq!(
+            panes_after(Translucency::uniform(1.)),
+            palette.theme_pane_alpha
+        );
+        assert!(palette.theme_pane_alpha[0] < 1.);
+    }
+
+    #[test]
+    fn equal_explicit_values_give_equal_alpha() {
+        let alphas = panes_after(all_panes(Some(0.3), 1.));
+        assert!(alphas.iter().all(|alpha| (alpha - 0.7).abs() < 1e-6));
+        assert_eq!(alphas[0], alphas[3]);
+        assert_eq!(panes_after(all_panes(Some(0.), 1.)), [1.; 4]);
+        assert!(panes_after(all_panes(Some(0.6), 1.))
+            .iter()
+            .all(|a| (a - 0.4).abs() < 1e-6));
+    }
+
+    #[test]
+    fn master_scales_the_transparency_and_zero_is_solid() {
+        let half = panes_after(all_panes(Some(0.4), 0.5));
+        assert!(half.iter().all(|alpha| (alpha - 0.8).abs() < 1e-6));
+        assert_eq!(panes_after(all_panes(Some(0.4), 0.)), [1.; 4]);
+        assert_eq!(panes_after(all_panes(None, 0.)), [1.; 4]);
+        let one_explicit = Translucency {
+            sidebar: Some(0.),
+            ..Translucency::uniform(1.)
+        };
+        let after = panes_after(one_explicit);
+        assert_eq!(after[0], 1.);
+        assert_eq!(after[1..], panes_after(Translucency::uniform(1.))[1..]);
+    }
+
+    #[test]
+    fn pane_alpha_is_monotonic_in_both_amounts() {
+        let steps = [0., 0.25, 0.5, 0.75, 1.];
+        for master in steps {
+            for pair in steps.windows(2) {
+                let less = pane_alpha(0.6, master * pair[0]);
+                let more = pane_alpha(0.6, master * pair[1]);
+                assert!(more <= less, "more see-through must never be more opaque");
+                let less = pane_alpha(0.6, pair[0] * master);
+                let more = pane_alpha(0.6, pair[1] * master);
+                assert!(more <= less);
+            }
+        }
+        assert_eq!(pane_alpha(0.6, 1. * 1.), 0.6);
+    }
+
+    #[test]
+    fn seam_fade_is_zero_with_the_switch_off() {
+        let theme = files::builtin_palette(DEFAULT_DARK).sizes.seam_fade_width;
+        assert_eq!(theme, 24.);
+        assert_eq!(effective_seam_fade(theme, true), 24.);
+        assert_eq!(effective_seam_fade(theme, false), 0.);
     }
 
     #[test]

@@ -1,6 +1,6 @@
 use gpui::prelude::*;
 use gpui::{
-    actions, div, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    actions, div, relative, AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, KeyBinding, MouseButton, ScrollHandle, SharedString, Window,
 };
 use gpui_component::{
@@ -17,8 +17,8 @@ use crate::ui::file_pane::{self, PaneKind};
 use crate::ui::hidden_hosts;
 use crate::ui::host_icon::host_icon;
 use crate::ui::keymap;
-use crate::ui::rems_from_px;
 use crate::ui::VaultState;
+use crate::ui::{float_chrome, rems_from_px, window_chrome};
 use crate::vault::{ServerEntrySummary, Snippet};
 
 actions!(command_palette, [Close, Up, Down, Activate]);
@@ -766,13 +766,9 @@ impl Focusable for CommandPalette {
 
 impl Render for CommandPalette {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let bg_float = flint_theme::pop_surface();
         let border = flint_theme::border();
-        let border_focused = flint_theme::float_border();
-        let text = theme.foreground;
-        let text_muted = theme.muted_foreground;
-        let scrim_bg = theme.overlay;
+        let text_muted = flint_theme::muted_gray();
+        let scrim_bg = cx.theme().overlay;
 
         let (items, sections) = self.items(cx);
         let total = items.len();
@@ -795,12 +791,17 @@ impl Render for CommandPalette {
             )),
             Mode::Main => None,
         };
+        let (enter_hint, escape_hint) = match self.mode {
+            Mode::Main => ("open", "close"),
+            Mode::PickServerForSnippet { .. } => ("choose", "back"),
+            Mode::PickLeftSource { .. } | Mode::PickHostForKey { .. } => ("choose", "close"),
+        };
         let banner: Option<AnyElement> = banner_text.map(|(text, escape_hint)| {
             h_flex()
                 .items_center()
                 .gap(rems_from_px(6.))
                 .h(rems_from_px(32.))
-                .px(rems_from_px(14.))
+                .px(rems_from_px(SIDE_INSET))
                 .border_b_1()
                 .border_color(border)
                 .text_size(rems_from_px(12.))
@@ -823,12 +824,12 @@ impl Render for CommandPalette {
                         .h(rems_from_px(28.))
                         .flex()
                         .items_end()
-                        .pb(rems_from_px(5.))
+                        .pb(rems_from_px(6.))
                         .px(rems_from_px(8.))
-                        .text_size(rems_from_px(11.5))
-                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_size(rems_from_px(11.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(flint_theme::text_dim())
-                        .child(label)
+                        .child(label.to_uppercase())
                         .into_any_element(),
                 );
                 next_section += 1;
@@ -844,7 +845,7 @@ impl Render for CommandPalette {
                 .h(rems_from_px(44.))
                 .flex()
                 .items_center()
-                .px(rems_from_px(16.))
+                .px(rems_from_px(SIDE_INSET))
                 .text_size(rems_from_px(13.))
                 .text_color(flint_theme::text_dim())
                 .child(if q.is_empty() {
@@ -859,8 +860,11 @@ impl Render for CommandPalette {
                 .track_scroll(&self.scroll_handle)
                 .overflow_y_scroll()
                 .max_h(rems_from_px(380.))
-                .pb(rems_from_px(6.))
-                .px(rems_from_px(6.))
+                .py(rems_from_px(6.))
+                .px(rems_from_px(8.))
+                .flex()
+                .flex_col()
+                .gap(rems_from_px(flint_theme::row_gap()))
                 .children(body_rows)
                 .into_any_element()
         };
@@ -881,46 +885,47 @@ impl Render for CommandPalette {
             .flex()
             .justify_center()
             .items_start()
-            .pt(rems_from_px(64.))
+            .pt(window_chrome::TITLE_BAR_HEIGHT + rems_from_px(8.))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|_, _, _, cx| cx.emit(CommandPaletteEvent::Close)),
             )
             .child(
-                v_flex()
-                    .w(rems_from_px(600.))
-                    .max_w(rems_from_px(600.))
-                    .bg(bg_float)
-                    .border_1()
-                    .border_color(border_focused)
-                    .rounded(rems_from_px(12.))
-                    .shadow(crate::ui::modal_shadow())
+                float_chrome(v_flex())
+                    .w(rems_from_px(PANEL_WIDTH))
+                    .max_w(relative(0.9))
+                    .overflow_hidden()
                     .occlude()
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .children(banner)
                     .child(
                         h_flex()
                             .items_center()
-                            .h(rems_from_px(48.))
+                            .h(rems_from_px(44.))
                             .gap(rems_from_px(10.))
-                            .px(rems_from_px(16.))
+                            .px(rems_from_px(SIDE_INSET))
                             .border_b_1()
                             .border_color(border)
                             .child(
                                 Icon::new(IconName::Search)
-                                    .size(rems_from_px(16.))
-                                    .text_color(text_muted),
+                                    .size(rems_from_px(15.))
+                                    .text_color(flint_theme::text_dim()),
                             )
                             .child(
-                                div()
-                                    .flex_1()
-                                    .child(Input::new(&self.search).appearance(false)),
+                                div().flex_1().min_w_0().child(
+                                    Input::new(&self.search)
+                                        .appearance(false)
+                                        .px_0()
+                                        .text_size(rems_from_px(14.)),
+                                ),
                             )
+                            .child(key_cap("esc"))
                             // Input paints typed text in the inherited colour; the
                             // placeholder uses muted_foreground.
-                            .text_color(text),
+                            .text_color(flint_theme::text()),
                     )
-                    .child(body),
+                    .child(body)
+                    .child(footer_hints(enter_hint, escape_hint)),
             )
     }
 }
@@ -1109,6 +1114,11 @@ fn snippet_rank(s: &Snippet, active: Option<Uuid>) -> (u8, i64) {
     (2, -s.updated_at)
 }
 
+const PANEL_WIDTH: f32 = 640.;
+/// The search row, banner and footer start their content here.
+const SIDE_INSET: f32 = 16.;
+const ROW_HEIGHT: f32 = 34.;
+
 /// Every row's leading slot is this wide, so host tiles and bare icons line
 /// up in one column.
 const LEAD_SIZE: f32 = 24.;
@@ -1121,15 +1131,21 @@ fn render_palette_row(
 ) -> AnyElement {
     let row = h_flex()
         .id(("palette-row", ix))
-        .h(rems_from_px(36.))
+        .flex_none()
+        .h(rems_from_px(ROW_HEIGHT))
         .items_center()
         .gap(rems_from_px(10.))
         .px(rems_from_px(8.))
-        .rounded(rems_from_px(7.))
+        .rounded(rems_from_px(flint_theme::row_radius()))
         .cursor_pointer()
-        .when(is_selected, |el| el.bg(flint_theme::accent_soft()))
-        .when(!is_selected, |el| el.hover(|s| s.bg(flint_theme::field())))
-        .active(|s| s.bg(flint_theme::element_active()))
+        .map(|el| {
+            if is_selected {
+                el.bg(flint_theme::row_selected())
+                    .hover(|s| s.bg(flint_theme::row_selected_hover()))
+            } else {
+                el.hover(|s| s.bg(flint_theme::row_hover()))
+            }
+        })
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, _, _, cx| {
@@ -1147,7 +1163,7 @@ fn render_palette_row(
         Option<SharedString>,
     ) = match item {
         PaletteItem::Connect(connect) => (
-            lead_icon(Icon::new(IconName::ArrowRight), flint_theme::accent()),
+            lead_icon(Icon::new(IconName::ArrowRight), flint_theme::text_dim()),
             format!("Connect to {}", connect.target.address()).into(),
             connect_row_note(&connect).into(),
             false,
@@ -1209,10 +1225,10 @@ fn render_palette_row(
                 .gap(rems_from_px(10.))
                 .child(
                     div()
-                        .flex_shrink_0()
-                        .max_w(rems_from_px(320.))
+                        .min_w_0()
+                        .max_w(gpui::relative(0.6))
                         .text_size(rems_from_px(13.))
-                        .text_color(cx.theme().foreground)
+                        .text_color(flint_theme::text())
                         .truncate()
                         .child(title),
                 )
@@ -1222,7 +1238,8 @@ fn render_palette_row(
                             .min_w_0()
                             .text_size(rems_from_px(12.))
                             .text_color(flint_theme::text_dim())
-                            .when(is_note_mono, |el| el.font_family(flint_theme::MONO_FONT))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .when(is_note_mono, |el| el.font_family(flint_theme::mono_font()))
                             .truncate()
                             .child(note),
                     )
@@ -1234,6 +1251,29 @@ fn render_palette_row(
         })
         .when_some(shortcut, |el, shortcut| el.child(key_cap(shortcut)))
         .into_any_element()
+}
+
+/// The keys the palette answers to, as one quiet line under the list.
+fn footer_hints(enter: &'static str, escape: &'static str) -> impl IntoElement {
+    let hint = |keys: &'static str, label: &'static str| {
+        h_flex()
+            .gap(rems_from_px(5.))
+            .items_center()
+            .child(key_cap(keys))
+            .child(label)
+    };
+    h_flex()
+        .h(rems_from_px(32.))
+        .px(rems_from_px(SIDE_INSET))
+        .gap(rems_from_px(14.))
+        .items_center()
+        .border_t_1()
+        .border_color(flint_theme::border())
+        .text_size(rems_from_px(11.))
+        .text_color(flint_theme::text_dim())
+        .child(hint("\u{2191}\u{2193}", "navigate"))
+        .child(hint("\u{21B5}", enter))
+        .child(hint("esc", escape))
 }
 
 /// A bare icon centred in the leading slot.
@@ -1252,13 +1292,19 @@ fn lead_icon(icon: Icon, color: gpui::Hsla) -> AnyElement {
 fn key_cap(keys: impl Into<SharedString>) -> impl IntoElement {
     div()
         .flex_none()
-        .h(rems_from_px(20.))
-        .px(rems_from_px(6.))
+        .h(rems_from_px(18.))
+        .min_w(rems_from_px(18.))
+        .px(rems_from_px(5.))
         .flex()
         .items_center()
-        .rounded(rems_from_px(5.))
-        .bg(flint_theme::field())
+        .justify_center()
+        .rounded(rems_from_px(flint_theme::control_radius() - 2.))
+        .border_1()
+        .border_color(flint_theme::border())
+        .font_family(flint_theme::ui_font())
+        .font_weight(gpui::FontWeight::NORMAL)
         .text_size(rems_from_px(11.))
+        .line_height(rems_from_px(11.))
         .text_color(flint_theme::text_dim())
         .child(keys.into())
 }

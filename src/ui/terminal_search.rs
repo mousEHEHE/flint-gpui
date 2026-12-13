@@ -11,7 +11,7 @@ use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    IconName, Sizable as _,
+    Icon, IconName, Sizable as _,
 };
 
 use crate::theme as flint_theme;
@@ -221,12 +221,12 @@ impl TerminalView {
         let input = self.search.input.as_ref()?;
 
         // Clicking the terminal (or switching tabs) takes focus away while the
-        // bar stays open. Dim the border there, or the bar keeps claiming keys
-        // it no longer receives.
+        // bar stays open. Drop the focus ring there, or the bar keeps claiming
+        // keys it no longer receives.
         let border = if input.read(cx).focus_handle(cx).is_focused(window) {
-            flint_theme::border_focused()
+            flint_theme::accent()
         } else {
-            flint_theme::element_active()
+            flint_theme::float_border()
         };
 
         Some(
@@ -241,26 +241,29 @@ impl TerminalView {
                 // Clear of the scrollbar's grab band on the right edge, or the
                 // bar's hitbox would swallow clicks meant for the thumb.
                 .right(rems_from_px(20. + SIDE_PADDING))
-                .w(rems_from_px(300.))
+                .w(rems_from_px(320.))
+                .h(rems_from_px(36.))
                 .items_center()
-                .gap(rems_from_px(6.))
-                .px(rems_from_px(8.))
-                .py(rems_from_px(4.))
-                .bg(flint_theme::pop_surface())
-                .border_1()
+                .gap(rems_from_px(4.))
+                .pl(rems_from_px(10.))
+                .pr(rems_from_px(4.))
+                .map(crate::ui::float_chrome)
                 .border_color(border)
-                .rounded(rems_from_px(4.))
-                .shadow_md()
+                .child(
+                    Icon::new(IconName::Search)
+                        .size(rems_from_px(13.))
+                        .text_color(flint_theme::text_dim()),
+                )
                 .child(
                     div()
                         .flex_1()
-                        .child(Input::new(input).xsmall().appearance(false)),
+                        .child(Input::new(input).small().appearance(false)),
                 )
                 .child(
                     div()
                         .flex_none()
-                        .text_size(rems_from_px(10.))
-                        .text_color(flint_theme::muted_gray())
+                        .text_size(rems_from_px(11.5))
+                        .text_color(flint_theme::text_dim())
                         .child(self.search_status()),
                 )
                 .child(

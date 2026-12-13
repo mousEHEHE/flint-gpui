@@ -1,18 +1,17 @@
 use gpui::prelude::*;
 use gpui::{div, App, Context, Entity, EventEmitter, Window};
 use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogFooter, DialogHeader, DialogTitle},
+    dialog::DialogAction,
     h_flex,
-    input::{Input, InputEvent, InputState},
-    v_flex, ActiveTheme as _, Sizable as _,
+    input::{InputEvent, InputState},
+    v_flex, ActiveTheme as _,
 };
 use std::path::PathBuf;
 
 use crate::app_discovery::{discover_apps, DiscoveredApp};
 use crate::file_associations::SharedFileAssociations;
 use crate::file_open::open_in_specific_app;
-use crate::ui::rems_from_px;
+use crate::ui::{controls, rems_from_px};
 
 pub struct AppPicker {
     extension: String,
@@ -144,9 +143,7 @@ impl Render for AppPicker {
         } else {
             "Looking for apps\u{2026}"
         };
-        let hover_bg = cx.theme().list_hover;
         let fg = cx.theme().foreground;
-        let muted = cx.theme().muted_foreground;
         // Title from the file itself: ".yml" for extensioned files, otherwise
         // the bare name (Dockerfile, Makefile) since `extension` would just be
         // the lowercased file name.
@@ -162,19 +159,15 @@ impl Render for AppPicker {
             }
         };
 
-        let border = cx.theme().border;
-        let radius = cx.theme().radius;
-
         v_flex()
-            .p(rems_from_px(12.))
-            .gap(rems_from_px(8.))
-            .child(DialogHeader::new().child(DialogTitle::new().child(title)))
-            .child(Input::new(&filter_input).small())
+            .gap(rems_from_px(10.))
+            .child(controls::dialog_title(title))
+            .child(controls::text_field(&filter_input))
             .child(if filtered.is_empty() {
                 div()
-                    .py_3()
-                    .text_sm()
-                    .text_color(muted)
+                    .py(rems_from_px(12.))
+                    .text_size(rems_from_px(13.))
+                    .text_color(crate::theme::text_dim())
                     .child(empty_text)
                     .into_any_element()
             } else {
@@ -182,25 +175,31 @@ impl Render for AppPicker {
                     .id("picker-app-list")
                     .max_h(rems_from_px(240.))
                     .overflow_y_scroll()
+                    .p(rems_from_px(4.))
+                    .gap(rems_from_px(crate::theme::row_gap()))
                     .border_1()
-                    .border_color(border)
-                    .rounded(radius)
+                    .border_color(crate::theme::border())
+                    .rounded(rems_from_px(crate::theme::control_radius()))
                     .children(filtered.into_iter().enumerate().map(|(i, app)| {
                         let app_path = app.path.clone();
                         let name = app.name.clone();
                         h_flex()
                             .id(("app-row", i))
-                            .h(rems_from_px(24.))
+                            .flex_none()
+                            .h(rems_from_px(crate::theme::row_height_compact()))
                             .px(rems_from_px(8.))
                             .gap(rems_from_px(6.))
                             .items_center()
+                            .rounded(rems_from_px(crate::theme::row_radius()))
                             .cursor_pointer()
-                            .hover(move |s| s.bg(hover_bg))
-                            .active(|s| s.bg(crate::theme::element_active()))
+                            .hover(|s| s.bg(crate::theme::row_hover()))
+                            .active(|s| s.bg(crate::theme::row_selected()))
                             .child(
                                 div()
                                     .flex_1()
-                                    .text_size(rems_from_px(12.))
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(rems_from_px(13.))
                                     .text_color(fg)
                                     .child(name),
                             )
@@ -211,25 +210,16 @@ impl Render for AppPicker {
                     .into_any_element()
             })
             .child(
-                DialogFooter::new().child(
+                div().mt(rems_from_px(4.)).child(controls::dialog_footer(
                     DialogAction::new().child(
-                        h_flex()
-                            .gap_2()
-                            .child(
-                                Button::new("picker-cancel")
-                                    .ghost()
-                                    .child("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
-                            )
-                            .child(
-                                Button::new("picker-choose-another")
-                                    .child("Choose another\u{2026}")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.choose_another(cx)),
-                                    ),
-                            ),
+                        controls::quiet_button("picker-cancel", "Cancel")
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     ),
-                ),
+                    DialogAction::new().child(
+                        controls::quiet_button("picker-choose-another", "Choose another\u{2026}")
+                            .on_click(cx.listener(|this, _, _, cx| this.choose_another(cx))),
+                    ),
+                )),
             )
     }
 }

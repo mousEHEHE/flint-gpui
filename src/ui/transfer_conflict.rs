@@ -4,15 +4,13 @@
 use gpui::prelude::*;
 use gpui::{div, px, App, WeakEntity};
 use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    checkbox::Checkbox,
-    dialog::{Dialog, DialogFooter, DialogHeader, DialogTitle},
-    h_flex, v_flex, ActiveTheme as _, WindowExt as _,
+    button::Button, checkbox::Checkbox, dialog::Dialog, h_flex, v_flex, ActiveTheme as _,
+    WindowExt as _,
 };
 
-use crate::ui::dialog_chrome;
 use crate::ui::file_pane::{fmt_mtime, fmt_size};
 use crate::ui::sftp_browser::{SftpBrowser, Side};
+use crate::ui::{controls, dialog_chrome};
 use crate::ui::{rems_from_px, scaled_px};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,21 +203,31 @@ pub fn transfer_conflict_dialog(
         })
         .child(
             v_flex()
-                .p(rems_from_px(12.))
-                .gap(rems_from_px(8.))
-                .child(DialogHeader::new().child(
-                    DialogTitle::new().child(format!("\"{}\" already exists", conflict.name)),
-                ))
-                .child(div().text_sm().child(place_line(conflict)))
+                .gap(rems_from_px(10.))
+                .child(controls::dialog_title(format!(
+                    "\"{}\" already exists",
+                    conflict.name
+                )))
+                .child(
+                    div()
+                        .text_size(rems_from_px(13.))
+                        .text_color(crate::theme::text())
+                        .child(place_line(conflict)),
+                )
                 .child(
                     v_flex()
                         .gap(rems_from_px(2.))
-                        .text_sm()
+                        .text_size(rems_from_px(12.))
                         .text_color(muted)
                         .child(facts_line("Incoming", &conflict.source))
                         .child(facts_line("Existing", &conflict.existing)),
                 )
-                .children(explanation(conflict).map(|text| div().text_sm().child(text)))
+                .children(explanation(conflict).map(|text| {
+                    div()
+                        .text_size(rems_from_px(13.))
+                        .text_color(crate::theme::text())
+                        .child(text)
+                }))
                 .when(other_count > 0, |this| {
                     this.child(
                         Checkbox::new("transfer-conflict-all")
@@ -238,32 +246,44 @@ pub fn transfer_conflict_dialog(
                 // No `DialogAction` around the buttons: it turns every click
                 // into a second, delayed close that can hit the next dialog.
                 .child(
-                    DialogFooter::new().child(
+                    div().mt(rems_from_px(4.)).child(controls::dialog_footer(
+                        choice_button(
+                            controls::quiet_button("transfer-conflict-skip", "Skip"),
+                            browser,
+                            id,
+                            ConflictChoice::Skip,
+                        ),
                         h_flex()
-                            .gap_2()
+                            .gap(rems_from_px(8.))
                             .child(choice_button(
-                                Button::new("transfer-conflict-skip").ghost().child("Skip"),
-                                browser,
-                                id,
-                                ConflictChoice::Skip,
-                            ))
-                            .child(choice_button(
-                                Button::new("transfer-conflict-keep-both").child("Keep both"),
+                                // The only way on when the two cannot replace each other.
+                                if conflict.can_overwrite() {
+                                    controls::quiet_button(
+                                        "transfer-conflict-keep-both",
+                                        "Keep both",
+                                    )
+                                } else {
+                                    controls::primary_button(
+                                        "transfer-conflict-keep-both",
+                                        "Keep both",
+                                    )
+                                },
                                 browser,
                                 id,
                                 ConflictChoice::KeepBoth,
                             ))
                             .when(conflict.can_overwrite(), |this| {
                                 this.child(choice_button(
-                                    Button::new("transfer-conflict-overwrite")
-                                        .primary()
-                                        .child(overwrite_label),
+                                    controls::primary_button(
+                                        "transfer-conflict-overwrite",
+                                        overwrite_label,
+                                    ),
                                     browser,
                                     id,
                                     ConflictChoice::Overwrite,
                                 ))
                             }),
-                    ),
+                    )),
                 ),
         )
 }

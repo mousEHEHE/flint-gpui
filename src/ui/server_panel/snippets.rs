@@ -89,7 +89,11 @@ impl ServerPanel {
                 .push(note("Commands only this host needs, like cd /srv/app.").into_any_element());
         }
 
-        children.push(section_title("Shared").into_any_element());
+        children.push(
+            super::section()
+                .child(section_title("Shared"))
+                .into_any_element(),
+        );
         let mut shared = vault.list_snippets().unwrap_or_default();
         if shared.is_empty() {
             children.push(note("No shared snippets yet. Add them in Settings.").into_any_element());
@@ -231,15 +235,14 @@ impl ServerPanel {
         v_flex()
             .gap(rems_from_px(8.))
             .p(rems_from_px(8.))
-            .rounded(rems_from_px(7.))
-            .border_1()
-            .border_color(theme::border_focused())
-            .bg(theme::card())
+            .rounded(rems_from_px(theme::row_radius()))
+            .border(rems_from_px(theme::border_width()))
+            .border_color(theme::seam())
             .child(Input::new(&editor.name).small())
             .child(
                 Textarea::new(&editor.script)
                     .h(rems_from_px(70.))
-                    .font_family(theme::MONO_FONT),
+                    .font_family(theme::mono_font()),
             )
             .child(
                 Checkbox::new("server-snippet-on-connect")
@@ -264,7 +267,6 @@ impl ServerPanel {
                     .child(
                         Button::new("server-snippet-save")
                             .small()
-                            .primary()
                             .child("Save")
                             .on_click(cx.listener(|this, _, _, cx| this.save_snippet_editor(cx))),
                     )
@@ -362,10 +364,10 @@ fn snippet_row(
             .flex()
             .items_center()
             .justify_center()
-            .rounded(rems_from_px(6.))
+            .rounded(rems_from_px(theme::row_radius()))
             .text_color(cx.theme().muted_foreground)
             .cursor_pointer()
-            .hover(move |s| s.bg(theme::field()).text_color(text))
+            .hover(move |s| s.bg(theme::element_hover()).text_color(text))
             .active(|s| s.bg(theme::element_active()))
             .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
             .child(Icon::empty().path(icon).size(rems_from_px(13.)))
@@ -380,11 +382,9 @@ fn snippet_row(
         .gap(rems_from_px(4.))
         .pl(rems_from_px(8.))
         .pr(rems_from_px(4.))
-        .py(rems_from_px(7.))
-        .rounded(rems_from_px(7.))
-        .border_1()
-        .border_color(theme::border())
-        .bg(theme::card())
+        .py(rems_from_px(5.))
+        .rounded(rems_from_px(theme::row_radius()))
+        .hover(|s| s.bg(theme::row_hover()))
         .child(
             v_flex()
                 .flex_1()
@@ -407,7 +407,7 @@ fn snippet_row(
                 .child(
                     div()
                         .truncate()
-                        .font_family(theme::MONO_FONT)
+                        .font_family(theme::mono_font())
                         .text_size(rems_from_px(11.))
                         .text_color(theme::text_dim())
                         .child(first_line(&row.script)),
@@ -446,9 +446,9 @@ fn on_connect_tag(cx: &Context<ServerPanel>) -> Div {
         .flex_none()
         .px(rems_from_px(5.))
         .rounded(rems_from_px(4.))
-        .bg(theme::accent_soft())
+        .bg(theme::field())
         .text_size(rems_from_px(10.5))
-        .text_color(cx.theme().primary)
+        .text_color(cx.theme().muted_foreground)
         .child("on connect")
 }
 

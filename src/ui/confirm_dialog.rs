@@ -6,11 +6,10 @@ use gpui::prelude::*;
 use gpui::{div, App, SharedString, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogFooter, DialogHeader, DialogTitle},
-    h_flex, v_flex, WindowExt as _,
+    v_flex, Sizable as _, WindowExt as _,
 };
 
-use crate::ui::{dialog_chrome, rems_from_px, scaled_px, DIALOG_WIDE};
+use crate::ui::{controls, dialog_chrome, rems_from_px, scaled_px, DIALOG_WIDE};
 
 pub struct Question {
     pub title: SharedString,
@@ -32,6 +31,8 @@ pub fn ask(
     window.open_dialog(cx, move |dialog, _, cx| {
         let on_confirm = on_confirm.clone();
         let confirm = Button::new("confirm-ok")
+            .small()
+            .h(controls::button_height())
             .child(question.confirm_label.clone())
             .on_click(move |_, window, cx| {
                 window.close_dialog(cx);
@@ -42,43 +43,39 @@ pub fn ask(
         } else {
             confirm.primary()
         };
+        let cancel = controls::quiet_button("confirm-cancel", "Cancel")
+            .on_click(|_, window, cx| window.close_dialog(cx));
         dialog_chrome(dialog).w(scaled_px(DIALOG_WIDE, cx)).child(
             v_flex()
-                .p(rems_from_px(12.))
-                .gap(rems_from_px(8.))
-                .child(DialogHeader::new().child(DialogTitle::new().child(question.title.clone())))
+                .gap(rems_from_px(10.))
+                .child(controls::dialog_title(question.title.clone()))
                 .child(
                     div()
-                        .text_size(rems_from_px(12.5))
+                        .text_size(rems_from_px(13.))
+                        .text_color(crate::theme::text())
                         .child(question.message.clone()),
                 )
                 .when_some(question.preview.clone(), |el, preview| {
                     el.child(
                         div()
-                            .p(rems_from_px(8.))
-                            .rounded(rems_from_px(6.))
+                            .px(rems_from_px(10.))
+                            .py(rems_from_px(8.))
+                            .rounded(rems_from_px(crate::theme::control_radius()))
+                            .border_1()
+                            .border_color(crate::theme::border())
                             .bg(crate::theme::field())
-                            .font_family(crate::theme::MONO_FONT)
+                            .font_family(crate::theme::mono_font())
                             .text_size(rems_from_px(12.))
+                            .text_color(crate::theme::text_editor())
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .child(preview),
                     )
                 })
                 .child(
-                    DialogFooter::new().child(
-                        DialogAction::new().child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new("confirm-cancel")
-                                        .ghost()
-                                        .child("Cancel")
-                                        .on_click(|_, window, cx| window.close_dialog(cx)),
-                                )
-                                .child(confirm),
-                        ),
-                    ),
+                    div()
+                        .mt(rems_from_px(4.))
+                        .child(controls::dialog_footer(cancel, confirm)),
                 ),
         )
     });

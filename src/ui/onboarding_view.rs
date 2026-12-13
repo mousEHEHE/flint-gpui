@@ -2,17 +2,12 @@ use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Window,
 };
-use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    h_flex,
-    switch::Switch,
-    v_flex, ActiveTheme as _,
-};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
 use crate::preferences::{Preferences, UpdateChecks};
-use crate::ui::lock_screen;
 use crate::ui::rems_from_px;
 use crate::ui::update_service::UpdateService;
+use crate::ui::{controls, lock_screen};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Screen {
@@ -125,22 +120,25 @@ impl OnboardingView {
                 cx,
             ))
             .child(
-                Switch::new("onboarding-update-checks")
-                    .checked(self.is_update_check_on)
-                    .label("Check for updates automatically")
-                    .on_click(cx.listener(|this, is_checked: &bool, _, cx| {
-                        this.is_update_check_on = *is_checked;
-                        cx.notify();
-                    })),
+                h_flex().justify_center().child(
+                    controls::switch("onboarding-update-checks", self.is_update_check_on, {
+                        let view = cx.entity();
+                        move |is_on, _, cx| {
+                            view.update(cx, |this, cx| {
+                                this.is_update_check_on = is_on;
+                                cx.notify();
+                            })
+                        }
+                    })
+                    .label("Check for updates automatically"),
+                ),
             )
             .child(lock_screen::note(
                 "You can change it later in Settings → About.",
                 muted,
             ))
             .child(
-                Button::new("onboarding-continue")
-                    .primary()
-                    .w_full()
+                lock_screen::primary_button("onboarding-continue")
                     .child("Continue")
                     .on_click(cx.listener(|this, _, _, cx| this.continue_from_updates(cx))),
             )
@@ -161,30 +159,13 @@ impl OnboardingView {
                 muted,
             ))
             .child(
-                h_flex()
-                    .gap(rems_from_px(8.))
-                    .child(
-                        Button::new("onboarding-skip")
-                            .secondary()
-                            .flex_1()
-                            .child("Skip")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(OnboardingEvent::Finished {
-                                    wants_sign_in: false,
-                                });
-                            })),
-                    )
-                    .child(
-                        Button::new("onboarding-sign-in")
-                            .primary()
-                            .flex_1()
-                            .child("Sign in with GitHub")
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(OnboardingEvent::Finished {
-                                    wants_sign_in: true,
-                                });
-                            })),
-                    ),
+                lock_screen::primary_button("onboarding-sign-in")
+                    .child("Sign in with GitHub")
+                    .on_click(cx.listener(|_, _, _, cx| {
+                        cx.emit(OnboardingEvent::Finished {
+                            wants_sign_in: true,
+                        });
+                    })),
             )
             .into_any_element()
     }
@@ -201,7 +182,19 @@ impl Render for OnboardingView {
             Screen::Updates => self.render_updates(cx),
             Screen::Account => self.render_account(cx),
         };
-        lock_screen::screen(content, window, cx)
+        let footer = (self.screen == Screen::Account).then(|| {
+            lock_screen::footer(vec![lock_screen::footer_link(
+                "onboarding-skip",
+                "",
+                "Skip",
+            )
+            .on_click(cx.listener(|_, _, _, cx| {
+                cx.emit(OnboardingEvent::Finished {
+                    wants_sign_in: false,
+                });
+            }))])
+        });
+        lock_screen::screen(content, footer, window)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
     }

@@ -207,8 +207,7 @@ impl RootView {
 
 impl Render for RootView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let state = self.vault_state.read(cx);
-        match state {
+        let screen = match self.vault_state.read(cx) {
             VaultState::Unlocked { .. } => self.app_view.clone().into_any_element(),
             VaultState::AwaitingPhraseConfirmation { .. } => {
                 self.phrase_view.clone().into_any_element()
@@ -222,6 +221,12 @@ impl Render for RootView {
                     self.create_view.clone().into_any_element()
                 }
             }
-        }
+        };
+        // Root's own fill is fixed when the window opens; this one follows
+        // the translucency setting.
+        gpui::div()
+            .size_full()
+            .bg(crate::theme::root_fill(cx))
+            .child(screen)
     }
 }

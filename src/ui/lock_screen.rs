@@ -1,40 +1,56 @@
 use gpui::prelude::*;
-use gpui::{div, AnyElement, App, Div, ElementId, Hsla, Rems, SharedString, Window};
+use gpui::{div, AnyElement, App, Div, ElementId, Entity, Hsla, SharedString, Stateful, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
+    input::{Input, InputState},
     spinner::Spinner,
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 
+use crate::ui::controls;
 use crate::ui::rems_from_px;
 use crate::ui::window_chrome::{self, TITLE_BAR_HEIGHT};
 
-const COLUMN_WIDTH: Rems = rems_from_px(300.);
-const NOTE_TEXT_SIZE: Rems = rems_from_px(11.);
+const COLUMN_WIDTH: f32 = 300.;
+const CONTROL_HEIGHT: f32 = 30.;
+/// One line of links, 28px above the window's edge: with it, the footer is as
+/// high as the title bar (44px).
+const FOOTER_LINE: f32 = 16.;
+/// Below this window height the links are hidden: the column wins.
+const FOOTER_MIN_WINDOW_HEIGHT: f32 = 480.;
 
-/// The whole window while the vault is locked: a bare title bar, and the
-/// content centred below it.
-pub fn screen(content: impl IntoElement, window: &Window, cx: &App) -> Div {
+/// The whole window while the vault is locked: a bare title bar, the content
+/// centred in the window, and the optional links pinned to the bottom.
+pub fn screen(content: impl IntoElement, footer: Option<AnyElement>, window: &Window) -> Div {
+    let is_tall_enough = f32::from(window.viewport_size().height) >= FOOTER_MIN_WINDOW_HEIGHT;
     v_flex()
         .size_full()
-        .bg(cx.theme().background)
+        .bg(crate::theme::sidebar_background())
         .child(window_chrome::bare_title_bar(window))
         .child(
             v_flex()
                 .flex_1()
+                .min_h_0()
+                .overflow_hidden()
                 .items_center()
                 .justify_center()
-                // Balances the title bar, so the content sits in the middle of
-                // the window and not of the area below the bar.
-                .pb(TITLE_BAR_HEIGHT)
                 .child(content),
+        )
+        // As high as the title bar, so the content stays centred in the window.
+        .child(
+            h_flex()
+                .flex_none()
+                .h(TITLE_BAR_HEIGHT)
+                .items_start()
+                .justify_center()
+                .when(is_tall_enough, |el| el.children(footer)),
         )
 }
 
 /// The column the lock-screen forms are laid out in.
 pub fn column() -> Div {
-    v_flex().w(COLUMN_WIDTH).gap(rems_from_px(8.))
+    v_flex().w(rems_from_px(COLUMN_WIDTH)).gap(rems_from_px(8.))
 }
 
 pub fn header(title: impl Into<SharedString>, subtitle: Option<&'static str>, cx: &App) -> Div {
@@ -43,8 +59,10 @@ pub fn header(title: impl Into<SharedString>, subtitle: Option<&'static str>, cx
         .pb(rems_from_px(4.))
         .child(
             div()
-                .text_size(rems_from_px(16.))
-                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_size(rems_from_px(20.))
+                .text_center()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(crate::theme::text())
                 .child(title.into()),
         )
         .when_some(subtitle, |el, subtitle| {
@@ -54,10 +72,43 @@ pub fn header(title: impl Into<SharedString>, subtitle: Option<&'static str>, cx
 
 /// Small text under or between the fields: hints, counters and errors.
 pub fn note(text: impl Into<SharedString>, color: Hsla) -> Div {
-    div()
-        .text_size(NOTE_TEXT_SIZE)
-        .text_color(color)
-        .child(text.into())
+    controls::status_line(text, color).text_center()
+}
+
+/// A 30px single-line outlined field that shows focus as a 1px accent border, not
+/// gpui-component's ring: that ring is on whenever the input draws its own
+/// border, so the input is drawn bare inside this box (as the host form does).
+pub fn field(input: &Entity<InputState>, is_masked: bool, window: &Window, cx: &App) -> Div {
+    field_box(input, window, cx)
+        .h(rems_from_px(CONTROL_HEIGHT))
+        .child(bare_input(input, is_masked))
+}
+
+fn bare_input(input: &Entity<InputState>, is_masked: bool) -> Input {
+    let bare = Input::new(input).small().appearance(false).px_0().h_full();
+    if is_masked {
+        bare.mask_toggle()
+    } else {
+        bare
+    }
+}
+
+/// The frame of a field: no fill, 1px border, accent while focused.
+pub fn field_box(input_focus: &impl gpui::Focusable, window: &Window, cx: &App) -> Div {
+    let is_focused = input_focus.focus_handle(cx).contains_focused(window, cx);
+    let border = if is_focused {
+        crate::theme::accent()
+    } else {
+        crate::theme::border()
+    };
+    h_flex()
+        .w_full()
+        .px(rems_from_px(9.))
+        .items_center()
+        .rounded(rems_from_px(crate::theme::control_radius()))
+        .border(rems_from_px(crate::theme::border_width().max(1.)))
+        .border_color(border)
+        .text_size(rems_from_px(13.))
 }
 
 /// Shown wherever sync is offered: what people ask first is "does it cost" and "can you read it".
@@ -68,19 +119,21 @@ pub fn sync_promise(cx: &App) -> Div {
         .gap(rems_from_px(8.))
         .px(rems_from_px(10.))
         .py(rems_from_px(8.))
-        .rounded(rems_from_px(6.))
-        .bg(crate::theme::element())
+        .rounded(rems_from_px(crate::theme::control_radius()))
+        .border_1()
+        .border_color(crate::theme::border())
+        .bg(crate::theme::card())
         .child(
             Icon::empty()
                 .path("icons/shield-check.svg")
                 .size(rems_from_px(16.))
-                .text_color(theme.primary),
+                .text_color(crate::theme::text_dim()),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(rems_from_px(12.))
+                .text_size(rems_from_px(13.))
                 .text_color(theme.foreground)
                 .child("Free. Encrypted on your device, so even our server can't read it."),
         )
@@ -90,16 +143,34 @@ pub fn error(text: &str, cx: &App) -> Div {
     note(text.to_string(), cx.theme().danger)
 }
 
-/// The secondary actions under the main button, one per line, centred.
-pub fn links() -> Div {
-    v_flex()
+/// The row of navigation links at the bottom of the window.
+pub fn footer(links: Vec<Stateful<Div>>) -> AnyElement {
+    h_flex()
+        .gap(rems_from_px(20.))
         .items_center()
-        .gap(rems_from_px(2.))
-        .pt(rems_from_px(4.))
+        .children(links)
+        .into_any_element()
 }
 
-pub fn link(id: impl Into<ElementId>, label: &'static str) -> Button {
-    Button::new(id).ghost().xsmall().child(label)
+/// A bottom link: a dim lead-in (may be empty) and the action in accent.
+pub fn footer_link(
+    id: impl Into<ElementId>,
+    dim: &'static str,
+    action: &'static str,
+) -> Stateful<Div> {
+    h_flex()
+        .id(id)
+        .focusable()
+        .tab_stop(true)
+        .h(rems_from_px(FOOTER_LINE))
+        .gap(rems_from_px(4.))
+        .text_size(rems_from_px(12.))
+        .cursor_pointer()
+        .hover(|s| s.opacity(0.8))
+        .when(!dim.is_empty(), |el| {
+            el.child(div().text_color(crate::theme::text_dim()).child(dim))
+        })
+        .child(div().text_color(crate::theme::accent()).child(action))
 }
 
 /// The label of a main button that Enter in the field above also presses.
@@ -110,6 +181,26 @@ pub fn enter_label(label: &'static str) -> Div {
             .size(rems_from_px(13.))
             .opacity(0.6),
     )
+}
+
+/// A full-width primary button.
+pub fn primary_button(id: impl Into<ElementId>) -> Button {
+    Button::new(id)
+        .small()
+        .primary()
+        .w_full()
+        .h(controls::button_height())
+}
+
+/// A full-width button that is quiet until the step has what it needs, then primary.
+pub fn submit_button(id: impl Into<ElementId>, is_ready: bool) -> Button {
+    Button::new(id)
+        .small()
+        .w_full()
+        .h(controls::button_height())
+        .when(is_ready, |button| button.primary())
+        // Lighter than the glass behind it; the stock quiet fill reads as a dark slab here.
+        .when(!is_ready, |button| button.bg(crate::theme::row_selected()))
 }
 
 /// What shows while the vault is being created or opened.

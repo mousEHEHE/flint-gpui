@@ -1,6 +1,6 @@
 [package]
 name = "flint"
-version = "0.2.4"
+version = "0.2.5"
 edition = "2021"
 description = "SSH and SFTP client"
 license = "GPL-3.0-only"
@@ -45,6 +45,7 @@ zeroize = { version = "1", features = ["derive"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 ureq = "2"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 sha2 = "0.10"
 # Checks the signature of an update. Already built for russh.
 ed25519-dalek = "2"

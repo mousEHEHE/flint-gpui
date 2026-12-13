@@ -328,11 +328,11 @@ impl ServerPanel {
             div()
                 .id(id)
                 .flex_1()
-                .h(rems_from_px(24.))
+                .h(rems_from_px(22.))
                 .flex()
                 .items_center()
                 .justify_center()
-                .rounded(rems_from_px(5.))
+                .rounded(rems_from_px(theme::row_radius()))
                 .text_size(rems_from_px(11.5))
                 .cursor_pointer()
                 .text_color(if is_active {
@@ -340,8 +340,10 @@ impl ServerPanel {
                 } else {
                     theme::text_dim()
                 })
-                .when(is_active, |el| el.bg(theme::element()))
-                .when(!is_active, |el| el.hover(|s| s.text_color(hover_color)))
+                .when(is_active, |el| el.bg(theme::row_selected()))
+                .when(!is_active, |el| {
+                    el.hover(|s| s.bg(theme::row_hover()).text_color(hover_color))
+                })
                 .child(label)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
         };
@@ -349,7 +351,7 @@ impl ServerPanel {
             .flex_1()
             .p(rems_from_px(2.))
             .gap(rems_from_px(2.))
-            .rounded(rems_from_px(7.))
+            .rounded(rems_from_px(theme::control_radius()))
             .bg(theme::field())
             .child(option("server-panel-overview", Tab::Overview, "Overview"))
             .child(option("server-panel-snippets", Tab::Snippets, "Snippets"))
@@ -373,11 +375,12 @@ impl Render for ServerPanel {
             Tab::Snippets => self.render_snippets(cx),
         };
         v_flex()
+            .relative()
             .w_full()
             .flex_none()
             .h_full()
-            .border_l_1()
-            .border_color(theme::border())
+            .bg(theme::inspector_background())
+            .child(crate::ui::servers_view::seam_line())
             .child(
                 div()
                     .flex_none()
@@ -395,7 +398,7 @@ impl Render for ServerPanel {
                     .px(rems_from_px(12.))
                     .pt(rems_from_px(6.))
                     .pb(rems_from_px(12.))
-                    .gap(rems_from_px(10.))
+                    .gap(rems_from_px(14.))
                     .children(content),
             )
     }
@@ -437,11 +440,19 @@ async fn read_host(poll: &Poll, executor: &BackgroundExecutor) -> (Option<String
 
 fn section_title(text: &'static str) -> Div {
     div()
-        .pt(rems_from_px(6.))
-        .text_size(rems_from_px(11.5))
-        .font_medium()
+        .text_size(rems_from_px(11.))
+        .font_semibold()
         .text_color(theme::text_dim())
-        .child(text)
+        .child(text.to_uppercase())
+}
+
+/// A block of the panel, set off from the one above by a hairline.
+fn section() -> Div {
+    v_flex()
+        .flex_none()
+        .pt(rems_from_px(12.))
+        .border_t(rems_from_px(theme::border_width()))
+        .border_color(theme::seam())
 }
 
 fn note(text: &'static str) -> Div {
@@ -466,9 +477,9 @@ fn info_row(
         .px(rems_from_px(6.))
         .mx(rems_from_px(-6.))
         .py(rems_from_px(3.))
-        .rounded(rems_from_px(5.))
+        .rounded(rems_from_px(theme::row_radius()))
         .cursor_pointer()
-        .hover(|s| s.bg(theme::field()))
+        .hover(|s| s.bg(theme::row_hover()))
         .active(|s| s.bg(theme::element_active()))
         .child(
             div()

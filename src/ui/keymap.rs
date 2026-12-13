@@ -293,7 +293,7 @@ fn effective_chords<'a>(
         .collect()
 }
 
-fn effective_keystroke(id: &str, cx: &App) -> Option<Keystroke> {
+pub fn effective_keystroke(id: &str, cx: &App) -> Option<Keystroke> {
     let chord = effective_chord(command(id)?, overrides(cx), IS_MAC)?;
     Keystroke::parse(chord).ok()
 }
