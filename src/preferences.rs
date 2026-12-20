@@ -450,7 +450,7 @@ pub struct Preferences {
     #[serde(default)]
     pub sidebar_width: Option<f32>,
     /// Whether the hosts screen shows the selected host on its right.
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub is_inspector_shown: bool,
     #[serde(default = "default_server_panel_width")]
     pub server_panel_width: f32,
@@ -464,10 +464,6 @@ pub struct Preferences {
     /// of opening the file on this computer.
     #[serde(default)]
     pub is_editor_default_open: bool,
-    /// An onboarding hint only, never for security. Kept after sign-out and
-    /// vault deletion. Set by `load_from`, see `is_flag_set_in`.
-    #[serde(default)]
-    pub has_account: bool,
     /// Shortcuts the user changed, see `ui::keymap`.
     #[serde(default, deserialize_with = "valid_shortcuts")]
     pub shortcuts: crate::ui::keymap::Overrides,
@@ -495,6 +491,9 @@ pub struct Preferences {
     pub is_sidebar_pinned_shown: bool,
     #[serde(default = "default_true")]
     pub is_feedback_button_shown: bool,
+    /// The sidebar card offering the Termius import was closed or used.
+    #[serde(default)]
+    pub is_termius_offer_retired: bool,
     /// The sort of the file panes, so it outlives a restart.
     #[serde(default, deserialize_with = "or_default")]
     pub file_sort: (FileSortKey, FileSortDir),
@@ -763,12 +762,11 @@ impl Default for Preferences {
             remember_unlock: RememberUnlock::Never,
             is_server_panel_shown: false,
             sidebar_width: None,
-            is_inspector_shown: true,
+            is_inspector_shown: false,
             server_panel_width: default_server_panel_width(),
             hidden_panel_sections: Vec::new(),
             editor_command: default_editor_command(),
             is_editor_default_open: false,
-            has_account: false,
             shortcuts: Default::default(),
             pinned_hosts: Vec::new(),
             is_recent_hosts_shown: true,
@@ -779,6 +777,7 @@ impl Default for Preferences {
             is_sidebar_groups_shown: true,
             is_sidebar_pinned_shown: true,
             is_feedback_button_shown: true,
+            is_termius_offer_retired: false,
             file_sort: Default::default(),
             is_copy_on_select: false,
             pane_transparency: PaneTransparency::default(),
@@ -988,7 +987,7 @@ impl Preferences {
 
     pub fn is_inspector_shown(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
-            .is_none_or(|prefs| prefs.is_inspector_shown)
+            .is_some_and(|prefs| prefs.is_inspector_shown)
     }
 
     pub fn server_panel_width(cx: &gpui::App) -> f32 {
@@ -1011,12 +1010,6 @@ impl Preferences {
     pub fn is_editor_default_open(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|prefs| prefs.is_editor_default_open)
-    }
-
-    /// False when the preferences were never loaded.
-    pub fn has_account(cx: &gpui::App) -> bool {
-        cx.try_global::<Self>()
-            .is_some_and(|prefs| prefs.has_account)
     }
 
     pub fn pinned_hosts(cx: &gpui::App) -> Vec<uuid::Uuid> {
@@ -1235,7 +1228,6 @@ impl Preferences {
         });
         Self {
             update_checks: update_checks_in(&data),
-            has_account: is_flag_set_in(&data, "has_account"),
             is_touch_id_enabled: is_flag_set_in(&data, "is_touch_id_enabled"),
             ..prefs
         }
@@ -1293,7 +1285,6 @@ impl Preferences {
         let imported: Self = serde_json::from_value(file)?;
         Ok(Self {
             update_checks: current.update_checks,
-            has_account: current.has_account,
             is_touch_id_enabled: current.is_touch_id_enabled,
             remember_unlock: current.remember_unlock,
             pinned_hosts: current.pinned_hosts.clone(),
@@ -1303,9 +1294,8 @@ impl Preferences {
 }
 
 /// Fields that belong to this computer and its vault, never exported or imported.
-const LOCAL_ONLY: [&str; 5] = [
+const LOCAL_ONLY: [&str; 4] = [
     "update_checks",
-    "has_account",
     "is_touch_id_enabled",
     "remember_unlock",
     "pinned_hosts",
@@ -1484,26 +1474,6 @@ mod tests {
             None
         );
         assert_eq!(load("not json").update_checks, None);
-    }
-
-    #[test]
-    fn the_account_flag_stays_when_the_rest_of_the_file_does_not_load() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("preferences.json");
-        let load = |text: &str| {
-            std::fs::write(&path, text).unwrap();
-            Preferences::load_from(&path)
-        };
-
-        let future = load(r#"{"terminal_scheme":"from-the-future","has_account":true}"#);
-        assert!(future.has_account);
-        assert_eq!(future.terminal_font_size, DEFAULT_TERMINAL_FONT_SIZE);
-
-        assert!(load(r#"{"has_account":true}"#).has_account);
-        assert!(!load(r#"{"has_account":false}"#).has_account);
-        assert!(!load(r#"{"theme":"light"}"#).has_account);
-        assert!(!load(r#"{"terminal_scheme":7}"#).has_account);
-        assert!(!load("not json").has_account);
     }
 
     #[test]
@@ -1864,7 +1834,7 @@ mod tests {
         );
         let empty: Preferences = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.sidebar_width, None);
-        assert!(empty.is_inspector_shown);
+        assert!(!empty.is_inspector_shown);
         assert_eq!(empty.server_panel_width, default_server_panel_width());
     }
 
@@ -1897,7 +1867,6 @@ mod tests {
     #[test]
     fn export_leaves_out_account_and_vault_state() {
         let prefs = Preferences {
-            has_account: true,
             is_touch_id_enabled: true,
             pinned_hosts: vec![uuid::Uuid::nil()],
             ..Preferences::default()
@@ -1913,7 +1882,6 @@ mod tests {
     #[test]
     fn import_keeps_local_state_and_clamps_like_loading() {
         let current = Preferences {
-            has_account: true,
             is_touch_id_enabled: true,
             remember_unlock: RememberUnlock::Day,
             update_checks: Some(UpdateChecks::Manual),
@@ -1924,7 +1892,6 @@ mod tests {
             "theme": "light",
             "translucency": 250,
             "terminal_scheme": "no-such-scheme",
-            "has_account": false,
             "is_touch_id_enabled": false,
             "remember_unlock": "never",
             "update_checks": "on_start",
@@ -1934,7 +1901,6 @@ mod tests {
         assert_eq!(imported.theme, ThemePreference::Light);
         assert_eq!(imported.translucency, 100);
         assert_eq!(imported.terminal_scheme, TerminalScheme::default());
-        assert!(imported.has_account);
         assert!(imported.is_touch_id_enabled);
         assert_eq!(imported.remember_unlock, RememberUnlock::Day);
         assert_eq!(imported.update_checks, Some(UpdateChecks::Manual));
@@ -1948,7 +1914,7 @@ mod tests {
             &b"not json"[..],
             b"[1, 2]",
             b"{}",
-            br#"{"has_account": true}"#,
+            br#"{"is_touch_id_enabled": true}"#,
         ] {
             assert!(Preferences::import_json(&current, file).is_err());
         }

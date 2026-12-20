@@ -218,6 +218,7 @@ impl AppView {
                     settings.focus_handle(cx).focus(window, cx);
                 }
             }
+            SidebarEvent::TermiusImportRequested => this.show_termius_import(window, cx),
             SidebarEvent::FeedbackRequested => this.show_feedback_dialog(window, cx),
             SidebarEvent::LockRequested => this.lock_vault(window, cx),
             SidebarEvent::ExportKeyRequested { host, key } => {
@@ -246,7 +247,10 @@ impl AppView {
                 ServersViewEvent::AddServerRequested => {
                     this.show_server_form(FormMode::Add, window, cx)
                 }
-                ServersViewEvent::ImportRequested => this.show_import_dialog(window, cx),
+                ServersViewEvent::ImportRequested => {
+                    this.show_import_dialog(window, cx);
+                }
+                ServersViewEvent::TermiusImportRequested => this.show_termius_import(window, cx),
                 ServersViewEvent::EditServerRequested(id) => this.show_edit_form(*id, window, cx),
                 ServersViewEvent::DuplicateServerRequested(id) => this.duplicate_server(*id, cx),
                 ServersViewEvent::DeleteServersRequested(ids) => {
@@ -706,7 +710,9 @@ impl AppView {
     ) {
         match command {
             PaletteCommand::NewHost => self.show_server_form(FormMode::Add, window, cx),
-            PaletteCommand::ImportHosts => self.show_import_dialog(window, cx),
+            PaletteCommand::ImportHosts => {
+                self.show_import_dialog(window, cx);
+            }
             PaletteCommand::OpenSettings => self.open_settings(window, cx),
             PaletteCommand::LockVault => self.lock_vault(window, cx),
             PaletteCommand::SetTheme(pref) => {
@@ -1374,7 +1380,7 @@ impl AppView {
             if sess.unseen.has_unseen {
                 unseen_ids.insert(id.clone());
             }
-            let status = if sess.browser.is_some() || sess.is_local {
+            let status = if !sess.terminals.is_empty() || sess.is_local {
                 HostStatus::Connected
             } else if sess.disconnected.is_some() || sess.has_connect_failure() {
                 HostStatus::Disconnected
@@ -2535,8 +2541,34 @@ impl AppView {
         tracing::info!(count = ids.len(), "hosts deleted");
     }
 
+    /// Opens the import dialog by itself for a vault just made, if this
+    /// computer has hosts to import.
+    pub fn offer_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let found = cx
+                .background_executor()
+                .spawn(async { crate::import::scan_all().len() })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                let manager = this.vault_state.read(cx).manager();
+                let is_empty = manager
+                    .and_then(|manager| manager.list_entries().ok())
+                    .is_some_and(|hosts| hosts.is_empty());
+                if found > 0 && is_empty && !this.is_overlay_open(window, cx) {
+                    this.show_import_dialog(window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Dialog for importing hosts from ~/.ssh/config and PuTTY sessions.
-    fn show_import_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_import_dialog(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<ImportView> {
         let view = cx.new(|cx| ImportView::new(self.vault_state.clone(), window, cx));
 
         cx.subscribe_in(
@@ -2591,6 +2623,16 @@ impl AppView {
                 .w(scaled_px(DIALOG_WIDE, cx))
                 .child(view_for_dialog.clone())
         });
+        view
+    }
+
+    /// The import dialog, already reading the Termius installed here.
+    fn show_termius_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        Preferences::update(cx, |prefs| prefs.is_termius_offer_retired = true);
+        #[cfg_attr(not(windows), allow(unused_variables))]
+        let view = self.show_import_dialog(window, cx);
+        #[cfg(windows)]
+        view.update(cx, |view, cx| view.pick_installed_termius(window, cx));
     }
 
     /// Clone a server into a new entry (fresh id, "<label> copy"), so the user

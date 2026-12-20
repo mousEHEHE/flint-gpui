@@ -348,12 +348,11 @@ impl ServerSession {
 
     /// Why the left pane cannot change what it shows right now, if it cannot.
     pub fn left_switch_refusal(&self, cx: &gpui::App) -> Option<String> {
-        let browser = self
-            .browser
-            .as_ref()
-            .filter(|_| self.disconnected.is_none() && self.reconnecting.is_none());
-        let Some(browser) = browser else {
+        if self.disconnected.is_some() || self.reconnecting.is_some() || self.terminals.is_empty() {
             return Some("This session is not connected.".to_string());
+        }
+        let Some(browser) = &self.browser else {
+            return Some("SFTP is not open on this session.".to_string());
         };
         browser.read(cx).left_busy_reason()
     }

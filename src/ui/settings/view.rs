@@ -2,8 +2,7 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    actions, div, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
-    SharedString, Window,
+    actions, div, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Window,
 };
 use gpui_component::{
     input::{InputEvent, InputState, TextareaState},
@@ -30,7 +29,7 @@ use super::sync_pane::SyncPane;
 use super::teams_pane::{OpenSync, TeamsPane};
 use super::vault_pane::{VaultPane, VaultPaneEvent};
 use super::SettingsSection;
-use crate::ui::controls::{ListSelect, SelectChoice, SelectList};
+use crate::ui::controls::{ListSelect, OpenDropdown, SelectChoice, SelectList};
 
 actions!(settings, [CloseSettings]);
 
@@ -41,9 +40,9 @@ pub fn init(cx: &mut App) {
 }
 
 /// The fonts this machine has. `None` until the list is ready.
-pub(super) struct InstalledTerminalFonts(pub(super) Option<InstalledFonts>);
+pub(crate) struct InstalledTerminalFonts(pub(super) Option<InstalledFonts>);
 
-pub(super) struct InstalledFonts {
+pub(crate) struct InstalledFonts {
     /// Every family, sorted. Telling a monospaced family apart needs every
     /// face loaded, so the mono pickers offer them all too.
     pub(super) all: Vec<String>,
@@ -145,16 +144,15 @@ pub struct SettingsView {
     pub(super) sync_pane: Entity<SyncPane>,
     pub(super) teams_pane: Entity<TeamsPane>,
     pub(super) shortcuts_pane: Entity<ShortcutsPane>,
-    /// The one dropdown menu that is open.
-    pub(super) open_dropdown: Option<SharedString>,
-    /// The menu an outside click closed last, and when; see `dropdown`.
-    pub(super) dropdown_dismissed: Option<(SharedString, std::time::Instant)>,
+    pub(super) open_dropdown: OpenDropdown,
     pub(super) ui_font_select: ListSelect,
     pub(super) data_font_select: ListSelect,
     pub(super) terminal_font_select: ListSelect,
     /// One slider per pane under "Adjust panes separately".
     pub(super) pane_sliders: Vec<(Pane, Entity<SliderState>)>,
     pub(super) is_pane_translucency_open: bool,
+    /// The theme grids show every theme, not just the first few.
+    pub(super) is_every_theme_shown: bool,
     /// How the last settings export or import ended.
     pub(super) settings_file_note: Option<Result<String, String>>,
 }
@@ -251,9 +249,7 @@ impl SettingsView {
             crate::theme::apply_fonts(cx);
             cx.refresh_windows();
         });
-        let terminal_font_select = font_select_state(window, cx, |family, cx| {
-            Preferences::update(cx, |prefs| prefs.terminal_font_family = family);
-        });
+        let terminal_font_select = terminal_font_select_state(window, cx);
 
         let pane_sliders = PANES
             .iter()
@@ -297,13 +293,13 @@ impl SettingsView {
             sync_pane,
             teams_pane,
             shortcuts_pane,
-            open_dropdown: None,
-            dropdown_dismissed: None,
+            open_dropdown: OpenDropdown::default(),
             ui_font_select,
             data_font_select,
             terminal_font_select,
             pane_sliders,
             is_pane_translucency_open: false,
+            is_every_theme_shown: false,
             settings_file_note: None,
         }
     }
@@ -341,7 +337,7 @@ impl SettingsView {
         }
         self.add_error = None;
         self.edit_error = None;
-        self.open_dropdown = None;
+        self.open_dropdown = OpenDropdown::default();
         cx.emit(SettingsViewEvent::SectionShown(section));
         cx.notify();
     }
@@ -375,10 +371,19 @@ impl SettingsView {
     }
 }
 
-/// A searchable font select. `on_pick` gets `None` for the default family.
-fn font_select_state(
+pub(crate) fn terminal_font_select_state<V: 'static>(
     window: &mut Window,
-    cx: &mut Context<SettingsView>,
+    cx: &mut Context<V>,
+) -> ListSelect {
+    font_select_state(window, cx, |family, cx| {
+        Preferences::update(cx, |prefs| prefs.terminal_font_family = family);
+    })
+}
+
+/// A searchable font select. `on_pick` gets `None` for the default family.
+fn font_select_state<V: 'static>(
+    window: &mut Window,
+    cx: &mut Context<V>,
     on_pick: impl Fn(Option<String>, &mut App) + 'static,
 ) -> ListSelect {
     let state = cx.new(|cx| {

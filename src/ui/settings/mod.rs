@@ -12,7 +12,12 @@ mod terminal;
 mod vault_pane;
 pub mod view;
 
-pub(crate) use appearance::set_theme_preference;
+pub(crate) use appearance::{render_translucency, set_theme_preference, ui_scale_choices};
+pub(crate) use terminal::{
+    cursor_shape_choices, render_copy_on_select, render_terminal_font_select,
+    render_terminal_font_size, render_terminal_preview,
+};
+pub(crate) use view::{terminal_font_select_state, InstalledTerminalFonts};
 pub use view::{SettingsView, SettingsViewEvent};
 
 use gpui::App;

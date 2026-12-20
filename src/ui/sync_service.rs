@@ -19,7 +19,6 @@ use crate::account::flow::{
 use crate::account::team::{self, TeamError, TeamKeys};
 use crate::account::{self, AccountError, Api, GitHubStep, OAuthError};
 use crate::avatar;
-use crate::preferences::Preferences;
 use crate::ui::VaultState;
 use crate::vault::sync::{
     AdoptedAccount, InviteSecret, PendingJoin, Registration, TeamContext, TeamUpdate,
@@ -211,14 +210,6 @@ impl SyncService {
             // A new session pulls its personal vault first again. See `is_first_pull`.
             this.last_synced = None;
             this.is_first_series = true;
-            // For users who signed in before the flag existed.
-            if vault_state
-                .read(cx)
-                .manager()
-                .is_some_and(|manager| manager.sync_state().is_some())
-            {
-                set_has_account(cx);
-            }
             match this.owed_registration.take() {
                 Some((registration, phrase)) => {
                     let installed = vault_state.update(cx, |vault_state, cx| {
@@ -645,9 +636,6 @@ impl SyncService {
         opened: Result<Opened, AccountError>,
         cx: &mut Context<Self>,
     ) {
-        if opened.is_ok() {
-            set_has_account(cx);
-        }
         let is_locked = self.vault_state.read(cx).manager().is_none();
         let opened = match opened {
             Ok(Opened::Registered(registration, phrase)) if is_locked => {
@@ -793,7 +781,6 @@ impl SyncService {
             }
             Err(PreVaultError::RegisteredNotSaved(e, unsaved)) => {
                 tracing::error!(?e, "account created, but the vault was not saved");
-                set_has_account(cx);
                 self.unsaved_vault = Some((step, unsaved));
                 self.sign_in = SignIn::Idle;
                 self.sign_in_error = Some(format!(
@@ -814,7 +801,6 @@ impl SyncService {
             return;
         }
         tracing::info!(login = %step.github_login, is_new = step.is_new, "vault made from the sync account");
-        set_has_account(cx);
         self.sync_error = None;
         self.retry_after = None;
         // The vault state observer runs the first round.
@@ -1125,12 +1111,6 @@ fn show_avatar(
             cx.notify();
         }
     });
-}
-
-fn set_has_account(cx: &mut App) {
-    if !Preferences::has_account(cx) {
-        Preferences::update(cx, |prefs| prefs.has_account = true);
-    }
 }
 
 fn install(vault_state: &mut VaultState, opened: Opened) -> Result<(), VaultError> {

@@ -24,6 +24,7 @@ pub mod lock_screen;
 pub mod mouse_report;
 pub mod onboarding_view;
 pub mod passphrase_prompt;
+pub mod password_strength;
 pub mod peer_link;
 pub mod phrase_panel;
 pub mod phrase_view;
@@ -46,6 +47,7 @@ pub mod terminal_search;
 pub mod terminal_suggestions;
 pub mod terminal_tabs;
 pub mod terminal_view;
+pub mod theme_preview;
 pub mod transfer_conflict;
 pub mod transfer_rate;
 pub mod unlock_view;
@@ -246,6 +248,17 @@ impl VaultState {
         }
     }
 
+    /// The phrase of a vault just made on this device is on screen.
+    pub fn is_showing_first_phrase(&self) -> bool {
+        matches!(
+            self,
+            VaultState::AwaitingPhraseConfirmation {
+                is_rotation: false,
+                ..
+            }
+        )
+    }
+
     /// Go from `Unlocked` back to `Locked`, wiping the DEK and dropping the
     /// decrypted records. Any other state is left alone: a recovery phrase
     /// still waiting to be confirmed must not be thrown away.
@@ -322,6 +335,22 @@ mod tests {
             state,
             VaultState::AwaitingPhraseConfirmation { .. }
         ));
+    }
+
+    #[test]
+    fn only_a_new_vault_shows_its_first_phrase() {
+        let awaiting = |is_rotation| {
+            let dir = tempfile::tempdir().unwrap();
+            let (manager, phrase) = new_vault(dir.path());
+            VaultState::AwaitingPhraseConfirmation {
+                manager,
+                phrase,
+                is_rotation,
+            }
+        };
+        assert!(awaiting(false).is_showing_first_phrase());
+        assert!(!awaiting(true).is_showing_first_phrase());
+        assert!(!VaultState::Locked.is_showing_first_phrase());
     }
 
     #[test]

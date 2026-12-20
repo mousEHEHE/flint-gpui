@@ -8,8 +8,8 @@ use crate::file_associations::SharedFileAssociations;
 use crate::preferences::{Preferences, TerminalPosition};
 use crate::shell::ShellHandle;
 use crate::ssh::{
-    AuthCredential, AuthError, AuthPromptField, CancelFlag, ForwardState, SshConnection,
-    SshConnectionEvent, SshRoute, TransferOutcome,
+    AuthCredential, AuthError, AuthPromptField, CancelFlag, ForwardState, SftpHandle,
+    SshConnection, SshConnectionEvent, SshRoute, TransferOutcome,
 };
 use crate::theme as flint_theme;
 use crate::ui::peer_link::{Link, PeerLink};
@@ -321,6 +321,27 @@ async fn finish_within<T>(
     }
 }
 
+/// What opening the session's SFTP channels gave: the browser's channel, the
+/// prefetch one when the server allowed it, and the home folder.
+type SessionSftp = Result<(SftpHandle, Option<SftpHandle>, String), String>;
+
+async fn open_session_sftp(conn: &SshConnection) -> SessionSftp {
+    let (primary, prefetch) = futures::join!(conn.open_sftp(), conn.open_sftp());
+    let (primary, home_dir) = primary.map_err(|e| format!("Could not open SFTP: {e}"))?;
+    let prefetch = match prefetch {
+        Ok((handle, _)) => Some(handle),
+        Err(e) => {
+            tracing::warn!(
+                target: "flint::sftp",
+                "prefetch channel open failed, prefetch disabled: {}",
+                e
+            );
+            None
+        }
+    };
+    Ok((primary, prefetch, home_dir))
+}
+
 /// Open the shells for the extra terminal tabs after a reconnect. A server that
 /// refuses one (its `MaxSessions` limit) leaves the session with fewer tabs.
 async fn open_extra_shells(conn: &SshConnection, count: usize) -> Vec<ShellHandle> {
@@ -436,44 +457,33 @@ async fn drive_connection(
     while let Ok(event) = event_rx.recv().await {
         match event {
             SshConnectionEvent::Connected => {
-                let sftp_result = conn.open_sftp().await;
-                let shell_result = match sftp_result {
-                    Ok((sftp_primary, home_dir)) => {
-                        let sftp_prefetch = match conn.open_sftp().await {
-                            Ok((h, _)) => Some(h),
-                            Err(e) => {
-                                tracing::warn!(
-                                    target: "flint::sftp",
-                                    "prefetch channel open failed, prefetch disabled: {}",
-                                    e
-                                );
-                                None
-                            }
-                        };
-                        match conn.open_shell(24, 80).await {
-                            Ok(shell) => {
-                                // A reconnect brings back as many server
-                                // terminals as the session had, each a fresh shell.
-                                let extra_count = this
-                                    .update(cx, |session, cx| {
-                                        session.server_terminal_count(cx).saturating_sub(1)
-                                    })
-                                    .unwrap_or(0);
-                                let mut shells = vec![shell];
-                                shells.extend(open_extra_shells(&conn, extra_count).await);
-                                Ok((sftp_primary, sftp_prefetch, home_dir, shells))
-                            }
-                            Err(e) => Err(format!("Could not open a shell: {e}")),
-                        }
+                // Spawned before the shell is awaited, so the shell request goes
+                // out first: on a low MaxSessions it must get a slot before SFTP.
+                let sftp_open = {
+                    let conn = conn.clone();
+                    cx.spawn(async move |_| open_session_sftp(&conn).await)
+                };
+                let shell_result = match conn.open_shell(24, 80).await {
+                    Ok(shell) => {
+                        // A reconnect brings back as many server
+                        // terminals as the session had, each a fresh shell.
+                        let extra_count = this
+                            .update(cx, |session, cx| {
+                                session.server_terminal_count(cx).saturating_sub(1)
+                            })
+                            .unwrap_or(0);
+                        let mut shells = vec![shell];
+                        shells.extend(open_extra_shells(&conn, extra_count).await);
+                        Ok(shells)
                     }
-                    Err(e) => Err(format!("Could not open SFTP: {e}")),
+                    Err(e) => Err(format!("Could not open a shell: {e}")),
                 };
 
                 match shell_result {
-                    Ok((sftp_primary, sftp_prefetch, home_dir, shells)) => {
+                    Ok(shells) => {
                         let elapsed = connect_started.elapsed();
                         let built = this.update(cx, |session, cx| {
-                            let is_reconnect = session.browser.is_some();
+                            let is_reconnect = !session.terminals.is_empty();
                             tracing::info!(
                                 target: "flint::ssh",
                                 host = %session.conn_info.display_name(),
@@ -482,150 +492,7 @@ async fn drive_connection(
                                 has_waited_on_user,
                                 "session ready"
                             );
-                            let conn_info = session.conn_info.clone();
-                            let file_associations = session.file_associations.clone();
-                            // On a reconnect, carry over the folders the old
-                            // browser was showing. On the first connect, use the
-                            // folders saved for this host, so a restart opens
-                            // where the user left off.
-                            let restore: Option<RestorePaths> = session
-                                .browser
-                                .as_ref()
-                                .map(|b| b.read(cx).current_paths(cx))
-                                .or_else(|| session.initial_restore.clone());
-                            // The left server has its own connection, which
-                            // outlived this one. Its pane moves to the new
-                            // browser with the transfers that only use it.
-                            let left_server = session
-                                .browser
-                                .as_ref()
-                                .and_then(|old| old.update(cx, |old, _| old.take_left_server()));
-                            // Files open for editing keep syncing; a tab closed
-                            // later must still know which of them hold unsaved work.
-                            let open_files = session
-                                .browser
-                                .as_ref()
-                                .map(|old| old.update(cx, |old, _| old.take_open_files()))
-                                .unwrap_or_default();
-                            let browser = cx.new(|cx| {
-                                SftpBrowser::new(
-                                    conn_info,
-                                    sftp_primary,
-                                    sftp_prefetch,
-                                    home_dir,
-                                    file_associations,
-                                    restore,
-                                    cx,
-                                )
-                            });
-                            cx.subscribe(&browser, |this, _browser, event, cx| match event {
-                                BrowserEvent::StatusChanged(msg) => {
-                                    cx.emit(ServerSessionEvent::StatusChanged(msg.clone()));
-                                }
-                                BrowserEvent::Error(msg) => {
-                                    cx.emit(ServerSessionEvent::StatusChanged(format!(
-                                        "Error: {msg}"
-                                    )));
-                                }
-                                BrowserEvent::ConflictDetected { local, .. } => {
-                                    if this.pending_conflict.contains(local) {
-                                        return;
-                                    }
-                                    this.pending_conflict.push_back(local.clone());
-                                    // Later ones wait for the dialog of the first.
-                                    if this.pending_conflict.len() == 1 {
-                                        cx.emit(ServerSessionEvent::ConflictDetected);
-                                    }
-                                }
-                                BrowserEvent::TransferConflict => {
-                                    cx.emit(ServerSessionEvent::TransferConflict);
-                                }
-                                BrowserEvent::CdTerminalHere(path) => {
-                                    this.cd_terminal_to(path, cx);
-                                }
-                                BrowserEvent::EditInTerminal(path) => {
-                                    this.edit_in_terminal(path.clone(), cx);
-                                }
-                                BrowserEvent::RequestPickerForFile { extension, local } => {
-                                    cx.emit(ServerSessionEvent::PickerRequested {
-                                        extension: extension.clone(),
-                                        local: local.clone(),
-                                    });
-                                }
-                                BrowserEvent::PathsChanged { local, remote } => {
-                                    cx.emit(ServerSessionEvent::PathsChanged {
-                                        local: local.clone(),
-                                        remote: remote.clone(),
-                                    });
-                                }
-                                BrowserEvent::TransferStarted {
-                                    id,
-                                    name,
-                                    kind,
-                                    route,
-                                    uses_session,
-                                    cancel,
-                                } => {
-                                    this.transfers.push(TransferTask {
-                                        id: *id,
-                                        name: name.clone(),
-                                        kind: *kind,
-                                        route: route.clone(),
-                                        uses_session: *uses_session,
-                                        done: 0,
-                                        total: 0,
-                                        is_queued: false,
-                                        started: Instant::now(),
-                                        rate: TransferRate::default(),
-                                        outcome: None,
-                                        finished_at: None,
-                                        expanded: false,
-                                        cancel: cancel.clone(),
-                                    });
-                                    this.ensure_tick(cx);
-                                    cx.notify();
-                                }
-                                BrowserEvent::TransferProgress { id, done, total } => {
-                                    if let Some(t) = this.transfers.iter_mut().find(|t| t.id == *id)
-                                    {
-                                        t.done = *done;
-                                        t.total = *total;
-                                        t.rate.record(Instant::now(), *done);
-                                        cx.notify();
-                                    }
-                                }
-                                BrowserEvent::TransferWaiting { id, is_waiting } => {
-                                    if let Some(t) = this.transfers.iter_mut().find(|t| t.id == *id)
-                                    {
-                                        t.is_queued = *is_waiting;
-                                        // Time and speed count from the moment
-                                        // the bytes start to move.
-                                        if !is_waiting {
-                                            t.started = Instant::now();
-                                            t.rate.reset();
-                                        }
-                                        cx.notify();
-                                    }
-                                }
-                                BrowserEvent::TransferFinished { id, outcome } => {
-                                    this.finish_transfer(*id, outcome.clone(), cx);
-                                }
-                                BrowserEvent::LeftSourcePickerRequested => {
-                                    cx.emit(ServerSessionEvent::LeftSourcePickerRequested);
-                                }
-                                BrowserEvent::PeerRetryRequested { password } => {
-                                    this.retry_peer(password.clone(), cx);
-                                }
-                                BrowserEvent::UseLocalRequested => {
-                                    this.use_local_left(cx);
-                                }
-                            })
-                            .detach();
-                            browser.update(cx, |browser, cx| {
-                                browser.adopt_open_files(open_files, cx);
-                            });
-                            session.browser = Some(browser);
-                            session.restore_peer(left_server, cx);
+                            session.attach_sftp_when_open(sftp_open, cx);
                             session.replace_server_shells(shells, cx);
                             session.is_terminal_focus_pending = true;
                             session.reconnecting = None;
@@ -859,6 +726,10 @@ pub struct ServerSession {
     /// Holds a clone of the connection, which stays open as long as any
     /// clone lives. Kept here so that it ends with the session.
     probe_task: Option<Task<()>>,
+    /// Opens SFTP after the shell is up and builds the browser from it.
+    sftp_task: Option<Task<()>>,
+    /// Why SFTP did not open on this connection. The terminal works without it.
+    sftp_error: Option<String>,
     /// Polls only while on screen. Made here and not on first show: gpui
     /// does not redraw a cached view for an entity created during a render.
     server_panel: Entity<ServerPanel>,
@@ -979,9 +850,13 @@ impl ServerSession {
                     // report. The left server stays connected, and so does a
                     // transfer between it and this computer.
                     let Ok((has_connected, has_recovered)) = this.update(cx, |session, cx| {
+                        session.sftp_task = None;
                         session.fail_open_transfers(&failure.message, cx);
                         // Only a connect that got through clears `reconnecting`.
-                        (session.browser.is_some(), session.reconnecting.is_none())
+                        (
+                            !session.terminals.is_empty(),
+                            session.reconnecting.is_none(),
+                        )
                     }) else {
                         break;
                     };
@@ -1081,6 +956,8 @@ impl ServerSession {
             split_state_beside: cx.new(|_| ResizableState::default()),
             _connect_task: task,
             probe_task: None,
+            sftp_task: None,
+            sftp_error: None,
             server_panel,
             is_local: false,
             split: None,
@@ -1166,6 +1043,8 @@ impl ServerSession {
             split_state_beside: cx.new(|_| ResizableState::default()),
             _connect_task: Task::ready(()),
             probe_task: None,
+            sftp_task: None,
+            sftp_error: None,
             server_panel,
             is_local: true,
             split: None,
@@ -1332,6 +1211,182 @@ impl ServerSession {
         }
     }
 
+    /// Build the file browser once its SFTP channels are open. The terminal
+    /// does not wait for it. Dropping the task (tab closed, link lost) stops it.
+    fn attach_sftp_when_open(&mut self, sftp_open: Task<SessionSftp>, cx: &mut Context<Self>) {
+        self.sftp_error = None;
+        self.sftp_task = Some(cx.spawn(async move |this, cx| {
+            let opened = sftp_open.await;
+            this.update(cx, |session, cx| match opened {
+                Ok((primary, prefetch, home_dir)) => {
+                    session.attach_browser(primary, prefetch, home_dir, cx);
+                    cx.notify();
+                }
+                Err(message) => {
+                    tracing::error!(
+                        target: "flint::sftp",
+                        host = %session.conn_info.display_name(),
+                        error = %message,
+                        "sftp open failed, the terminal stays"
+                    );
+                    cx.emit(ServerSessionEvent::StatusChanged(message.clone()));
+                    session.sftp_error = Some(message);
+                    cx.notify();
+                }
+            })
+            .ok();
+        }));
+    }
+
+    fn attach_browser(
+        &mut self,
+        primary: SftpHandle,
+        prefetch: Option<SftpHandle>,
+        home_dir: String,
+        cx: &mut Context<Self>,
+    ) {
+        let conn_info = self.conn_info.clone();
+        let file_associations = self.file_associations.clone();
+        // On a reconnect, carry over the folders the old
+        // browser was showing. On the first connect, use the
+        // folders saved for this host, so a restart opens
+        // where the user left off.
+        let restore: Option<RestorePaths> = self
+            .browser
+            .as_ref()
+            .map(|b| b.read(cx).current_paths(cx))
+            .or_else(|| self.initial_restore.clone());
+        // The left server has its own connection, which
+        // outlived this one. Its pane moves to the new
+        // browser with the transfers that only use it.
+        let left_server = self
+            .browser
+            .as_ref()
+            .and_then(|old| old.update(cx, |old, _| old.take_left_server()));
+        // Files open for editing keep syncing; a tab closed
+        // later must still know which of them hold unsaved work.
+        let open_files = self
+            .browser
+            .as_ref()
+            .map(|old| old.update(cx, |old, _| old.take_open_files()))
+            .unwrap_or_default();
+        let browser = cx.new(|cx| {
+            SftpBrowser::new(
+                conn_info,
+                primary,
+                prefetch,
+                home_dir,
+                file_associations,
+                restore,
+                cx,
+            )
+        });
+        cx.subscribe(&browser, |this, _browser, event, cx| match event {
+            BrowserEvent::StatusChanged(msg) => {
+                cx.emit(ServerSessionEvent::StatusChanged(msg.clone()));
+            }
+            BrowserEvent::Error(msg) => {
+                cx.emit(ServerSessionEvent::StatusChanged(format!("Error: {msg}")));
+            }
+            BrowserEvent::ConflictDetected { local, .. } => {
+                if this.pending_conflict.contains(local) {
+                    return;
+                }
+                this.pending_conflict.push_back(local.clone());
+                // Later ones wait for the dialog of the first.
+                if this.pending_conflict.len() == 1 {
+                    cx.emit(ServerSessionEvent::ConflictDetected);
+                }
+            }
+            BrowserEvent::TransferConflict => {
+                cx.emit(ServerSessionEvent::TransferConflict);
+            }
+            BrowserEvent::CdTerminalHere(path) => {
+                this.cd_terminal_to(path, cx);
+            }
+            BrowserEvent::EditInTerminal(path) => {
+                this.edit_in_terminal(path.clone(), cx);
+            }
+            BrowserEvent::RequestPickerForFile { extension, local } => {
+                cx.emit(ServerSessionEvent::PickerRequested {
+                    extension: extension.clone(),
+                    local: local.clone(),
+                });
+            }
+            BrowserEvent::PathsChanged { local, remote } => {
+                cx.emit(ServerSessionEvent::PathsChanged {
+                    local: local.clone(),
+                    remote: remote.clone(),
+                });
+            }
+            BrowserEvent::TransferStarted {
+                id,
+                name,
+                kind,
+                route,
+                uses_session,
+                cancel,
+            } => {
+                this.transfers.push(TransferTask {
+                    id: *id,
+                    name: name.clone(),
+                    kind: *kind,
+                    route: route.clone(),
+                    uses_session: *uses_session,
+                    done: 0,
+                    total: 0,
+                    is_queued: false,
+                    started: Instant::now(),
+                    rate: TransferRate::default(),
+                    outcome: None,
+                    finished_at: None,
+                    expanded: false,
+                    cancel: cancel.clone(),
+                });
+                this.ensure_tick(cx);
+                cx.notify();
+            }
+            BrowserEvent::TransferProgress { id, done, total } => {
+                if let Some(t) = this.transfers.iter_mut().find(|t| t.id == *id) {
+                    t.done = *done;
+                    t.total = *total;
+                    t.rate.record(Instant::now(), *done);
+                    cx.notify();
+                }
+            }
+            BrowserEvent::TransferWaiting { id, is_waiting } => {
+                if let Some(t) = this.transfers.iter_mut().find(|t| t.id == *id) {
+                    t.is_queued = *is_waiting;
+                    // Time and speed count from the moment
+                    // the bytes start to move.
+                    if !is_waiting {
+                        t.started = Instant::now();
+                        t.rate.reset();
+                    }
+                    cx.notify();
+                }
+            }
+            BrowserEvent::TransferFinished { id, outcome } => {
+                this.finish_transfer(*id, outcome.clone(), cx);
+            }
+            BrowserEvent::LeftSourcePickerRequested => {
+                cx.emit(ServerSessionEvent::LeftSourcePickerRequested);
+            }
+            BrowserEvent::PeerRetryRequested { password } => {
+                this.retry_peer(password.clone(), cx);
+            }
+            BrowserEvent::UseLocalRequested => {
+                this.use_local_left(cx);
+            }
+        })
+        .detach();
+        browser.update(cx, |browser, cx| {
+            browser.adopt_open_files(open_files, cx);
+        });
+        self.browser = Some(browser);
+        self.restore_peer(left_server, cx);
+    }
+
     /// Stop trying. A session that was connected keeps its panes under the
     /// "connection lost" modal; one that never connected shows the error card.
     fn give_up(&mut self, failure: ConnectFailure, cx: &mut Context<Self>) {
@@ -1353,16 +1408,21 @@ impl ServerSession {
         for forward in self.forwards.iter_mut() {
             forward.state = ForwardState::Stopped { reason: None };
         }
-        match &self.browser {
-            Some(browser) => {
-                let preserved = browser.update(cx, |b, _| b.cleanup_on_disconnect());
-                self.disconnected = Some(DisconnectedState {
-                    host: self.conn_info.display_name().to_string(),
-                    preserved,
-                    reason: failure.message,
-                });
-            }
-            None => self.connect_failure = Some(failure),
+        if self.terminals.is_empty() {
+            self.connect_failure = Some(failure);
+        } else {
+            let preserved = match &self.browser {
+                Some(browser) => browser.update(cx, |b, _| b.cleanup_on_disconnect()),
+                None => PreservedFiles {
+                    count: 0,
+                    cache_root: PathBuf::new(),
+                },
+            };
+            self.disconnected = Some(DisconnectedState {
+                host: self.conn_info.display_name().to_string(),
+                preserved,
+                reason: failure.message,
+            });
         }
         cx.emit(ServerSessionEvent::ConnectionStateChanged);
         cx.notify();
@@ -1781,7 +1841,12 @@ impl ServerSession {
     /// Move the keys from the terminal to the file panes, or back. This is the
     /// only way into the file panes without the mouse: the terminal takes Tab.
     pub fn toggle_files_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(browser), Some(terminal_view)) = (&self.browser, self.active_terminal()) else {
+        let Some(terminal_view) = self.active_terminal() else {
+            return;
+        };
+        // Shows why the files are not there yet.
+        let Some(browser) = &self.browser else {
+            self.show_file_panes(cx);
             return;
         };
         // Both are covered by the "connection lost" overlay.
@@ -2292,8 +2357,33 @@ impl ServerSession {
         cx.notify();
     }
 
+    /// The browser, or while SFTP is opening or after it failed, why it is not there.
+    fn render_files(&self, cx: &App) -> AnyElement {
+        if let (Some(browser), None) = (&self.browser, &self.sftp_error) {
+            return browser
+                .clone()
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element();
+        }
+        let muted = cx.theme().muted_foreground;
+        v_flex()
+            .size_full()
+            .gap(rems_from_px(8.))
+            .items_center()
+            .justify_center()
+            .text_sm()
+            .text_color(muted)
+            .map(|el| match &self.sftp_error {
+                Some(message) => el.child(message.clone()),
+                None => el
+                    .child(Spinner::new().color(muted))
+                    .child("Opening SFTP\u{2026}"),
+            })
+            .into_any_element()
+    }
+
     fn render_server_panel(&self, cx: &App) -> Option<AnyElement> {
-        if !Preferences::is_server_panel_shown(cx) || self.browser.is_none() {
+        if !Preferences::is_server_panel_shown(cx) || self.terminals.is_empty() {
             return None;
         }
         // Redrawn on its own ticks, not on every terminal frame.
@@ -2325,12 +2415,10 @@ impl Render for ServerSession {
         let server_panel = self.render_server_panel(cx);
         let is_beside_sidebar = Preferences::is_sidebar_shown(cx);
         // A connected session paints each of its panes; the other states sit on the list's fill.
-        let has_own_panes = self.browser.is_some() && self.active_terminal().is_some();
+        let has_own_panes = self.active_terminal().is_some();
         let theme = cx.theme();
 
-        let content: AnyElement = if let (Some(browser), Some(terminal_view)) =
-            (&self.browser, self.active_terminal())
-        {
+        let content: AnyElement = if let Some(terminal_view) = self.active_terminal() {
             let terminal_block = self.render_terminal_block(terminal_view, cx);
             // Only stacked under each other do the files touch the sidebar.
             let are_files_beside_sidebar =
@@ -2342,13 +2430,7 @@ impl Render for ServerSession {
                 .size_full()
                 .overflow_hidden()
                 .child(list_backdrop(are_files_beside_sidebar))
-                .child(
-                    div().flex_1().min_h_0().child(
-                        browser
-                            .clone()
-                            .cached(StyleRefinement::default().size_full()),
-                    ),
-                )
+                .child(div().flex_1().min_h_0().child(self.render_files(cx)))
                 .children(self.render_transfer_strip(cx));
 
             // The initial sizes only set the ratio: the panels are scaled to

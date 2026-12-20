@@ -5,14 +5,15 @@
 //! fetched or treated as a path. A font is only a family name to look up.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
+use futures::channel::mpsc;
+use futures::StreamExt as _;
 use gpui::{App, Hsla};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
-use super::{Palette, Translucency, COLOR_TOKENS, FONT_TOKENS, SIZE_TOKENS};
+use super::{Palette, ThemePreview, Translucency, COLOR_TOKENS, FONT_TOKENS, SIZE_TOKENS};
 use crate::preferences::Preferences;
 
 pub const DEFAULT_DARK: &str = "glass-dark";
@@ -157,6 +158,8 @@ pub struct ThemeLibrary {
     pub warnings: Vec<ThemeWarning>,
     /// Why a chosen theme was replaced by the default, for Settings.
     pub notes: Vec<String>,
+    /// One per theme that builds, in the order of `themes`.
+    previews: Vec<ThemePreview>,
 }
 
 impl gpui::Global for ThemeLibrary {}
@@ -165,11 +168,14 @@ impl Default for ThemeLibrary {
     fn default() -> Self {
         let mut warnings = Vec::new();
         let themes = builtin_themes(&mut warnings);
-        Self {
+        let mut library = Self {
             themes,
             warnings,
             notes: Vec::new(),
-        }
+            previews: Vec::new(),
+        };
+        library.build_previews();
+        library
     }
 }
 
@@ -179,6 +185,7 @@ impl ThemeLibrary {
         let mut library = Self::default();
         if let Some(dir) = themes_dir() {
             load_user_themes(&dir, &mut library.themes, &mut library.warnings);
+            library.build_previews();
         }
         for warning in &library.warnings {
             tracing::warn!(
@@ -271,13 +278,34 @@ impl ThemeLibrary {
         (dark, light)
     }
 
-    /// `(id, name)` of every theme for one appearance, built-ins first.
-    pub fn choices(&self, is_light: bool) -> Vec<(String, String)> {
-        self.themes
+    fn build_previews(&mut self) {
+        self.previews = self
+            .themes
             .iter()
-            .filter(|theme| theme.is_light == is_light)
-            .map(|theme| (theme.id.clone(), theme.name.clone()))
+            .filter_map(|theme| {
+                let palette = self.build(&theme.id, Translucency::uniform(0.)).ok()?;
+                Some(ThemePreview::new(theme, &palette))
+            })
+            .collect();
+    }
+
+    /// Every usable theme for one appearance, built-ins first.
+    pub fn previews(&self, is_light: bool) -> Vec<&ThemePreview> {
+        self.previews
+            .iter()
+            .filter(|preview| preview.is_light == is_light)
             .collect()
+    }
+
+    /// The preview of the theme in use: `id`, or the default when `id` does not build.
+    pub fn preview_or_default(&self, id: &str, is_light: bool) -> Option<&ThemePreview> {
+        let fallback = if is_light {
+            DEFAULT_LIGHT
+        } else {
+            DEFAULT_DARK
+        };
+        let find = |id: &str| self.previews.iter().find(|preview| preview.id == id);
+        find(id).or_else(|| find(fallback))
     }
 }
 
@@ -684,7 +712,7 @@ pub fn export_current_theme(cx: &mut App) {
         .find(&id)
         .map_or(id.clone(), |theme| format!("{} (copy)", theme.name));
     // The live theme holds gpui-component's own value of what the file leaves unset.
-    let mut live = gpui_component::theme::Theme::global(cx).colors.clone();
+    let mut live = gpui_component::theme::Theme::global(cx).colors;
     for (token, slot) in super::component_colors(&mut live) {
         palette.set_color(token, *slot);
     }
@@ -732,8 +760,11 @@ pub(super) fn watch_themes_folder(cx: &mut App) {
         tracing::warn!(?e, dir = %dir.display(), "no themes folder, live reload is off");
         return;
     }
-    let (tx, rx) = mpsc::channel::<notify::Result<notify::Event>>();
-    let watcher = notify::recommended_watcher(tx).and_then(|mut watcher| {
+    let (tx, mut rx) = mpsc::unbounded::<notify::Result<notify::Event>>();
+    let watcher = notify::recommended_watcher(move |event| {
+        let _ = tx.unbounded_send(event);
+    })
+    .and_then(|mut watcher| {
         watcher.watch(&dir, RecursiveMode::NonRecursive)?;
         Ok(watcher)
     });
@@ -746,15 +777,25 @@ pub(super) fn watch_themes_folder(cx: &mut App) {
     };
     cx.spawn(async move |cx| {
         let _watcher = watcher;
-        let mut last_change: Option<Instant> = None;
-        loop {
-            while let Ok(event) = rx.try_recv() {
-                if event.is_ok_and(|event| !matches!(event.kind, EventKind::Access(_))) {
-                    last_change = Some(Instant::now());
+        // Sleep until an event arrives; once a burst is pending, wait out the debounce.
+        while let Some(event) = rx.next().await {
+            let mut is_changed = event.is_ok_and(|e| !matches!(e.kind, EventKind::Access(_)));
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(300))
+                    .await;
+                let mut is_burst = false;
+                while let Ok(event) = rx.try_recv() {
+                    if event.is_ok_and(|e| !matches!(e.kind, EventKind::Access(_))) {
+                        is_changed = true;
+                        is_burst = true;
+                    }
+                }
+                if !is_burst {
+                    break;
                 }
             }
-            if last_change.is_some_and(|at| at.elapsed() >= Duration::from_millis(300)) {
-                last_change = None;
+            if is_changed {
                 let library = cx
                     .background_executor()
                     .spawn(async { ThemeLibrary::load() })
@@ -765,9 +806,6 @@ pub(super) fn watch_themes_folder(cx: &mut App) {
                     super::reapply(cx);
                 });
             }
-            cx.background_executor()
-                .timer(Duration::from_millis(200))
-                .await;
         }
     })
     .detach();
@@ -1106,6 +1144,30 @@ mod tests {
         assert_eq!(rgba(odd.text), (0, 255, 0, 255));
         assert_eq!(odd.sizes.radius_control, 3.);
         assert_eq!(odd.accent, builtin_palette(DEFAULT_DARK).accent);
+    }
+
+    #[test]
+    fn every_builtin_gives_a_preview() {
+        let library = ThemeLibrary::default();
+        let ids: Vec<&str> = library.previews.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, BUILTIN.map(|(id, _)| id));
+    }
+
+    #[test]
+    fn a_preview_follows_the_theme_file() {
+        let mut library = library_with(&[
+            (
+                "mine",
+                r##"{"colors": {"sidebar.background": "#FF000080"}, "sizes": {"radius.row": 1}}"##,
+            ),
+            ("loop", r#"{"base": "loop"}"#),
+        ]);
+        library.build_previews();
+        let mine = library.preview_or_default("mine", false).unwrap();
+        assert_eq!(rgba(mine.sidebar), (255, 0, 0, 255));
+        assert_eq!(mine.radius_row, 1.);
+        let fallback = library.preview_or_default("loop", false).unwrap();
+        assert_eq!(fallback.id, DEFAULT_DARK);
     }
 
     #[test]

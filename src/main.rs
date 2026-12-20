@@ -82,6 +82,7 @@ fn main() {
             theme::init(cx);
             theme::apply_preference(theme_preference, None, cx);
             crate::app_icon::apply(cx);
+            crate::ui::import_view::probe_termius(cx);
 
             let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
             cx.open_window(

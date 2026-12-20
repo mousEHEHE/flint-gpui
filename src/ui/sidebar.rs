@@ -18,8 +18,10 @@ use uuid::Uuid;
 use crate::preferences::{HostSubtitle, Preferences};
 use crate::theme as flint_theme;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
+use crate::ui::controls;
 use crate::ui::host_icon::{brand_glyph_color, host_glyph};
 use crate::ui::host_sharing;
+use crate::ui::import_view::{is_termius_offer_shown, TermiusOnDisk};
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::servers_view::{copy_ssh_command, HostScope};
@@ -62,6 +64,7 @@ pub enum SidebarEvent {
     CloseSettings,
     ShowSettingsSection(SettingsSection),
     FeedbackRequested,
+    TermiusImportRequested,
     LockRequested,
     ExportKeyRequested {
         host: Uuid,
@@ -124,6 +127,8 @@ impl Sidebar {
         })
         .detach();
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<TermiusOnDisk>(|_, cx| cx.notify())
             .detach();
         // The avatar's badge shows how the last sync went.
         cx.observe(&SyncService::global(cx), |_, _, cx| cx.notify())
@@ -288,9 +293,7 @@ impl Sidebar {
                             .child(label),
                     )
                     // Beside the name, so the row's controls never cover it.
-                    .when(status != HostStatus::Offline, |el| {
-                        el.child(status_dot(status, cx))
-                    })
+                    .children(status_dot(status, cx))
                     .children(team_name.map(|team| {
                         div()
                             .id(("sidebar-host-team", ui_idx))
@@ -832,18 +835,20 @@ fn unseen_dot() -> gpui::Div {
         .bg(flint_theme::accent())
 }
 
-fn status_dot(status: HostStatus, cx: &gpui::App) -> gpui::Div {
+/// Only a host that is connecting or has dropped gets a dot.
+fn status_dot(status: HostStatus, cx: &gpui::App) -> Option<gpui::Div> {
     let color = match status {
-        HostStatus::Connected => flint_theme::status_online(),
         HostStatus::Connecting => cx.theme().warning,
         HostStatus::Disconnected => cx.theme().danger,
-        HostStatus::Offline => flint_theme::status_off(),
+        HostStatus::Connected | HostStatus::Offline => return None,
     };
-    div()
-        .size(rems_from_px(6.))
-        .flex_none()
-        .rounded_full()
-        .bg(color)
+    Some(
+        div()
+            .size(rems_from_px(6.))
+            .flex_none()
+            .rounded_full()
+            .bg(color),
+    )
 }
 
 /// A pinned host on the move. Its preview is the hovered row, lifted.
@@ -908,9 +913,7 @@ impl Render for DraggedPin {
                             })
                             .child(self.label.clone()),
                     )
-                    .when(self.status != HostStatus::Offline, |el| {
-                        el.child(status_dot(self.status, cx))
-                    })
+                    .children(status_dot(self.status, cx))
                     .when(self.has_team, |el| {
                         el.child(
                             div()
@@ -1182,8 +1185,12 @@ impl Sidebar {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if !is_signed_in {
+                        cx.emit(SidebarEvent::ShowSettingsSection(SettingsSection::Sync));
+                        return;
+                    }
                     // The outside-click dismiss ran first; see `host_more_menu`.
                     let toggled_off = this
                         .account_menu_dismissed_at
@@ -1387,7 +1394,29 @@ impl Sidebar {
 }
 
 /// The login, then the plan in dimmer text. The name gives way first.
+/// Signed out, an invitation to sign in instead.
 fn account_name(name: SharedString, is_signed_in: bool, cx: &gpui::App) -> gpui::Div {
+    if !is_signed_in {
+        return v_flex()
+            .flex_1()
+            .min_w_0()
+            .child(
+                div()
+                    .text_size(rems_from_px(13.))
+                    .line_height(rems_from_px(15.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(cx.theme().foreground)
+                    .child("Sign in"),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(rems_from_px(11.))
+                    .line_height(rems_from_px(13.))
+                    .text_color(flint_theme::text_dim())
+                    .child("Sync your hosts"),
+            );
+    }
     h_flex()
         .flex_1()
         .min_w_0()
@@ -1398,11 +1427,7 @@ fn account_name(name: SharedString, is_signed_in: bool, cx: &gpui::App) -> gpui:
             div()
                 .min_w_0()
                 .truncate()
-                .text_color(if is_signed_in {
-                    cx.theme().foreground
-                } else {
-                    cx.theme().muted_foreground
-                })
+                .text_color(cx.theme().foreground)
                 .child(name),
         )
         .children(account_label(is_signed_in).map(|label| {
@@ -1833,8 +1858,46 @@ impl Render for Sidebar {
                     },
                 ))
             })
+            .children(termius_card(cx))
             .child(self.account_row(cx))
     }
+}
+
+/// Offers the Termius import until it is closed or used.
+fn termius_card(cx: &mut Context<Sidebar>) -> Option<AnyElement> {
+    if !is_termius_offer_shown(cx) {
+        return None;
+    }
+    let close = controls::icon_button("sb-termius-close", Icon::new(IconName::Close), false, cx)
+        .tooltip(|window, cx| Tooltip::new("Close").build(window, cx))
+        .on_click(|_, _, cx| {
+            Preferences::update(cx, |prefs| prefs.is_termius_offer_retired = true);
+        });
+    let import = controls::primary_button("sb-termius-import", "Import from Termius")
+        .w_full()
+        .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::TermiusImportRequested)));
+    let card = v_flex()
+        .flex_none()
+        .mx(rems_from_px(8.))
+        .mt(rems_from_px(8.))
+        .p(rems_from_px(10.))
+        .gap(rems_from_px(8.))
+        .rounded(rems_from_px(flint_theme::row_radius()))
+        .bg(flint_theme::element())
+        .child(
+            h_flex()
+                .gap(rems_from_px(6.))
+                .justify_between()
+                .child(
+                    div()
+                        .text_size(rems_from_px(12.))
+                        .text_color(cx.theme().muted_foreground)
+                        .child("Termius is on this computer. Bring its hosts over."),
+                )
+                .child(close),
+        )
+        .child(import);
+    Some(card.into_any_element())
 }
 
 pub(crate) fn unix_now() -> i64 {

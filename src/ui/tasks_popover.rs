@@ -78,7 +78,7 @@ impl TransferBatch {
         };
         match (self.done, self.failed) {
             (0, _) => format!("{noun} failed: {error}"),
-            (done, 0) if done == 1 => format!("{past} {}", self.last_name),
+            (1, 0) => format!("{past} {}", self.last_name),
             (done, 0) => format!("{past} {done} files"),
             (done, failed) => format!("{done} done, {failed} failed: {error}"),
         }

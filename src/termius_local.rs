@@ -104,7 +104,7 @@ type Record = BTreeMap<String, V8Value>;
 /// Termius keeps its data under `%APPDATA%\Termius`. The folder name
 /// `file__0.indexeddb.leveldb` is Chromium's per-origin name for a `file://`
 /// renderer.
-fn find_leveldb_dir() -> Option<PathBuf> {
+pub fn find_leveldb_dir() -> Option<PathBuf> {
     let base = dirs::config_dir()?.join("Termius");
     let dir = base.join("IndexedDB").join("file__0.indexeddb.leveldb");
     dir.is_dir().then_some(dir)

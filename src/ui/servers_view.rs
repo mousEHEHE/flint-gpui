@@ -22,6 +22,7 @@ use uuid::Uuid;
 
 use crate::ui::host_icon::host_icon;
 use crate::ui::host_sharing;
+use crate::ui::import_view::{is_termius_found, TermiusOnDisk};
 use crate::ui::keymap;
 use crate::ui::server_form::ServerFormView;
 use crate::ui::sync_service::SyncService;
@@ -69,6 +70,29 @@ fn ssh_config_offer(host_count: usize) -> Option<String> {
     }
 }
 
+/// A quiet button of the empty host list.
+fn empty_state_button(
+    id: &'static str,
+    label: &'static str,
+    event: fn() -> ServersViewEvent,
+    cx: &mut Context<ServersView>,
+) -> impl IntoElement {
+    h_flex()
+        .id(id)
+        .h(rems_from_px(28.))
+        .px(rems_from_px(12.))
+        .items_center()
+        .rounded(rems_from_px(flint_theme::row_radius()))
+        .bg(flint_theme::element())
+        .text_size(rems_from_px(13.))
+        .text_color(cx.theme().foreground)
+        .cursor_pointer()
+        .hover(|s| s.bg(flint_theme::element_hover()))
+        .active(|s| s.bg(flint_theme::element_active()))
+        .on_click(cx.listener(move |_, _, _, cx| cx.emit(event())))
+        .child(label)
+}
+
 /// Which hosts the list shows, picked in the sidebar or the toolbar.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum HostScope {
@@ -86,6 +110,7 @@ pub enum ServersViewEvent {
     OpenServer(ServerEntrySummary),
     AddServerRequested,
     ImportRequested,
+    TermiusImportRequested,
     EditServerRequested(Uuid),
     DuplicateServerRequested(Uuid),
     DeleteServersRequested(Vec<Uuid>),
@@ -219,6 +244,8 @@ impl ServersView {
         cx.observe(&vault_state, |_, _, cx| cx.notify()).detach();
         // The title row shows the sidebar button, the update mark and the inspector.
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<TermiusOnDisk>(|_, cx| cx.notify())
             .detach();
         cx.observe(&UpdateService::global(cx), |_, _, cx| cx.notify())
             .detach();
@@ -915,7 +942,6 @@ impl ServersView {
         let name = host_name(&entry);
         let is_menu_open = self.open_menu_for == Some(id);
         let is_selected = self.selected.contains(&id);
-        let is_connected = self.is_connected(id);
         let last_opened = entry
             .last_opened_at
             .map(|at| crate::ui::sidebar::relative_time(at, now))
@@ -972,7 +998,7 @@ impl ServersView {
                 gpui::transparent_black(),
                 ROW_TILE,
             ))
-            .child(row_name(ix, &open_entry, is_selected, is_connected, cx))
+            .child(row_name(ix, &open_entry, is_selected, cx))
             .child(row_address(&open_entry, cx))
             .child(row_tags(&open_entry.tag_names, is_selected))
             // The time and the actions share one slot, so nothing shifts.
@@ -1137,14 +1163,8 @@ pub(crate) fn seam_line() -> Div {
         .bg(flint_theme::seam())
 }
 
-/// The name, a dot after it while connected, and the team mark.
-fn row_name(
-    ix: usize,
-    entry: &ServerEntrySummary,
-    is_selected: bool,
-    is_connected: bool,
-    cx: &App,
-) -> Div {
+/// The name and the team mark.
+fn row_name(ix: usize, entry: &ServerEntrySummary, is_selected: bool, cx: &App) -> Div {
     let weight = if is_selected {
         gpui::FontWeight::SEMIBOLD
     } else {
@@ -1165,7 +1185,6 @@ fn row_name(
                 .text_color(cx.theme().foreground)
                 .child(host_name(entry)),
         )
-        .when(is_connected, |el| el.child(online_dot()))
         .children(entry.team_name.clone().map(|team| {
             div()
                 .id(("srow-team", ix))
@@ -1623,21 +1642,26 @@ impl ServersView {
     fn empty_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let fg = cx.theme().foreground;
         let muted_fg = cx.theme().muted_foreground;
-        let import_button = h_flex()
-            .id("import-hosts-empty")
-            .h(rems_from_px(28.))
-            .px(rems_from_px(12.))
-            .items_center()
-            .rounded(rems_from_px(flint_theme::row_radius()))
-            .bg(flint_theme::element())
-            .text_size(rems_from_px(13.))
-            .text_color(fg)
-            .cursor_pointer()
-            .hover(|s| s.bg(flint_theme::element_hover()))
-            .active(|s| s.bg(flint_theme::element_active()))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::ImportRequested)))
-            .child("Import them");
         let offer = ssh_config_offer(self.ssh_config_host_count);
+        let import_label = if offer.is_some() {
+            "Import them"
+        } else {
+            "Import hosts"
+        };
+        let import_button = empty_state_button(
+            "import-hosts-empty",
+            import_label,
+            || ServersViewEvent::ImportRequested,
+            cx,
+        );
+        let termius_button = is_termius_found(cx).then(|| {
+            empty_state_button(
+                "import-termius-empty",
+                "Import from Termius",
+                || ServersViewEvent::TermiusImportRequested,
+                cx,
+            )
+        });
         let add_button = self.add_host_button("add-server-empty", cx);
         v_flex()
             .flex_1()
@@ -1651,22 +1675,19 @@ impl ServersView {
                     .text_color(fg)
                     .child("No hosts yet"),
             )
-            .map(|el| match offer {
-                Some(offer) => el
-                    .child(
-                        div()
-                            .text_size(rems_from_px(13.))
-                            .text_color(muted_fg)
-                            .child(offer),
-                    )
-                    .child(
-                        h_flex()
-                            .gap(rems_from_px(6.))
-                            .child(import_button)
-                            .child(add_button),
-                    ),
-                None => el.child(add_button),
-            })
+            .children(offer.map(|offer| {
+                div()
+                    .text_size(rems_from_px(13.))
+                    .text_color(muted_fg)
+                    .child(offer)
+            }))
+            .child(
+                h_flex()
+                    .gap(rems_from_px(6.))
+                    .child(import_button)
+                    .children(termius_button)
+                    .child(add_button),
+            )
             .when_some(keymap::label("app.new_host", cx), |el, keys| {
                 el.child(
                     div()

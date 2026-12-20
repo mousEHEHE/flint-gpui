@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, Div, ElementId, Entity, Focusable as _, SharedString, Stateful,
-    Window,
+    div, px, AnyElement, App, Context, Div, ElementId, Entity, Focusable as _, SharedString,
+    Stateful, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -694,6 +694,54 @@ pub(crate) fn dropdown(
         .anchor(gpui::Anchor::TopRight)
         .items(items)
         .on_dismiss(move |_, window, cx| dismiss(false, window, cx))
+}
+
+/// Which dropdown menu of a view is open, at most one at a time.
+#[derive(Default)]
+pub(crate) struct OpenDropdown {
+    id: Option<SharedString>,
+    /// The menu an outside click closed last, and when.
+    dismissed: Option<(SharedString, std::time::Instant)>,
+}
+
+impl OpenDropdown {
+    fn set_open(&mut self, id: SharedString, is_opening: bool) {
+        // The click that dismissed the menu lands on its trigger next;
+        // it must not open the menu again.
+        let was_just_dismissed = self
+            .dismissed
+            .as_ref()
+            .is_some_and(|(last, at)| *last == id && at.elapsed().as_millis() < 300);
+        if is_opening && was_just_dismissed {
+            return;
+        }
+        if !is_opening && self.id.as_ref() == Some(&id) {
+            self.dismissed = Some((id.clone(), std::time::Instant::now()));
+        }
+        self.id = is_opening.then_some(id);
+    }
+}
+
+/// A dropdown whose open state the view keeps; `open_mut` finds it there.
+pub(crate) fn view_dropdown<V: 'static>(
+    id: impl Into<SharedString>,
+    choices: Vec<Choice>,
+    open: &OpenDropdown,
+    open_mut: fn(&mut V) -> &mut OpenDropdown,
+    cx: &Context<V>,
+) -> AnyElement {
+    let id: SharedString = id.into();
+    let is_open = open.id.as_ref() == Some(&id);
+    let view = cx.entity().downgrade();
+    let key = id.clone();
+    dropdown(id, is_open, choices, move |is_opening, _, cx| {
+        view.update(cx, |this, cx| {
+            open_mut(this).set_open(key.clone(), is_opening);
+            cx.notify();
+        })
+        .ok();
+    })
+    .into_any_element()
 }
 
 /// An entry of a searchable select: a label, the value it stands for, and

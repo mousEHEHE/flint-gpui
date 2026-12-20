@@ -1,5 +1,5 @@
 use gpui::prelude::*;
-use gpui::{div, App, Context, Entity, Hsla, SharedString, Window};
+use gpui::{div, App, Context, Entity, SharedString, Window};
 use gpui_component::{
     h_flex,
     select::Select,
@@ -11,8 +11,10 @@ use crate::preferences::{
     AppIcon, HostSubtitle, Pane, PanelSection, Preferences, ThemePreference, DEFAULT_UI_FONT_SIZE,
     MAX_PANE_TRANSPARENCY, RECENT_HOSTS_LIMITS,
 };
+use crate::theme::ThemeLibrary;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::rems_from_px;
+use crate::ui::theme_preview;
 
 use super::common::{is_modified, reset_to_default, with_reset};
 use super::view::{InstalledTerminalFonts, SettingsView};
@@ -31,11 +33,14 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mut theme_rows = vec![
-            controls::block(render_theme_modes(cx)).into_any_element(),
-            self.theme_row(false, cx).into_any_element(),
-            self.theme_row(true, cx).into_any_element(),
-        ];
+        let mode = cx.global::<Preferences>().theme;
+        let mut theme_rows = vec![controls::block(render_theme_modes(cx)).into_any_element()];
+        if mode != ThemePreference::Light {
+            theme_rows.push(self.render_theme_grid(false, cx).into_any_element());
+        }
+        if mode != ThemePreference::Dark {
+            theme_rows.push(self.render_theme_grid(true, cx).into_any_element());
+        }
         if cfg!(target_os = "macos") {
             let icons = with_reset(
                 "app-icon-reset",
@@ -68,21 +73,64 @@ impl SettingsView {
             .child(group("", vec![render_reset_all(cx).into_any_element()]))
     }
 
-    fn theme_row(&self, is_light: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let (label, id, description) = if is_light {
-            ("Light theme", "light-theme-reset", "Used in light mode")
+    fn render_theme_grid(&self, is_light: bool, cx: &mut Context<Self>) -> gpui::Div {
+        let (label, reset_id, toggle_id, description) = if is_light {
+            (
+                "Light theme",
+                "light-theme-reset",
+                "light-themes-toggle",
+                "Used in light mode",
+            )
         } else {
-            ("Dark theme", "dark-theme-reset", "Used in dark mode")
+            (
+                "Dark theme",
+                "dark-theme-reset",
+                "dark-themes-toggle",
+                "Used in dark mode",
+            )
         };
-        let dropdown = self.theme_dropdown(is_light, cx);
+        let chosen = Preferences::theme_id(is_light, cx);
+        let is_open = self.is_every_theme_shown;
+
+        let library = cx.default_global::<ThemeLibrary>();
+        let mut themes = library.previews(is_light);
+        let count = themes.len();
+        let current = library
+            .preview_or_default(&chosen, is_light)
+            .map_or(chosen.as_str(), |theme| theme.id.as_str());
+        if !is_open {
+            themes = collapsed(themes, |theme| theme.id == current);
+        }
+        let grid = theme_preview::grid(&themes, current, move |id, _, cx| {
+            crate::theme::set_theme_choice(is_light, id.to_string(), cx)
+        });
+
+        let toggle = (count > COLLAPSED_THEMES).then(|| {
+            let label = if is_open {
+                "Show fewer".to_string()
+            } else {
+                format!("Show all {count} themes")
+            };
+            controls::quiet_button(toggle_id, label).on_click(cx.listener(|this, _, _, cx| {
+                this.is_every_theme_shown = !this.is_every_theme_shown;
+                cx.notify();
+            }))
+        });
         let control = with_reset(
-            id,
-            Preferences::theme_id(is_light, cx) != default_theme_id(is_light),
+            reset_id,
+            chosen != default_theme_id(is_light),
             move |_, cx| crate::theme::set_theme_choice(is_light, default_theme_id(is_light), cx),
-            dropdown,
+            div().children(toggle),
             cx,
         );
-        row(label, Some(description.into()), control)
+        v_flex()
+            .child(row(label, Some(description.into()), control))
+            .child(
+                div()
+                    .px(rems_from_px(controls::ROW_INSET))
+                    .pb(rems_from_px(12.))
+                    .child(grid),
+            )
     }
 
     fn render_window_rows(
@@ -208,27 +256,6 @@ impl SettingsView {
             .collect()
     }
 
-    fn theme_dropdown(&self, is_light: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = Preferences::theme_id(is_light, cx);
-        let choices = cx
-            .default_global::<crate::theme::ThemeLibrary>()
-            .choices(is_light)
-            .into_iter()
-            .map(|(id, name)| {
-                let is_current = id == current;
-                Choice::new(name, is_current, move |_, cx| {
-                    crate::theme::set_theme_choice(is_light, id.clone(), cx)
-                })
-            })
-            .collect();
-        let id = if is_light {
-            "light-theme"
-        } else {
-            "dark-theme"
-        };
-        self.dropdown(id, choices, cx)
-    }
-
     fn render_interface_rows(
         &mut self,
         window: &mut Window,
@@ -276,7 +303,7 @@ impl SettingsView {
             }),
             cx,
         );
-        let scale = self.ui_scale_dropdown(cx);
+        let scale = self.dropdown("ui-scale", ui_scale_choices(cx), cx);
         let scale_control = with_reset(
             "ui-scale-reset",
             is_modified(cx, |p| p.ui_scale),
@@ -339,28 +366,6 @@ impl SettingsView {
             )
             .into_any_element(),
         ]
-    }
-
-    fn ui_scale_dropdown(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = Preferences::ui_scale(cx);
-        let percent = |scale: f32| format!("{}%", (scale * 100.).round());
-        let steps = match current {
-            Some(scale) => with_current(crate::theme::UI_SCALE_STEPS, scale),
-            None => crate::theme::UI_SCALE_STEPS.to_vec(),
-        };
-        let choices = std::iter::once(None)
-            .chain(steps.into_iter().map(Some))
-            .map(|choice| {
-                let label = match choice {
-                    None => format!("Auto ({})", percent(crate::theme::auto_ui_scale_now())),
-                    Some(scale) => percent(scale),
-                };
-                Choice::new(label, current == choice, move |_, cx| {
-                    crate::theme::set_ui_scale(choice, cx)
-                })
-            })
-            .collect();
-        self.dropdown("ui-scale", choices, cx)
     }
 
     fn render_sidebar_options(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
@@ -475,6 +480,27 @@ impl SettingsView {
     }
 }
 
+pub(crate) fn ui_scale_choices(cx: &App) -> Vec<Choice> {
+    let current = Preferences::ui_scale(cx);
+    let percent = |scale: f32| format!("{}%", (scale * 100.).round());
+    let steps = match current {
+        Some(scale) => with_current(crate::theme::UI_SCALE_STEPS, scale),
+        None => crate::theme::UI_SCALE_STEPS.to_vec(),
+    };
+    std::iter::once(None)
+        .chain(steps.into_iter().map(Some))
+        .map(|choice| {
+            let label = match choice {
+                None => format!("Auto ({})", percent(crate::theme::auto_ui_scale_now())),
+                Some(scale) => percent(scale),
+            };
+            Choice::new(label, current == choice, move |_, cx| {
+                crate::theme::set_ui_scale(choice, cx)
+            })
+        })
+        .collect()
+}
+
 /// A switch row with its reset button.
 fn switch_row(
     id: &'static str,
@@ -566,11 +592,16 @@ pub(crate) fn set_theme_preference(pref: ThemePreference, window: &mut Window, c
     crate::theme::apply_preference(pref, Some(window), cx);
 }
 
-/// Dark, Light and System as small pictures of the window in the colours each
+/// Dark, Light and System as small pictures of the window in the theme each
 /// would use.
 fn render_theme_modes(cx: &mut Context<SettingsView>) -> gpui::Div {
     let current = cx.global::<Preferences>().theme;
-    h_flex().gap(rems_from_px(16.)).children(
+    let dark_id = Preferences::theme_id(false, cx);
+    let light_id = Preferences::theme_id(true, cx);
+    let library = cx.default_global::<ThemeLibrary>();
+    let dark = library.preview_or_default(&dark_id, false);
+    let light = library.preview_or_default(&light_id, true);
+    h_flex().gap(rems_from_px(12.)).children(
         [
             ThemePreference::Dark,
             ThemePreference::Light,
@@ -578,54 +609,37 @@ fn render_theme_modes(cx: &mut Context<SettingsView>) -> gpui::Div {
         ]
         .into_iter()
         .enumerate()
-        .map(|(ix, pref)| {
-            let is_current = pref == current;
+        .filter_map(|(ix, pref)| {
             let picture = match pref {
-                ThemePreference::Dark => window_sketch(false).into_any_element(),
-                ThemePreference::Light => window_sketch(true).into_any_element(),
-                // Half of each: the side the system picks is the one in use.
-                ThemePreference::System => h_flex()
-                    .size_full()
-                    .child(sketch_half(false))
-                    .child(sketch_half(true))
-                    .into_any_element(),
+                ThemePreference::Dark => theme_preview::miniature(dark?, MODE_WIDTH),
+                ThemePreference::Light => theme_preview::miniature(light?, MODE_WIDTH),
+                ThemePreference::System => {
+                    theme_preview::split_miniature(dark?, light?, MODE_WIDTH)
+                }
             };
-            v_flex()
-                .id(("theme-mode", ix))
-                .focusable()
-                .tab_stop(true)
-                .items_center()
-                .gap(rems_from_px(8.))
-                .cursor_pointer()
-                .text_size(rems_from_px(12.))
-                .text_color(if is_current {
-                    crate::theme::text()
-                } else {
-                    crate::theme::muted_gray()
-                })
-                .child(
-                    div()
-                        .w(rems_from_px(THUMB_WIDTH))
-                        .h(rems_from_px(74.))
-                        .rounded(rems_from_px(crate::theme::control_radius() + 2.))
-                        .overflow_hidden()
-                        .map(|el| {
-                            if is_current {
-                                el.border(rems_from_px(1.5))
-                                    .border_color(crate::theme::accent())
-                            } else {
-                                el.border_1().border_color(crate::theme::border())
-                            }
-                        })
-                        .child(picture),
-                )
-                .child(pref.label())
-                .on_click(move |_, window, cx| set_theme_preference(pref, window, cx))
+            let card =
+                theme_preview::card(("theme-mode", ix), picture, pref.label(), pref == current);
+            Some(card.on_click(move |_, window, cx| set_theme_preference(pref, window, cx)))
         }),
     )
 }
 
-const THUMB_WIDTH: f32 = 116.;
+const MODE_WIDTH: f32 = 116.;
+const COLLAPSED_THEMES: usize = 6;
+
+/// The first few, with the current one in the last place if it is further down.
+fn collapsed<T: Copy>(mut items: Vec<T>, is_current: impl Fn(T) -> bool) -> Vec<T> {
+    let current = items
+        .iter()
+        .copied()
+        .skip(COLLAPSED_THEMES)
+        .find(|item| is_current(*item));
+    items.truncate(COLLAPSED_THEMES);
+    if let Some(current) = current {
+        items[COLLAPSED_THEMES - 1] = current;
+    }
+    items
+}
 
 /// Auto and each icon as a small picture, marked like the theme modes.
 fn render_app_icons(cx: &App) -> gpui::Div {
@@ -679,74 +693,9 @@ fn render_app_icons(cx: &App) -> gpui::Div {
     )
 }
 
-/// A window in the dark or light theme: a sidebar with rows, one selected,
-/// and a page with a header block and lines.
-fn window_sketch(is_light: bool) -> gpui::Div {
-    let colors = crate::theme::window_sketch(is_light);
-    let bar = |width: f32, color: Hsla| {
-        div()
-            .w(rems_from_px(width))
-            .h(rems_from_px(3.))
-            .rounded(rems_from_px(2.))
-            .bg(color)
-    };
-    // overflow_hidden clips to a plain rectangle, so the picture rounds itself.
-    let radius = rems_from_px(crate::theme::control_radius() + 1.);
-    h_flex()
-        .size_full()
-        .items_stretch()
-        .rounded(radius)
-        .bg(colors.ground)
-        .child(
-            v_flex()
-                .w(rems_from_px(34.))
-                .flex_none()
-                .rounded_l(radius)
-                .bg(colors.sidebar)
-                .px(rems_from_px(6.))
-                .py(rems_from_px(8.))
-                .gap(rems_from_px(5.))
-                .child(bar(16., colors.line))
-                .child(bar(22., colors.line_strong))
-                .child(bar(18., colors.line))
-                .child(bar(20., colors.line)),
-        )
-        .child(
-            v_flex()
-                .flex_1()
-                .px(rems_from_px(8.))
-                .py(rems_from_px(9.))
-                .gap(rems_from_px(6.))
-                .child(
-                    div()
-                        .h(rems_from_px(9.))
-                        .rounded(rems_from_px(2.))
-                        .bg(colors.line),
-                )
-                .child(bar(50., colors.line))
-                .child(bar(40., colors.line))
-                .child(bar(56., colors.line)),
-        )
-}
-
-/// One half of the System picture: the left of the dark window or the right
-/// of the light one.
-fn sketch_half(is_light: bool) -> gpui::Div {
-    div().relative().w_1_2().h_full().overflow_hidden().child(
-        div()
-            .absolute()
-            .top_0()
-            .when(!is_light, |el| el.left_0())
-            .when(is_light, |el| el.right_0())
-            .w(rems_from_px(THUMB_WIDTH))
-            .h_full()
-            .child(window_sketch(is_light)),
-    )
-}
-
 /// The themes folder, export, and what went wrong reading the folder.
 fn render_theme_files(cx: &mut Context<SettingsView>) -> gpui::Div {
-    let problems = theme_problems(cx.default_global::<crate::theme::ThemeLibrary>());
+    let problems = theme_problems(cx.default_global::<ThemeLibrary>());
     let buttons = h_flex()
         .gap(rems_from_px(8.))
         .child(
@@ -772,7 +721,7 @@ fn render_theme_files(cx: &mut Context<SettingsView>) -> gpui::Div {
 }
 
 /// Fallback notes first, then the count and the first few skipped entries.
-fn theme_problems(library: &crate::theme::ThemeLibrary) -> Option<String> {
+fn theme_problems(library: &ThemeLibrary) -> Option<String> {
     let mut lines = library.notes.clone();
     if !library.warnings.is_empty() {
         let shown: Vec<String> = library
@@ -822,7 +771,7 @@ pub(super) fn pane_slider(pane: Pane, cx: &mut Context<SettingsView>) -> Entity<
 }
 
 /// 0 is "Off": an opaque window with solid panes.
-fn render_translucency(cx: &App) -> gpui::Div {
+pub(crate) fn render_translucency(cx: &App) -> gpui::Div {
     let current = Preferences::translucency(cx);
     controls::segmented(
         "translucency",
@@ -913,6 +862,14 @@ fn font_select(select: &ListSelect, id: &'static str, search: &'static str) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_current_theme_stays_in_the_collapsed_grid() {
+        let all: Vec<u8> = (0..9).collect();
+        assert_eq!(collapsed(all.clone(), |n| n == 2), [0, 1, 2, 3, 4, 5]);
+        assert_eq!(collapsed(all, |n| n == 8), [0, 1, 2, 3, 4, 8]);
+        assert_eq!(collapsed(vec![0, 1], |n| n == 1), [0, 1]);
+    }
 
     #[test]
     fn a_hand_edited_value_shows_between_the_steps() {

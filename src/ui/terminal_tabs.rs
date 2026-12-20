@@ -185,7 +185,7 @@ impl ServerSession {
     ) {
         let Some(browser) = self.browser.clone() else {
             cx.emit(ServerSessionEvent::StatusChanged(
-                "Can't upload: not connected".to_string(),
+                "Can't upload: SFTP is not open".to_string(),
             ));
             return;
         };
@@ -278,7 +278,7 @@ impl ServerSession {
     }
 
     fn can_open_terminal(&self) -> bool {
-        (self.is_local || self.browser.is_some())
+        (self.is_local || !self.terminals.is_empty())
             && self.disconnected.is_none()
             && self.reconnecting.is_none()
             && self.terminals.len() < MAX_TERMINALS

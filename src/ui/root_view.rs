@@ -4,7 +4,7 @@ use gpui::{App, Context, Entity, FocusHandle, Focusable, Window};
 use crate::vault::VaultError;
 
 use super::app_view::AppView;
-use super::create_vault_view::CreateVaultView;
+use super::create_vault_view::{CreateVaultEvent, CreateVaultView};
 use super::onboarding_view::{OnboardingEvent, OnboardingView};
 use super::phrase_view::PhraseView;
 use super::sync_service::SyncService;
@@ -49,6 +49,9 @@ pub struct RootView {
     has_vault: bool,
     was_locked: bool,
     was_unlocked: bool,
+    was_showing_first_phrase: bool,
+    /// Asked for on the create screen, done once that vault is open.
+    is_touch_id_wanted: bool,
     is_onboarding: bool,
     onboarding_view: Entity<OnboardingView>,
     create_view: Entity<CreateVaultView>,
@@ -75,9 +78,8 @@ impl RootView {
         UpdateService::install(cx);
 
         let has_vault = is_vault_on_disk();
-        let is_onboarding = !has_vault && OnboardingView::is_needed(cx);
 
-        let onboarding_view = cx.new(OnboardingView::new);
+        let onboarding_view = cx.new(|cx| OnboardingView::new(window, cx));
         let create_view = cx.new(|cx| CreateVaultView::new(vault_state.clone(), window, cx));
         let unlock_view = cx.new(|cx| UnlockView::new(vault_state.clone(), window, cx));
         let phrase_view = cx.new(|cx| PhraseView::new(vault_state.clone(), window, cx));
@@ -92,13 +94,13 @@ impl RootView {
                 view.focus_password(window, cx);
                 view.unlock_on_start(window, cx);
             });
-        } else if is_onboarding {
-            onboarding_view.update(cx, |view, cx| view.focus(window, cx));
         } else {
-            create_view.update(cx, |view, cx| view.focus_password(window, cx));
+            onboarding_view.update(cx, |view, cx| view.focus(window, cx));
         }
 
         cx.subscribe_in(&onboarding_view, window, Self::on_onboarding_event)
+            .detach();
+        cx.subscribe_in(&create_view, window, Self::on_create_event)
             .detach();
 
         cx.observe_in(&vault_state, window, |this, vault_state, window, cx| {
@@ -109,11 +111,16 @@ impl RootView {
             let just_locked = is_locked && this.was_unlocked;
             this.was_locked = is_locked;
             this.was_unlocked = is_unlocked;
+            let was_showing_first_phrase = std::mem::replace(
+                &mut this.was_showing_first_phrase,
+                vault_state.read(cx).is_showing_first_phrase(),
+            );
 
             if just_left_lock_screen {
                 // Leaving the lock screen takes a vault on disk, and from here
                 // on a lock must land on the unlock form, not the create form.
                 this.has_vault = true;
+                this.is_touch_id_wanted = this.create_view.read(cx).is_touch_id_wanted();
                 this.unlock_view
                     .update(cx, |view, cx| view.clear(window, cx));
                 this.create_view
@@ -122,7 +129,13 @@ impl RootView {
             if just_unlocked {
                 this.app_view.clone().update(cx, |view, cx| {
                     view.resume_after_unlock(window, cx);
+                    if was_showing_first_phrase {
+                        view.offer_import(window, cx);
+                    }
                 });
+                if std::mem::take(&mut this.is_touch_id_wanted) {
+                    crate::touch_id::enable(&this.vault_state, cx).detach_and_log_err(cx);
+                }
             }
             if just_locked {
                 this.unlock_view
@@ -152,7 +165,9 @@ impl RootView {
             has_vault,
             was_locked: true,
             was_unlocked: false,
-            is_onboarding,
+            was_showing_first_phrase: false,
+            is_touch_id_wanted: false,
+            is_onboarding: !has_vault,
             onboarding_view,
             create_view,
             unlock_view,
@@ -180,8 +195,25 @@ impl RootView {
         cx.notify();
     }
 
-    /// The vault file is gone: show onboarding or the create screen, and keep nothing that
-    /// belonged to the old vault.
+    fn on_create_event(
+        &mut self,
+        _: &Entity<CreateVaultView>,
+        event: &CreateVaultEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            // Onboarding is still on the screen it was left from.
+            CreateVaultEvent::WentBack => {
+                self.is_onboarding = true;
+                self.onboarding_view
+                    .update(cx, |view, cx| view.focus(window, cx));
+                cx.notify();
+            }
+        }
+    }
+
+    /// The vault file is gone: show onboarding, and keep nothing that belonged to the old vault.
     fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.has_vault = false;
         crate::touch_id::delete_key();
@@ -193,15 +225,9 @@ impl RootView {
             .update(cx, |view, cx| view.clear(window, cx));
         self.create_view
             .update(cx, |view, cx| view.clear(window, cx));
-        self.onboarding_view.update(cx, |view, cx| view.restart(cx));
-        self.is_onboarding = OnboardingView::is_needed(cx);
-        if self.is_onboarding {
-            self.onboarding_view
-                .update(cx, |view, cx| view.focus(window, cx));
-        } else {
-            self.create_view
-                .update(cx, |view, cx| view.focus_password(window, cx));
-        }
+        self.onboarding_view
+            .update(cx, |view, cx| view.restart(window, cx));
+        self.is_onboarding = true;
     }
 }
 

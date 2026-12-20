@@ -209,6 +209,10 @@ impl Render for PhraseView {
             Err(error) => lock_screen::error(error, cx),
         });
 
+        // No way back: the vault is already on disk.
+        let footer =
+            (!is_rotation).then(|| lock_screen::setup_footer(lock_screen::PHRASE_STEP, None));
+
         lock_screen::screen(
             v_flex()
                 .w(rems_from_px(480.))
@@ -247,7 +251,7 @@ impl Render for PhraseView {
                         .child("I have saved this phrase")
                         .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                 ),
-            None,
+            footer,
             window,
         )
         .into_any_element()

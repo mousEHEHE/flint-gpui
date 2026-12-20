@@ -1,9 +1,13 @@
 use std::mem;
 
 use gpui::prelude::*;
-use gpui::{AnyElement, App, Context, Entity, FocusHandle, Focusable, Subscription, Window};
+use gpui::{
+    AnyElement, App, Context, Div, Entity, EventEmitter, FocusHandle, Focusable, Subscription,
+    Window,
+};
 use gpui_component::{
     button::Button,
+    h_flex,
     input::{InputEvent, InputState},
     ActiveTheme as _,
 };
@@ -11,8 +15,10 @@ use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use crate::account::GitHubStep;
+use crate::touch_id::{self, METHOD_NAME};
+use crate::ui::password_strength::strength_meter;
 use crate::ui::sync_service::{SignIn, SyncService};
-use crate::ui::{lock_screen, VaultState};
+use crate::ui::{controls, lock_screen, rems_from_px, VaultState};
 
 enum Step {
     Form,
@@ -49,6 +55,11 @@ fn is_new_account(sign_in: &SignIn) -> bool {
     }
 }
 
+pub enum CreateVaultEvent {
+    /// Back to the choice between a local vault and an account.
+    WentBack,
+}
+
 pub struct CreateVaultView {
     focus_handle: FocusHandle,
     vault_state: Entity<VaultState>,
@@ -60,8 +71,13 @@ pub struct CreateVaultView {
     error: Option<String>,
     /// So focus moves only when the stage changes.
     last_stage: Stage,
+    is_touch_id_available: bool,
+    /// The switch; `RootView` takes it along until the vault is open.
+    is_touch_id_wanted: bool,
     _sync_observer: Subscription,
 }
+
+impl EventEmitter<CreateVaultEvent> for CreateVaultView {}
 
 impl Focusable for CreateVaultView {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -84,6 +100,20 @@ impl CreateVaultView {
         cx.subscribe_in(&account_password, window, Self::on_input)
             .detach();
 
+        // Windows answers late.
+        let availability = touch_id::availability();
+        cx.spawn(async move |this, cx| {
+            let Ok(is_available) = availability.recv().await else {
+                return;
+            };
+            this.update(cx, |this, cx| {
+                this.is_touch_id_available = is_available;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+
         let service = SyncService::global(cx);
         let last_stage = stage(&service.read(cx).sign_in);
         let sync_observer = cx.observe_in(&service, window, Self::on_sync_changed);
@@ -98,15 +128,22 @@ impl CreateVaultView {
             account_password,
             error: None,
             last_stage,
+            is_touch_id_available: touch_id::is_available(),
+            is_touch_id_wanted: false,
             _sync_observer: sync_observer,
         }
     }
 
     /// Put the cursor in the password field. Called by `RootView` when the create
     /// screen first appears so the user can type straight away.
-    pub fn focus_password(&self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn focus_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_touch_id_available = touch_id::is_available();
         self.password
             .update(cx, |state, cx| state.focus(window, cx));
+    }
+
+    pub fn is_touch_id_wanted(&self) -> bool {
+        self.is_touch_id_wanted
     }
 
     /// Called once the vault exists, so the master password does not linger.
@@ -115,24 +152,32 @@ impl CreateVaultView {
         self.mode = Mode::Plain;
         self.step = Step::Form;
         self.error = None;
+        self.is_touch_id_wanted = false;
     }
 
     /// Also opens GitHub in the browser.
     pub fn start_account_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.mode = Mode::Account;
         self.error = None;
+        self.is_touch_id_available = touch_id::is_available();
         self.clear_inputs(window, cx);
         SyncService::global(cx).update(cx, |service, cx| service.start_sign_in(cx));
         cx.notify();
     }
 
-    fn leave_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         SyncService::global(cx).update(cx, |service, cx| service.cancel_sign_in(cx));
-        self.mode = Mode::Plain;
-        self.error = None;
-        self.clear_inputs(window, cx);
-        self.focus_password(window, cx);
-        cx.notify();
+        self.clear(window, cx);
+        cx.emit(CreateVaultEvent::WentBack);
+    }
+
+    /// Not while a vault is being made, and not while the only copy of a new
+    /// account's recovery phrase is in a vault that is not saved yet.
+    fn can_go_back(&self, cx: &App) -> bool {
+        let service = SyncService::global(cx).read(cx);
+        matches!(self.step, Step::Form)
+            && !matches!(service.sign_in, SignIn::Working(_))
+            && !service.has_unsaved_vault()
     }
 
     fn clear_inputs(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -164,8 +209,7 @@ impl CreateVaultView {
         }
         // Sign-in cancelled in the browser.
         if stage == Stage::Idle && !has_error && was != Stage::Working {
-            self.mode = Mode::Plain;
-            self.focus_password(window, cx);
+            self.go_back(window, cx);
         }
         cx.notify();
     }
@@ -324,11 +368,14 @@ impl CreateVaultView {
         lock_screen::column()
             .child(lock_screen::header(
                 "Create vault",
-                Some("Pick a master password. It locks your hosts and keys."),
+                Some(
+                    "Pick a master password. It locks your hosts and keys, and nobody can \
+                     reset it for you.",
+                ),
                 cx,
             ))
-            .child(lock_screen::field(&self.password, true, window, cx))
-            .child(lock_screen::field(&self.confirm, true, window, cx))
+            .child(self.render_new_password(window, cx))
+            .children(self.render_touch_id(cx))
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(
                 lock_screen::submit_button(
@@ -347,33 +394,46 @@ impl CreateVaultView {
             .all(|input| !input.read(cx).value().is_empty())
     }
 
-    fn footer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let service = SyncService::global(cx).read(cx);
-        let has_error = self.error.is_some() || service.sign_in_error.is_some();
-        let has_unsaved_vault = service.has_unsaved_vault();
-        let back = match (&self.mode, &service.sign_in) {
-            (Mode::Plain, _) => None,
-            (Mode::Account, SignIn::Idle) if !has_error => None,
-            (Mode::Account, SignIn::Browser) => Some(("account-cancel", "", "Cancel")),
-            (Mode::Account, SignIn::Password(_)) => Some(("account-back", "", "Back")),
-            (Mode::Account, SignIn::Working(_)) => return None,
-            (Mode::Account, SignIn::Idle) if has_unsaved_vault => return None,
-            (Mode::Account, SignIn::Idle) => {
-                Some(("account-plain", "Create a vault", "without an account"))
-            }
-        };
-        let link = match back {
-            Some((id, dim, action)) => lock_screen::footer_link(id, dim, action)
-                .on_click(cx.listener(|this, _, window, cx| this.leave_account(window, cx))),
-            None if matches!(self.step, Step::Form) => {
-                lock_screen::footer_link("have-account", "I already have a", "flint account")
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.start_account_sign_in(window, cx)),
-                    )
-            }
-            None => return None,
-        };
-        Some(lock_screen::footer(vec![link]))
+    /// The two fields of a new master password.
+    fn render_new_password(&self, window: &Window, cx: &App) -> Div {
+        lock_screen::column()
+            .child(lock_screen::field(&self.password, true, window, cx))
+            .child(strength_meter(&self.password.read(cx).value(), cx))
+            .child(lock_screen::field(&self.confirm, true, window, cx))
+    }
+
+    fn render_touch_id(&self, cx: &mut Context<Self>) -> Option<Div> {
+        if !self.is_touch_id_available {
+            return None;
+        }
+        let view = cx.entity();
+        let switch = controls::switch(
+            "create-touch-id",
+            self.is_touch_id_wanted,
+            move |is_on, _, cx| {
+                view.update(cx, |this, cx| {
+                    this.is_touch_id_wanted = is_on;
+                    cx.notify();
+                })
+            },
+        );
+        Some(
+            h_flex()
+                .h(rems_from_px(28.))
+                .justify_between()
+                .text_size(rems_from_px(13.))
+                .text_color(crate::theme::text())
+                .child(format!("Unlock with {METHOD_NAME}"))
+                .child(switch),
+        )
+    }
+
+    fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let back = self.can_go_back(cx).then(|| {
+            lock_screen::footer_link("create-back", "", "Back")
+                .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+        });
+        lock_screen::setup_footer(lock_screen::PASSWORD_STEP, back)
     }
 
     fn render_account(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
@@ -392,7 +452,7 @@ impl CreateVaultView {
             SignIn::Working(step) => lock_screen::working(working_label(step), cx),
             SignIn::Idle => match error {
                 Some(error) => self.render_retry(&error, cx),
-                // The sync observer goes back to the plain form.
+                // For a moment only: the sync observer goes back.
                 None => self.render_plain(window, cx),
             },
         }
@@ -428,6 +488,7 @@ impl CreateVaultView {
                 cx,
             ))
             .child(lock_screen::field(&self.account_password, true, window, cx))
+            .children(self.render_touch_id(cx))
             .children(error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(self.submit_button(
                 "account-sign-in",
@@ -454,13 +515,13 @@ impl CreateVaultView {
             .child(lock_screen::header(
                 format!("Create a flint account for @{login}"),
                 Some(
-                    "Pick a master password. It locks this vault and its synced copy. \
-                     The recovery phrase comes next.",
+                    "Pick a master password. It locks this vault and its synced copy, and \
+                     nobody can reset it for you. The recovery phrase comes next.",
                 ),
                 cx,
             ))
-            .child(lock_screen::field(&self.password, true, window, cx))
-            .child(lock_screen::field(&self.confirm, true, window, cx))
+            .child(self.render_new_password(window, cx))
+            .children(self.render_touch_id(cx))
             .children(error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(self.submit_button(
                 "account-create",
@@ -528,6 +589,7 @@ impl Render for CreateVaultView {
             Mode::Account => self.render_account(window, cx),
         };
         let footer = self.footer(cx);
-        lock_screen::screen(content, footer, window)
+        let content = lock_screen::scroll_area("create-vault-form", content);
+        lock_screen::screen(content, Some(footer), window)
     }
 }

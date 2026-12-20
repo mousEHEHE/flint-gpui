@@ -1,29 +1,49 @@
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Window,
+    div, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Window,
 };
-use gpui_component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_component::{button::Button, h_flex, v_flex, ActiveTheme as _, Icon, IconName};
 
-use crate::preferences::{Preferences, UpdateChecks};
-use crate::ui::rems_from_px;
+use crate::preferences::{Preferences, ThemePreference, UpdateChecks};
+use crate::theme::ThemeLibrary;
+use crate::ui::controls::{self, row, ListSelect, OpenDropdown};
 use crate::ui::update_service::UpdateService;
-use crate::ui::{controls, lock_screen};
+use crate::ui::{lock_screen, rems_from_px, settings, theme_preview};
 
-#[derive(Clone, Copy, PartialEq)]
+const COLUMN_WIDTH: f32 = 400.;
+/// Rows need room for a label and a control side by side.
+const ROWS_WIDTH: f32 = 560.;
+const MAX_THEME_COLUMNS: f32 = 4.;
+/// Kept free on each side of the theme grid.
+const THEMES_MARGIN: f32 = 80.;
+const STORAGE_CARD_WIDTH: f32 = 280.;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Screen {
-    Updates,
-    Account,
+    Theme,
+    Terminal,
+    Basics,
+    Storage,
 }
+
+const SCREENS: [Screen; 4] = [
+    Screen::Theme,
+    Screen::Terminal,
+    Screen::Basics,
+    Screen::Storage,
+];
 
 pub enum OnboardingEvent {
     Finished { wants_sign_in: bool },
 }
 
-/// Asked once, before the first vault.
+/// Shown while there is no vault, before the create screen.
 pub struct OnboardingView {
     focus_handle: FocusHandle,
     screen: Screen,
     is_update_check_on: bool,
+    terminal_font_select: ListSelect,
+    open_dropdown: OpenDropdown,
 }
 
 impl EventEmitter<OnboardingEvent> for OnboardingView {}
@@ -34,168 +54,394 @@ impl Focusable for OnboardingView {
     }
 }
 
-fn shows_update_screen(cx: &App) -> bool {
-    crate::update::platform().is_some()
-        && Preferences::update_checks(cx) != Some(UpdateChecks::OnStart)
-}
-
-fn shows_account_screen(cx: &App) -> bool {
-    !Preferences::has_account(cx)
-}
-
-fn first_screen(cx: &App) -> Screen {
-    if shows_update_screen(cx) {
-        Screen::Updates
-    } else {
-        Screen::Account
-    }
-}
-
 fn is_update_check_stored_on(cx: &App) -> bool {
     Preferences::update_checks(cx) == Some(UpdateChecks::OnStart)
 }
 
 impl OnboardingView {
     /// Takes no focus: `RootView` focuses the lock screen that shows.
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<Preferences>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<settings::InstalledTerminalFonts>(|_, cx| cx.notify())
+            .detach();
         Self {
             focus_handle: cx.focus_handle(),
-            screen: first_screen(cx),
+            screen: Screen::Theme,
             is_update_check_on: is_update_check_stored_on(cx),
+            terminal_font_select: settings::terminal_font_select_state(window, cx),
+            open_dropdown: OpenDropdown::default(),
         }
     }
 
     /// Called when the vault was deleted.
-    pub fn restart(&mut self, cx: &mut Context<Self>) {
-        self.screen = first_screen(cx);
+    pub fn restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.is_update_check_on = is_update_check_stored_on(cx);
-        cx.notify();
+        self.show(Screen::Theme, window, cx);
     }
 
     pub fn focus(&self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
     }
 
-    pub fn is_needed(cx: &App) -> bool {
-        shows_update_screen(cx) || shows_account_screen(cx)
+    fn show(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) {
+        self.screen = screen;
+        self.open_dropdown = OpenDropdown::default();
+        self.focus(window, cx);
+        cx.notify();
     }
 
-    fn continue_from_updates(&mut self, cx: &mut Context<Self>) {
+    fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen != Screen::Theme {
+            self.show(SCREENS[self.screen as usize - 1], window, cx);
+        }
+    }
+
+    fn go_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.screen == Screen::Basics && crate::update::platform().is_some() {
+            self.store_update_answer(cx);
+        }
+        // The storage screen has its own two buttons.
+        if let Some(next) = SCREENS.get(self.screen as usize + 1) {
+            self.show(*next, window, cx);
+        }
+    }
+
+    fn store_update_answer(&self, cx: &mut Context<Self>) {
         let answer = if self.is_update_check_on {
             UpdateChecks::OnStart
         } else {
             UpdateChecks::Manual
         };
         UpdateService::global(cx).update(cx, |service, cx| service.set_update_checks(answer, cx));
-        if shows_account_screen(cx) {
-            self.screen = Screen::Account;
-            cx.notify();
-        } else {
-            cx.emit(OnboardingEvent::Finished {
-                wants_sign_in: false,
-            });
-        }
     }
 
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.screen != Screen::Updates || event.keystroke.key != "enter" || event.is_held {
+        if self.screen == Screen::Storage || event.keystroke.key != "enter" || event.is_held {
             return;
         }
-        // Enter toggles a focused switch, so only the root may continue.
+        // Enter presses a focused control, so only the root may continue.
         if !self.focus_handle.is_focused(window) {
             return;
         }
-        self.continue_from_updates(cx);
+        self.go_on(window, cx);
     }
 
-    fn render_updates(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        column()
+    fn render_theme(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+        let mode = cx.global::<Preferences>().theme;
+        let modes = [
+            ThemePreference::Dark,
+            ThemePreference::Light,
+            ThemePreference::System,
+        ];
+        let mode_switch = controls::segmented(
+            "onboarding-theme-mode",
+            modes.map(|mode| (mode, mode.label().into())).to_vec(),
+            Some(mode),
+            settings::set_theme_preference,
+        );
+
+        let window_width = f32::from(window.viewport_size().width) / crate::theme::ui_scale(cx);
+        let columns =
+            theme_preview::columns_that_fit(window_width - 2. * THEMES_MARGIN, MAX_THEME_COLUMNS);
+        let mut grids = v_flex()
+            .w(rems_from_px(theme_preview::grid_width(columns)))
+            .py(rems_from_px(12.))
+            .gap(rems_from_px(16.));
+        if mode != ThemePreference::Light {
+            grids = grids.child(render_theme_grid(false, mode, cx));
+        }
+        if mode != ThemePreference::Dark {
+            grids = grids.child(render_theme_grid(true, mode, cx));
+        }
+
+        page()
+            .h_full()
             .child(lock_screen::header(
-                "Updates",
-                Some(
-                    "flint can check for a new version on start and every 6 hours. \
-                     It sends only your OS name.",
-                ),
+                "Welcome to flint",
+                Some("Pick a look. You can change it any time in Settings. No account needed."),
                 cx,
             ))
+            .child(mode_switch)
             .child(
-                h_flex().justify_center().child(
-                    controls::switch("onboarding-update-checks", self.is_update_check_on, {
-                        let view = cx.entity();
-                        move |is_on, _, cx| {
-                            view.update(cx, |this, cx| {
-                                this.is_update_check_on = is_on;
-                                cx.notify();
-                            })
-                        }
+                // The lines show that the list goes on where it is cut.
+                lock_screen::scroll_area("onboarding-themes", grids)
+                    .flex_1()
+                    .border_t_1()
+                    .border_b_1()
+                    .border_color(crate::theme::seam()),
+            )
+            .child(self.continue_button(cx))
+    }
+
+    fn render_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let shape = controls::view_dropdown(
+            "onboarding-cursor-shape",
+            settings::cursor_shape_choices(cx),
+            &self.open_dropdown,
+            |this: &mut Self| &mut this.open_dropdown,
+            cx,
+        );
+        let font =
+            settings::render_terminal_font_select(&mut self.terminal_font_select, window, cx);
+        let rows = vec![
+            row("Font", None, font).into_any_element(),
+            row("Text size", None, settings::render_terminal_font_size(cx)).into_any_element(),
+            row("Cursor shape", None, shape).into_any_element(),
+            row("Copy on select", None, settings::render_copy_on_select(cx)).into_any_element(),
+        ];
+        let body = v_flex()
+            .w(rems_from_px(ROWS_WIDTH))
+            .gap(rems_from_px(12.))
+            .child(settings::render_terminal_preview(cx))
+            .child(controls::group_body(rows));
+        page()
+            .child(lock_screen::header("Set up your terminal", None, cx))
+            .child(lock_screen::scroll_area("onboarding-terminal", body))
+            .child(self.continue_button(cx))
+    }
+
+    fn render_basics(&self, cx: &mut Context<Self>) -> Div {
+        let scale = controls::view_dropdown(
+            "onboarding-ui-scale",
+            settings::ui_scale_choices(cx),
+            &self.open_dropdown,
+            |this: &mut Self| &mut this.open_dropdown,
+            cx,
+        );
+        let mut rows = vec![row(
+            "Interface size",
+            Some("Scales the whole window. Auto follows the display.".into()),
+            scale,
+        )
+        .into_any_element()];
+        if crate::theme::can_blur() {
+            rows.push(
+                row(
+                    "Translucency",
+                    Some("How much of the desktop shows through.".into()),
+                    settings::render_translucency(cx),
+                )
+                .into_any_element(),
+            );
+        }
+        if crate::update::platform().is_some() {
+            let view = cx.entity();
+            let switch = controls::switch(
+                "onboarding-update-checks",
+                self.is_update_check_on,
+                move |is_on, _, cx| {
+                    view.update(cx, |this, cx| {
+                        this.is_update_check_on = is_on;
+                        cx.notify();
                     })
-                    .label("Check for updates automatically"),
-                ),
-            )
-            .child(lock_screen::note(
-                "You can change it later in Settings → About.",
-                muted,
-            ))
-            .child(
-                lock_screen::primary_button("onboarding-continue")
-                    .child("Continue")
-                    .on_click(cx.listener(|this, _, _, cx| this.continue_from_updates(cx))),
-            )
-            .into_any_element()
-    }
-
-    fn render_account(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
-        column()
+                },
+            );
+            rows.push(
+                row(
+                    "Check for updates",
+                    Some("On start and every 6 hours. It sends only your OS name.".into()),
+                    switch,
+                )
+                .into_any_element(),
+            );
+        }
+        let body = controls::group_body(rows).w(rems_from_px(ROWS_WIDTH));
+        page()
             .child(lock_screen::header(
-                "Sync your devices",
-                Some("Same hosts, keys and snippets on every computer."),
+                "A few basics",
+                Some("You can change these any time in Settings."),
                 cx,
             ))
-            .child(lock_screen::sync_promise(cx))
-            .child(lock_screen::note(
-                "Already have an account? Sign in and this device picks it up.",
-                muted,
+            .child(lock_screen::scroll_area("onboarding-basics", body))
+            .child(self.continue_button(cx))
+    }
+
+    fn render_storage(&self, cx: &mut Context<Self>) -> Div {
+        let finish = |wants_sign_in| {
+            cx.listener(move |_, _, _, cx| cx.emit(OnboardingEvent::Finished { wants_sign_in }))
+        };
+        let (keep_local, sign_in) = (finish(false), finish(true));
+        let is_light = crate::theme::is_light();
+        let chosen = Preferences::theme_id(is_light, cx);
+        let theme = cx
+            .default_global::<ThemeLibrary>()
+            .preview_or_default(&chosen, is_light);
+        let picture = |width| theme.map(|theme| theme_preview::miniature(theme, width));
+        let local = storage_card(
+            h_flex().children(picture(150.)),
+            "Only this computer",
+            [
+                "No account",
+                "One encrypted file on your disk",
+                "Every feature except sync and teams",
+            ],
+            lock_screen::submit_button("onboarding-local", false)
+                .child("Keep it local")
+                .on_click(keep_local),
+        );
+        let synced = storage_card(
+            h_flex()
+                .gap(rems_from_px(8.))
+                .children(picture(130.))
+                .child(
+                    Icon::empty()
+                        .path("icons/lock.svg")
+                        .size(rems_from_px(16.))
+                        .text_color(crate::theme::accent()),
+                )
+                .children(picture(80.)),
+            "All your computers",
+            [
+                "Same hosts, keys and snippets",
+                "Encrypted here, so our server can't read them",
+                "Free, and lets you join teams",
+            ],
+            lock_screen::primary_button("onboarding-sign-in")
+                .icon(IconName::Github)
+                .child("Continue with GitHub")
+                .on_click(sign_in),
+        );
+        let cards = h_flex()
+            .items_stretch()
+            .gap(rems_from_px(16.))
+            .child(local)
+            .child(synced);
+        page()
+            .child(lock_screen::header(
+                "Where should your hosts live?",
+                Some("You can turn sync on or off later in Settings."),
+                cx,
             ))
+            .child(lock_screen::scroll_area("onboarding-storage", cards))
             .child(
-                lock_screen::primary_button("onboarding-sign-in")
-                    .child("Sign in with GitHub")
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(OnboardingEvent::Finished {
-                            wants_sign_in: true,
-                        });
-                    })),
+                lock_screen::note(
+                    "Already use flint? Continue with GitHub and your hosts come back.",
+                    cx.theme().muted_foreground,
+                )
+                .flex_none(),
             )
-            .into_any_element()
+    }
+
+    fn continue_button(&self, cx: &mut Context<Self>) -> Div {
+        div().flex_none().w(rems_from_px(COLUMN_WIDTH)).child(
+            lock_screen::primary_button("onboarding-continue")
+                .child(lock_screen::enter_label("Continue"))
+                .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
+        )
+    }
+
+    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let back = (self.screen != Screen::Theme).then(|| {
+            lock_screen::footer_link("onboarding-back", "", "Back")
+                .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
+        });
+        lock_screen::setup_footer(self.screen as usize, back)
     }
 }
 
-/// Wider than the form column, for the longer text.
-fn column() -> Div {
-    v_flex().w(rems_from_px(400.)).gap(rems_from_px(12.))
+/// A screen with a middle that scrolls when the window is too low for it.
+fn page() -> Div {
+    v_flex()
+        .w_full()
+        .max_h_full()
+        .pb(rems_from_px(16.))
+        .gap(rems_from_px(16.))
+        .items_center()
+}
+
+fn storage_card(
+    picture: Div,
+    title: &'static str,
+    points: [&'static str; 3],
+    button: Button,
+) -> Div {
+    v_flex()
+        .w(rems_from_px(STORAGE_CARD_WIDTH))
+        .p(rems_from_px(16.))
+        .gap(rems_from_px(14.))
+        .rounded(rems_from_px(crate::theme::control_radius() + 2.))
+        .border_1()
+        .border_color(crate::theme::float_border())
+        .bg(crate::theme::card())
+        .child(picture.h(rems_from_px(96.)).items_center().justify_center())
+        .child(
+            div()
+                .text_size(rems_from_px(15.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(crate::theme::text())
+                .child(title),
+        )
+        .child(
+            v_flex()
+                .flex_1()
+                .gap(rems_from_px(6.))
+                .text_size(rems_from_px(12.))
+                .text_color(crate::theme::muted_gray())
+                .children(points.map(|point| {
+                    h_flex()
+                        .items_start()
+                        .gap(rems_from_px(6.))
+                        .child(
+                            Icon::new(IconName::Check)
+                                .size(rems_from_px(13.))
+                                .mt(rems_from_px(1.))
+                                .text_color(crate::theme::accent()),
+                        )
+                        .child(div().flex_1().min_w_0().child(point))
+                })),
+        )
+        .child(button)
+}
+
+/// Every theme of one appearance, with a label while both are on screen.
+fn render_theme_grid(is_light: bool, mode: ThemePreference, cx: &mut App) -> Div {
+    let chosen = Preferences::theme_id(is_light, cx);
+    let library = cx.default_global::<ThemeLibrary>();
+    let current = library
+        .preview_or_default(&chosen, is_light)
+        .map_or(chosen.as_str(), |theme| theme.id.as_str());
+    let grid = theme_preview::grid(&library.previews(is_light), current, move |id, _, cx| {
+        crate::theme::set_theme_choice(is_light, id.to_string(), cx)
+    });
+    let label = if is_light {
+        "Light theme"
+    } else {
+        "Dark theme"
+    };
+    v_flex()
+        .when(mode == ThemePreference::System, |el| {
+            el.child(controls::group_label(label))
+        })
+        .child(grid)
 }
 
 impl Render for OnboardingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match self.screen {
-            Screen::Updates => self.render_updates(cx),
-            Screen::Account => self.render_account(cx),
+            Screen::Theme => self.render_theme(window, cx),
+            Screen::Terminal => self.render_terminal(window, cx),
+            Screen::Basics => self.render_basics(cx),
+            Screen::Storage => self.render_storage(cx),
         };
-        let footer = (self.screen == Screen::Account).then(|| {
-            lock_screen::footer(vec![lock_screen::footer_link(
-                "onboarding-skip",
-                "",
-                "Skip",
-            )
-            .on_click(cx.listener(|_, _, _, cx| {
-                cx.emit(OnboardingEvent::Finished {
-                    wants_sign_in: false,
-                });
-            }))])
-        });
-        lock_screen::screen(content, footer, window)
+        let footer = self.render_footer(cx);
+        lock_screen::screen(content, Some(footer), window)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_step_to_the_first_vault_has_its_own_dot() {
+        for (ix, screen) in SCREENS.into_iter().enumerate() {
+            assert_eq!(screen as usize, ix);
+        }
+        assert_eq!(lock_screen::PASSWORD_STEP, SCREENS.len());
+        assert_eq!(lock_screen::PHRASE_STEP, lock_screen::PASSWORD_STEP + 1);
+        assert_eq!(lock_screen::SETUP_STEPS, lock_screen::PHRASE_STEP + 1);
     }
 }

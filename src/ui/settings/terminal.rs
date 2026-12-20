@@ -14,7 +14,7 @@ use crate::ui::terminal_palette::TerminalColors;
 use super::appearance::font_choices;
 use super::common::{is_modified, reset_to_default, with_reset};
 use super::view::{InstalledTerminalFonts, SettingsView};
-use crate::ui::controls::{self, group, row, Choice};
+use crate::ui::controls::{self, group, row, Choice, ListSelect};
 
 /// One dropdown entry per value; picking one stores it with `set`.
 fn choices<T: Copy + PartialEq + 'static>(
@@ -60,34 +60,12 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<gpui::AnyElement> {
-        let fonts = cx
-            .try_global::<InstalledTerminalFonts>()
-            .and_then(|fonts| fonts.0.as_ref().map(|fonts| fonts.all.clone()))
-            .unwrap_or_default();
-        // The first entry is the font of the fixed list, used when no family is picked.
-        let listed = Preferences::terminal_font(cx);
-        let default_label = if listed == TerminalFont::CascadiaCode {
-            "Bundled (Cascadia Code)"
-        } else {
-            listed.family()
-        };
-        let font_items = font_choices(default_label, Some(listed.family()), &fonts);
-        let current_font: SharedString = Preferences::terminal_font_family(cx)
-            .unwrap_or_default()
-            .into();
-        self.terminal_font_select
-            .sync(font_items, &current_font, window, cx);
+        let font_select = render_terminal_font_select(&mut self.terminal_font_select, window, cx);
         let font_control = with_reset(
             "terminal-font-reset",
             is_modified(cx, |p| p.terminal_font_family.clone()),
             |_, cx| reset_to_default(cx, |p, d| p.terminal_font_family = d.terminal_font_family),
-            div().w(rems_from_px(controls::CONTROL_WIDTH)).child(
-                Select::new(&self.terminal_font_select.state)
-                    .id("terminal-font-select")
-                    .small()
-                    .menu_width(rems_from_px(280.))
-                    .search_placeholder("Search fonts"),
-            ),
+            font_select,
             cx,
         );
 
@@ -114,21 +92,11 @@ impl SettingsView {
             })
             .collect();
 
-        let size = Preferences::terminal_font_size(cx);
         let size_control = with_reset(
             "terminal-font-size-reset",
-            size != DEFAULT_TERMINAL_FONT_SIZE,
+            Preferences::terminal_font_size(cx) != DEFAULT_TERMINAL_FONT_SIZE,
             |_, cx| Preferences::set_terminal_font_size(DEFAULT_TERMINAL_FONT_SIZE, cx),
-            controls::stepper(
-                "terminal-font-size",
-                format!("{size} px"),
-                move |is_up, _, cx| {
-                    Preferences::set_terminal_font_size(
-                        if is_up { size + 1. } else { size - 1. },
-                        cx,
-                    )
-                },
-            ),
+            render_terminal_font_size(cx),
             cx,
         );
 
@@ -187,12 +155,6 @@ impl SettingsView {
     }
 
     fn render_terminal_cursor_rows(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let shape_choices = choices(
-            &TerminalCursorShape::ALL,
-            Preferences::terminal_cursor_shape(cx),
-            |shape| shape.label().to_string(),
-            |prefs, shape| prefs.terminal_cursor_shape = shape,
-        );
         vec![
             row(
                 "Shape",
@@ -205,7 +167,7 @@ impl SettingsView {
                             p.terminal_cursor_shape = d.terminal_cursor_shape
                         })
                     },
-                    self.dropdown("terminal-cursor-shape", shape_choices, cx),
+                    self.dropdown("terminal-cursor-shape", cursor_shape_choices(cx), cx),
                     cx,
                 ),
             )
@@ -395,6 +357,64 @@ impl SettingsView {
     }
 }
 
+pub(crate) fn render_terminal_font_select(
+    select: &mut ListSelect,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui::Div {
+    let fonts = cx
+        .try_global::<InstalledTerminalFonts>()
+        .and_then(|fonts| fonts.0.as_ref().map(|fonts| fonts.all.clone()))
+        .unwrap_or_default();
+    // The first entry is the font of the fixed list, used when no family is picked.
+    let listed = Preferences::terminal_font(cx);
+    let default_label = if listed == TerminalFont::CascadiaCode {
+        "Bundled (Cascadia Code)"
+    } else {
+        listed.family()
+    };
+    let font_items = font_choices(default_label, Some(listed.family()), &fonts);
+    let current_font: SharedString = Preferences::terminal_font_family(cx)
+        .unwrap_or_default()
+        .into();
+    select.sync(font_items, &current_font, window, cx);
+    div().w(rems_from_px(controls::CONTROL_WIDTH)).child(
+        Select::new(&select.state)
+            .id("terminal-font-select")
+            .small()
+            .menu_width(rems_from_px(280.))
+            .search_placeholder("Search fonts"),
+    )
+}
+
+pub(crate) fn render_terminal_font_size(cx: &App) -> gpui::Div {
+    let size = Preferences::terminal_font_size(cx);
+    controls::stepper(
+        "terminal-font-size",
+        format!("{size} px"),
+        move |is_up, _, cx| {
+            Preferences::set_terminal_font_size(if is_up { size + 1. } else { size - 1. }, cx)
+        },
+    )
+}
+
+pub(crate) fn cursor_shape_choices(cx: &App) -> Vec<Choice> {
+    choices(
+        &TerminalCursorShape::ALL,
+        Preferences::terminal_cursor_shape(cx),
+        |shape| shape.label().to_string(),
+        |prefs, shape| prefs.terminal_cursor_shape = shape,
+    )
+}
+
+pub(crate) fn render_copy_on_select(cx: &App) -> gpui_component::switch::Switch {
+    controls::switch(
+        "terminal-copy-on-select",
+        Preferences::is_copy_on_select(cx),
+        |is_on, _, cx| Preferences::update(cx, |prefs| prefs.is_copy_on_select = is_on),
+    )
+}
+
 fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
     let mut rows = vec![
         row(
@@ -430,11 +450,7 @@ fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
                 "terminal-copy-on-select-reset",
                 is_modified(cx, |p| p.is_copy_on_select),
                 |_, cx| reset_to_default(cx, |p, d| p.is_copy_on_select = d.is_copy_on_select),
-                controls::switch(
-                    "terminal-copy-on-select",
-                    Preferences::is_copy_on_select(cx),
-                    |is_on, _, cx| Preferences::update(cx, |prefs| prefs.is_copy_on_select = is_on),
-                ),
+                render_copy_on_select(cx),
                 cx,
             ),
         )
@@ -522,7 +538,7 @@ fn group_thousands(number: usize) -> String {
     }
 }
 
-fn render_terminal_preview(cx: &App) -> gpui::Div {
+pub(crate) fn render_terminal_preview(cx: &App) -> gpui::Div {
     let colors = TerminalColors::current(cx);
     let font = crate::ui::terminal_element::terminal_font_family(cx);
     let size = Preferences::terminal_font_size(cx);

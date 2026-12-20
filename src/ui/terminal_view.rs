@@ -175,7 +175,8 @@ pub struct TerminalView {
     pub(crate) is_cursor_blink_hidden: bool,
     /// Set by the paint, so the blink only redraws a focused terminal.
     pub(crate) was_painted_focused: bool,
-    _cursor_blink_task: Task<()>,
+    /// Runs only while the terminal is focused and blinking is on.
+    cursor_blink_task: Option<Task<()>>,
     pub(crate) is_bell_flashing: bool,
     bell_flash_task: Option<Task<()>>,
     seen_bell_count: u64,
@@ -206,6 +207,29 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
+    fn start_cursor_blink(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
+            let res = this.update(cx, |view, cx| {
+                // Taken, not read: only a paint sets it back, so a hidden tab stops blinking.
+                let is_blinking = std::mem::take(&mut view.was_painted_focused)
+                    && Preferences::is_terminal_cursor_blinking(cx);
+                if is_blinking || view.is_cursor_blink_hidden {
+                    view.is_cursor_blink_hidden = is_blinking && !view.is_cursor_blink_hidden;
+                    cx.notify();
+                }
+                // Blur, a hidden tab or a disabled blink ends the loop. A later render restarts it.
+                if !is_blinking {
+                    view.cursor_blink_task = None;
+                }
+                is_blinking
+            });
+            if !res.unwrap_or(false) {
+                break;
+            }
+        })
+    }
+
     pub fn new(shell: ShellHandle, cx: &mut Context<Self>) -> Self {
         let focus_handle = cx.focus_handle();
         let event_rx = shell.subscribe();
@@ -239,21 +263,6 @@ impl TerminalView {
                 if res.is_err() {
                     break;
                 }
-            }
-        });
-
-        let cursor_blink_task = cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
-            let res = this.update(cx, |view, cx| {
-                let is_blinking =
-                    view.was_painted_focused && Preferences::is_terminal_cursor_blinking(cx);
-                if is_blinking || view.is_cursor_blink_hidden {
-                    view.is_cursor_blink_hidden = is_blinking && !view.is_cursor_blink_hidden;
-                    cx.notify();
-                }
-            });
-            if res.is_err() {
-                break;
             }
         });
 
@@ -296,7 +305,7 @@ impl TerminalView {
             reported_press: None,
             is_cursor_blink_hidden: false,
             was_painted_focused: false,
-            _cursor_blink_task: cursor_blink_task,
+            cursor_blink_task: None,
             is_bell_flashing: false,
             bell_flash_task: None,
             seen_bell_count: 0,
@@ -1455,6 +1464,13 @@ impl TerminalView {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.cursor_blink_task.is_none()
+            && self.focus_handle.is_focused(window)
+            && Preferences::is_terminal_cursor_blinking(cx)
+        {
+            self.is_cursor_blink_hidden = false;
+            self.cursor_blink_task = Some(Self::start_cursor_blink(cx));
+        }
         if !self.has_auto_focused {
             self.has_auto_focused = true;
             let fh = self.focus_handle.clone();

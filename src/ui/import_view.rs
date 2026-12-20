@@ -7,7 +7,7 @@
 use std::path::Path;
 
 use gpui::prelude::*;
-use gpui::{div, px, Context, Entity, EventEmitter, Window};
+use gpui::{div, px, App, Context, Entity, EventEmitter, Window};
 use gpui_component::{
     checkbox::Checkbox, h_flex, input::InputState, v_flex, ActiveTheme as _, Disableable as _,
 };
@@ -17,10 +17,51 @@ use crate::import::{
     parse_termius_export, scan_all, ImportSource, ImportedHost, ImportedJump, ImportedSnippet,
     JumpTarget,
 };
+use crate::preferences::Preferences;
 use crate::theme as flint_theme;
 use crate::ui::{controls, dialog_max_height, VaultState};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{AuthMethod, ServerEntry, ServerEntrySummary, SnippetBody, VaultManager};
+
+/// Whether Termius data was found on this computer, probed once at startup.
+pub struct TermiusOnDisk(bool);
+
+impl gpui::Global for TermiusOnDisk {}
+
+pub fn probe_termius(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let is_found = cx
+            .background_executor()
+            .spawn(async { has_installed_termius() })
+            .await;
+        tracing::debug!(is_found, "probed for installed Termius data");
+        cx.update(|cx| cx.set_global(TermiusOnDisk(is_found)));
+    })
+    .detach();
+}
+
+#[cfg(windows)]
+fn has_installed_termius() -> bool {
+    crate::termius_local::find_leveldb_dir().is_some()
+}
+
+// The installed-Termius read is Windows only: see `crate::termius_local`.
+#[cfg(not(windows))]
+fn has_installed_termius() -> bool {
+    false
+}
+
+pub fn is_termius_found(cx: &App) -> bool {
+    cx.try_global::<TermiusOnDisk>()
+        .is_some_and(|found| found.0)
+}
+
+pub fn is_termius_offer_shown(cx: &App) -> bool {
+    is_termius_found(cx)
+        && !cx
+            .try_global::<Preferences>()
+            .is_some_and(|prefs| prefs.is_termius_offer_retired)
+}
 
 pub enum ImportViewEvent {
     /// Import finished. `keys_failed` counts hosts whose key could not be
@@ -305,7 +346,7 @@ impl ImportView {
     /// snippets as candidates. All disk and keychain access runs off the main
     /// thread. Like picking a file, this replaces any previous Termius rows.
     #[cfg(windows)]
-    fn pick_installed_termius(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn pick_installed_termius(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A second read would show a second Keychain prompt.
         if self.is_reading_termius {
             return;
@@ -417,6 +458,12 @@ impl ImportView {
             cx.notify();
             return;
         };
+        if selected
+            .iter()
+            .any(|(host, ..)| host.source == ImportSource::Termius)
+        {
+            Preferences::update(cx, |prefs| prefs.is_termius_offer_retired = true);
+        }
         cx.emit(ImportViewEvent::Done {
             added: counts.added,
             snippets_added: counts.snippets_added,

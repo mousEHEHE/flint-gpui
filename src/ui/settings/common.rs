@@ -16,30 +16,13 @@ impl SettingsView {
         choices: Vec<Choice>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let id: SharedString = id.into();
-        let is_open = self.open_dropdown.as_ref() == Some(&id);
-        let view = cx.entity().downgrade();
-        let key = id.clone();
-        controls::dropdown(id, is_open, choices, move |is_opening, _, cx| {
-            let key = key.clone();
-            view.update(cx, |this, cx| {
-                // The click that dismissed the menu lands on its trigger next;
-                // it must not open the menu again.
-                let was_just_dismissed = this
-                    .dropdown_dismissed
-                    .as_ref()
-                    .is_some_and(|(id, at)| *id == key && at.elapsed().as_millis() < 300);
-                if is_opening && was_just_dismissed {
-                    return;
-                }
-                if !is_opening && this.open_dropdown.as_ref() == Some(&key) {
-                    this.dropdown_dismissed = Some((key.clone(), std::time::Instant::now()));
-                }
-                this.open_dropdown = is_opening.then_some(key);
-                cx.notify();
-            })
-            .ok();
-        })
+        controls::view_dropdown(
+            id,
+            choices,
+            &self.open_dropdown,
+            |this| &mut this.open_dropdown,
+            cx,
+        )
     }
 }
 

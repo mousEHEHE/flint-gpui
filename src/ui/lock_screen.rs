@@ -20,6 +20,11 @@ const FOOTER_LINE: f32 = 16.;
 /// Below this window height the links are hidden: the column wins.
 const FOOTER_MIN_WINDOW_HEIGHT: f32 = 480.;
 
+/// The way to the first vault: the onboarding screens, the password, the phrase.
+pub const SETUP_STEPS: usize = 6;
+pub const PASSWORD_STEP: usize = 4;
+pub const PHRASE_STEP: usize = 5;
+
 /// The whole window while the vault is locked: a bare title bar, the content
 /// centred in the window, and the optional links pinned to the bottom.
 pub fn screen(content: impl IntoElement, footer: Option<AnyElement>, window: &Window) -> Div {
@@ -46,6 +51,17 @@ pub fn screen(content: impl IntoElement, footer: Option<AnyElement>, window: &Wi
                 .justify_center()
                 .when(is_tall_enough, |el| el.children(footer)),
         )
+}
+
+/// As high as its content, and scrolls when the window is too low for it.
+pub fn scroll_area(id: &'static str, content: impl IntoElement) -> Stateful<Div> {
+    v_flex()
+        .id(id)
+        .w_full()
+        .min_h_0()
+        .overflow_y_scroll()
+        .items_center()
+        .child(div().flex_none().child(content))
 }
 
 /// The column the lock-screen forms are laid out in.
@@ -149,6 +165,31 @@ pub fn footer(links: Vec<Stateful<Div>>) -> AnyElement {
         .gap(rems_from_px(20.))
         .items_center()
         .children(links)
+        .into_any_element()
+}
+
+/// A dot for every step to the first vault, and the link back where there is one.
+pub fn setup_footer(step: usize, back: Option<Stateful<Div>>) -> AnyElement {
+    let dots = h_flex()
+        .gap(rems_from_px(6.))
+        .children((0..SETUP_STEPS).map(|ix| {
+            div()
+                .size(rems_from_px(6.))
+                .rounded_full()
+                .bg(if ix == step {
+                    crate::theme::accent()
+                } else {
+                    crate::theme::text_dim().opacity(0.4)
+                })
+        }));
+    // Equal sides keep the dots in the middle with and without the link.
+    let side = || h_flex().w(rems_from_px(60.)).h(rems_from_px(FOOTER_LINE));
+    h_flex()
+        .gap(rems_from_px(20.))
+        .items_center()
+        .child(side().justify_end().children(back))
+        .child(dots)
+        .child(side())
         .into_any_element()
 }
 

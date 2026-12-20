@@ -735,23 +735,76 @@ fn active() -> Arc<Palette> {
     slot.read().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// Colours for a small picture of the window in the dark or light theme,
-/// whichever is in front: the solid ground and sidebar, then lines on them.
-pub struct WindowSketch {
-    pub ground: Hsla,
+/// What a small picture of the window in one theme needs, the panes solid.
+pub struct ThemePreview {
+    pub id: String,
+    pub name: String,
+    pub is_light: bool,
     pub sidebar: Hsla,
-    pub line: Hsla,
-    pub line_strong: Hsla,
+    pub list: Hsla,
+    pub terminal: Hsla,
+    pub seam: Hsla,
+    pub border: Hsla,
+    pub row_selected: Hsla,
+    pub text: Hsla,
+    pub muted: Hsla,
+    pub dim: Hsla,
+    pub accent: Hsla,
+    pub success: Hsla,
+    pub control: Hsla,
+    pub primary: Hsla,
+    pub primary_text: Hsla,
+    pub terminal_text: Hsla,
+    pub terminal_cursor: Hsla,
+    pub red: Hsla,
+    pub green: Hsla,
+    pub yellow: Hsla,
+    pub blue: Hsla,
+    pub magenta: Hsla,
+    pub radius_row: f32,
+    pub radius_control: f32,
+    pub radius_button: f32,
+    pub border_width: f32,
 }
 
-pub fn window_sketch(is_light: bool) -> WindowSketch {
-    let slot = if is_light { &LIGHT } else { &DARK };
-    let palette = slot.read().unwrap_or_else(PoisonError::into_inner).clone();
-    WindowSketch {
-        ground: palette.modal_background,
-        sidebar: palette.modal_rail,
-        line: palette.text_dim.opacity(0.6),
-        line_strong: palette.text_muted,
+impl ThemePreview {
+    fn new(theme: &files::ThemeSource, palette: &Palette) -> Self {
+        // Alpha 0 means the cursor takes the colour of the text.
+        let terminal_cursor = if palette.terminal_cursor.a > 0. {
+            palette.terminal_cursor
+        } else {
+            palette.terminal_foreground
+        };
+        Self {
+            id: theme.id.clone(),
+            name: theme.name.clone(),
+            is_light: theme.is_light,
+            sidebar: palette.sidebar_background,
+            list: palette.list_background,
+            terminal: palette.terminal_pane_background,
+            seam: palette.seam,
+            border: palette.border,
+            row_selected: palette.row_selected,
+            text: palette.text,
+            muted: palette.text_muted,
+            dim: palette.text_dim,
+            accent: palette.accent,
+            success: palette.success,
+            control: palette.control_background,
+            primary: palette.button_primary_background,
+            primary_text: palette.button_primary_text,
+            terminal_text: palette.terminal_foreground,
+            terminal_cursor,
+            red: palette.ansi_red,
+            green: palette.ansi_green,
+            yellow: palette.ansi_yellow,
+            blue: palette.ansi_blue,
+            magenta: palette.ansi_magenta,
+            radius_row: palette.sizes.radius_row,
+            radius_control: palette.sizes.radius_control,
+            radius_button: palette.sizes.radius_button,
+            border_width: palette.sizes.border_width,
+        }
     }
 }
 
@@ -912,11 +965,6 @@ pub fn border_focused() -> Hsla {
 /// Status indicator "online" green. Also the colour of the check mark glyph.
 pub fn status_online() -> Hsla {
     active().success
-}
-
-/// Status indicator "off"/idle gray.
-pub fn status_off() -> Hsla {
-    active().status_offline
 }
 
 /// Accent base: the primary blue of progress bars and active runs.
