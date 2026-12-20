@@ -41,9 +41,9 @@ pub fn drag_region(id: impl Into<ElementId>) -> Stateful<Div> {
 pub fn window_controls(window: &Window) -> Div {
     let text_dim = crate::theme::text_dim();
     let text = crate::theme::text();
-    let hover_bg = crate::theme::element_hover();
+    let hover_bg = crate::theme::window_control_hover();
     let active_bg = crate::theme::element_active();
-    let close_bg = crate::theme::red_error();
+    let close_bg = crate::theme::window_close_background();
     let close_text = crate::theme::window_close_text();
     let is_max = window.is_maximized();
 
@@ -178,7 +178,7 @@ fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
         .rounded(rems_from_px(6.))
         .text_color(cx.theme().muted_foreground)
         .cursor_pointer()
-        .hover(move |s| s.bg(crate::theme::row_hover()).text_color(text))
+        .hover(move |s| s.bg(crate::theme::titlebar_button_hover()).text_color(text))
         .active(|s| s.bg(crate::theme::element_active()))
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(match hint {

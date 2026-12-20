@@ -23,6 +23,7 @@ ACCENT = (116, 199, 236)  # --accent
 TEXT = (225, 221, 228)  # --text
 MUTED = (138, 138, 143)  # --dim
 
+PAGE = (43, 43, 43)  # dark wizard page colour
 SUPERSAMPLE = 4
 
 
@@ -58,25 +59,22 @@ def centered_text(draw, center, text, face, fill):
 
 
 def wizard_image(width, height):
-    """Inno's left panel on the welcome and finish pages."""
+    """Inno's left panel on the welcome and finish pages: the dark page colour and the icon."""
     s = width / 164
     big_w, big_h = width * SUPERSAMPLE, height * SUPERSAMPLE
-    S = s * SUPERSAMPLE
-    icon_y = height * 0.36 * SUPERSAMPLE
-    image = backdrop(big_w, big_h, (big_w / 2, icon_y), 70 * S)
-    paste_icon(image, (big_w / 2, icon_y), round(96 * S))
-    draw = ImageDraw.Draw(image)
-    centered_text(draw, (big_w / 2, icon_y + 76 * S), "Flint", font(26 * S, b"SemiBold"), TEXT)
-    centered_text(draw, (big_w / 2, icon_y + 102 * S), "SSH & SFTP client", font(10 * S), MUTED)
+    image = Image.new("RGBA", (big_w, big_h), PAGE + (255,))
+    paste_icon(image, (big_w / 2, big_h * 0.35), round(64 * s * SUPERSAMPLE))
     return image.resize((width, height), Image.LANCZOS).convert("RGB")
 
 
 def wizard_small_image(width, height):
-    """Inno's top-right header image. The modern header is white, so no alpha."""
-    image = Image.new("RGBA", (width, height), (255, 255, 255, 255))
-    size = min(width, height)
-    paste_icon(image, (width / 2, height / 2), size)
-    return image.convert("RGB")
+    """Inno's top-right header image. Transparent (32-bit, WizardImageAlphaFormat=defined) over the dark header.
+    The icon sits at the top: the bottom strip stays free for the page content that is moved up over it."""
+    s = width / 55
+    image = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    size = round(44 * s)
+    paste_icon(image, (width / 2, round(3 * s) + size / 2), size)
+    return image
 
 
 def dmg_background(scale):

@@ -30,6 +30,61 @@ const POPOVER_W: f32 = 340.0;
 /// only a count is shown.
 const QUEUED_ROWS_SHOWN: usize = 50;
 
+/// What the transfers of one run did, for the one toast at its end.
+#[derive(Default, Clone, Debug, PartialEq)]
+pub struct TransferBatch {
+    done: usize,
+    failed: usize,
+    first_error: Option<String>,
+    last_name: String,
+    /// `None` until the first transfer; `is_mixed` once another kind joins.
+    kind: Option<TransferKind>,
+    is_mixed: bool,
+}
+
+impl TransferBatch {
+    pub fn add(&mut self, name: &str, kind: TransferKind, outcome: &TransferOutcome) {
+        match outcome {
+            TransferOutcome::Canceled => return,
+            TransferOutcome::Done { .. } => self.done += 1,
+            TransferOutcome::Failed(error) => {
+                self.failed += 1;
+                self.first_error.get_or_insert_with(|| error.clone());
+            }
+        }
+        self.last_name = name.to_string();
+        match self.kind {
+            Some(first) if first != kind => self.is_mixed = true,
+            _ => self.kind = Some(kind),
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.done + self.failed == 0
+    }
+
+    pub fn has_failed(&self) -> bool {
+        self.failed > 0
+    }
+
+    /// "Downloaded 3 files", "Upload failed: permission denied".
+    pub fn message(&self) -> String {
+        let error = self.first_error.as_deref().unwrap_or_default();
+        let (past, noun) = match (self.kind, self.is_mixed) {
+            (Some(TransferKind::Upload), false) => ("Uploaded", "Upload"),
+            (Some(TransferKind::Download), false) => ("Downloaded", "Download"),
+            (Some(TransferKind::Copy), false) => ("Copied", "Copy"),
+            _ => ("Transferred", "Transfer"),
+        };
+        match (self.done, self.failed) {
+            (0, _) => format!("{noun} failed: {error}"),
+            (done, 0) if done == 1 => format!("{past} {}", self.last_name),
+            (done, 0) => format!("{past} {done} files"),
+            (done, failed) => format!("{done} done, {failed} failed: {error}"),
+        }
+    }
+}
+
 impl ServerSession {
     pub fn toggle_tasks(&mut self, cx: &mut Context<Self>) {
         self.tasks_open = !self.tasks_open;
@@ -880,6 +935,29 @@ fn done_text(bytes: u64, skipped_links: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn batch_says_what_the_run_did() {
+        let done = TransferOutcome::Done { skipped_links: 0 };
+        let failed = TransferOutcome::Failed("permission denied".into());
+        let mut batch = TransferBatch::default();
+        assert!(batch.is_empty());
+        batch.add("a.txt", TransferKind::Download, &TransferOutcome::Canceled);
+        assert!(batch.is_empty());
+        batch.add("a.txt", TransferKind::Download, &done);
+        assert_eq!(batch.message(), "Downloaded a.txt");
+        batch.add("b.txt", TransferKind::Download, &done);
+        assert_eq!(batch.message(), "Downloaded 2 files");
+        batch.add("c.txt", TransferKind::Download, &failed);
+        assert_eq!(batch.message(), "2 done, 1 failed: permission denied");
+        assert!(batch.has_failed());
+
+        let mut batch = TransferBatch::default();
+        batch.add("a.txt", TransferKind::Upload, &failed);
+        assert_eq!(batch.message(), "Upload failed: permission denied");
+        batch.add("b.txt", TransferKind::Copy, &done);
+        assert!(batch.message().starts_with("1 done"));
+    }
 
     #[test]
     fn direction_text_names_both_servers_of_a_copy() {

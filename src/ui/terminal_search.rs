@@ -14,9 +14,10 @@ use gpui_component::{
     Icon, IconName, Sizable as _,
 };
 
+use crate::preferences::Preferences;
 use crate::theme as flint_theme;
 use crate::ui::rems_from_px;
-use crate::ui::terminal_view::{TerminalView, SIDE_PADDING};
+use crate::ui::terminal_view::TerminalView;
 
 actions!(
     terminal_search,
@@ -240,7 +241,7 @@ impl TerminalView {
                 .top(rems_from_px(8.))
                 // Clear of the scrollbar's grab band on the right edge, or the
                 // bar's hitbox would swallow clicks meant for the thumb.
-                .right(rems_from_px(20. + SIDE_PADDING))
+                .right(rems_from_px(20. + Preferences::terminal_padding(cx)))
                 .w(rems_from_px(320.))
                 .h(rems_from_px(36.))
                 .items_center()

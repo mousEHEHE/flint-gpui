@@ -236,6 +236,7 @@ impl ServersView {
             .manager()
             .and_then(|vm| vm.get_entry(summary.id).ok());
         let auth = entry.as_ref().map(|entry| self.auth_label(entry, cx));
+        let notes = entry.as_ref().and_then(|entry| entry.notes.clone());
         let snippets = entry.map(|entry| entry.snippets).unwrap_or_default();
         let is_connected = self.is_connected(summary.id);
 
@@ -263,6 +264,14 @@ impl ServersView {
             })
             .child(self.inspector_actions(&summary, cx))
             .child(self.connection_section(&summary, auth, cx))
+            .when_some(notes, |el, notes| {
+                el.child(section_label("Notes")).child(
+                    div()
+                        .text_size(rems_from_px(12.5))
+                        .text_color(cx.theme().foreground)
+                        .child(notes),
+                )
+            })
             .when(!snippets.is_empty(), |el| {
                 el.child(section_label("Snippets"))
                     .children(snippets.iter().map(|snippet| {

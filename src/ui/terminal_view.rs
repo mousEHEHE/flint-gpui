@@ -9,7 +9,7 @@ use gpui::{
     Subscription, Task, Window,
 };
 
-use crate::preferences::{Preferences, DEFAULT_TERMINAL_FONT_SIZE};
+use crate::preferences::{Preferences, TerminalBell, DEFAULT_TERMINAL_FONT_SIZE};
 use crate::shell::{
     GridPoint, GridSelectionRange, MouseModeFlags, ScrollTarget, SelectionSide, SelectionType,
     ShellEvent, ShellHandle, TermSnapshot,
@@ -21,7 +21,7 @@ use crate::ui::keyboard_layout::bind_chord;
 use crate::ui::mouse_report::{encode_mouse_event, MouseButton as ReportButton, MouseEventKind};
 use crate::ui::rems_from_px;
 use crate::ui::terminal_element::{
-    clamp_to_grid, pixel_to_grid, CachedGrid, ShapedLines, TerminalElement, LINE_HEIGHT_FACTOR,
+    clamp_to_grid, pixel_to_grid, CachedGrid, ShapedLines, TerminalElement,
 };
 use crate::ui::terminal_keymap;
 use crate::ui::terminal_link::{self, TerminalLink};
@@ -50,9 +50,8 @@ actions!(
 /// How long the "Copied" note stays up after a copy.
 const COPIED_HINT_DURATION: Duration = Duration::from_millis(1500);
 
-/// Space between the edges of the terminal and its text. The scrollbar sits
-/// inside the side padding, so overlays and its grab band account for it.
-pub(crate) const SIDE_PADDING: f32 = 12.;
+const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(530);
+const BELL_FLASH_DURATION: Duration = Duration::from_millis(150);
 
 pub fn init(cx: &mut App) {
     terminal_search::init(cx);
@@ -172,6 +171,16 @@ pub struct TerminalView {
     /// drag and its release go to the same app. A release of anything else
     /// (a click on the sidebar, a press the app never saw) is not reported.
     reported_press: Option<MouseButton>,
+    /// The off half of a cursor blink.
+    pub(crate) is_cursor_blink_hidden: bool,
+    /// Set by the paint, so the blink only redraws a focused terminal.
+    pub(crate) was_painted_focused: bool,
+    _cursor_blink_task: Task<()>,
+    pub(crate) is_bell_flashing: bool,
+    bell_flash_task: Option<Task<()>>,
+    seen_bell_count: u64,
+    /// The bell rang while this terminal was out of sight; its tab shows a dot.
+    pub(crate) has_unseen_bell: bool,
 }
 
 pub enum TerminalEvent {
@@ -181,6 +190,8 @@ pub enum TerminalEvent {
     FilesDropped(Vec<std::path::PathBuf>),
     /// Output came in while this terminal was hidden.
     HiddenOutput,
+    /// `has_unseen_bell` changed.
+    UnseenBellChanged,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -231,6 +242,21 @@ impl TerminalView {
             }
         });
 
+        let cursor_blink_task = cx.spawn(async move |this, cx| loop {
+            cx.background_executor().timer(CURSOR_BLINK_INTERVAL).await;
+            let res = this.update(cx, |view, cx| {
+                let is_blinking =
+                    view.was_painted_focused && Preferences::is_terminal_cursor_blinking(cx);
+                if is_blinking || view.is_cursor_blink_hidden {
+                    view.is_cursor_blink_hidden = is_blinking && !view.is_cursor_blink_hidden;
+                    cx.notify();
+                }
+            });
+            if res.is_err() {
+                break;
+            }
+        });
+
         let preferences_subscription = cx.observe_global::<Preferences>(|view, cx| {
             view.cached_grid = None;
             cx.notify();
@@ -268,7 +294,43 @@ impl TerminalView {
             copied_hint_task: None,
             is_link_click: false,
             reported_press: None,
+            is_cursor_blink_hidden: false,
+            was_painted_focused: false,
+            _cursor_blink_task: cursor_blink_task,
+            is_bell_flashing: false,
+            bell_flash_task: None,
+            seen_bell_count: 0,
+            has_unseen_bell: false,
         }
+    }
+
+    /// Flash for a bell rung on screen, mark the tab for one rung out of sight.
+    fn note_bells(&mut self, is_hidden: bool, cx: &mut Context<Self>) {
+        let bell_count = self.shell.bell_count();
+        if bell_count == self.seen_bell_count {
+            return;
+        }
+        self.seen_bell_count = bell_count;
+        if Preferences::terminal_bell(cx) == TerminalBell::Off {
+            return;
+        }
+        if is_hidden {
+            if !self.has_unseen_bell {
+                self.has_unseen_bell = true;
+                cx.emit(TerminalEvent::UnseenBellChanged);
+            }
+            return;
+        }
+        self.is_bell_flashing = true;
+        self.bell_flash_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(BELL_FLASH_DURATION).await;
+            this.update(cx, |view, cx| {
+                view.is_bell_flashing = false;
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
     }
 
     fn on_increase_font_size(
@@ -382,14 +444,14 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn render_copied_hint(&self) -> Option<impl IntoElement + use<>> {
+    fn render_copied_hint(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let line_count = self.copied_line_count?;
         Some(
             div()
                 .absolute()
                 .bottom(rems_from_px(8.))
                 // Clear of the scrollbar, like the search bar.
-                .right(px(20. + SIDE_PADDING))
+                .right(px(20. + Preferences::terminal_padding(cx)))
                 .px(rems_from_px(10.))
                 .py(rems_from_px(4.))
                 .map(crate::ui::float_chrome)
@@ -623,6 +685,12 @@ impl TerminalView {
                 }
                 self.last_snapshot = Some(snap);
                 self.snapshot_version = self.snapshot_version.wrapping_add(1);
+                // Snapshots come only while the terminal is in sight.
+                if self.has_unseen_bell {
+                    self.has_unseen_bell = false;
+                    cx.emit(TerminalEvent::UnseenBellChanged);
+                }
+                self.note_bells(false, cx);
                 cx.notify();
             }
             ShellEvent::Exited => {
@@ -636,7 +704,10 @@ impl TerminalView {
                 tracing::warn!(%e, "terminal error");
             }
             ShellEvent::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            ShellEvent::HiddenOutput => cx.emit(TerminalEvent::HiddenOutput),
+            ShellEvent::HiddenOutput => {
+                self.note_bells(true, cx);
+                cx.emit(TerminalEvent::HiddenOutput);
+            }
         }
     }
 
@@ -1014,6 +1085,7 @@ impl TerminalView {
         if !self.is_terminal_focused(window) {
             return;
         }
+        self.is_cursor_blink_hidden = false;
 
         // Suggestions popup key handling takes priority over raw forwarding.
         if self.suggestions.is_open {
@@ -1300,7 +1372,9 @@ impl TerminalView {
         let line_height_f32 = self
             .last_cell_size
             .map(|(_, line_height)| line_height.as_f32())
-            .unwrap_or_else(|| Preferences::terminal_font_size(cx) * LINE_HEIGHT_FACTOR);
+            .unwrap_or_else(|| {
+                Preferences::terminal_font_size(cx) * Preferences::terminal_line_height(cx)
+            });
         let delta_lines = match event.delta {
             ScrollDelta::Lines(p) => p.y,
             ScrollDelta::Pixels(p) => p.y.as_f32() / line_height_f32,
@@ -1423,8 +1497,7 @@ impl Render for TerminalView {
             .track_focus(&self.focus_handle)
             .key_context("Terminal")
             .size_full()
-            .px(px(SIDE_PADDING))
-            .py(px(SIDE_PADDING))
+            .p(px(Preferences::terminal_padding(cx)))
             // Anchor for the search bar, which pins itself to the top-right.
             .relative()
             .on_action(cx.listener(Self::on_tab))
@@ -1452,7 +1525,7 @@ impl Render for TerminalView {
             }))
             .child(TerminalElement::new(cx.entity()))
             .children(search_bar)
-            .children(self.render_copied_hint())
+            .children(self.render_copied_hint(cx))
             .children(popup)
             .children(context_menu)
     }

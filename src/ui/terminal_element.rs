@@ -11,15 +11,12 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::rc::Rc;
 
-use crate::preferences::{Preferences, TerminalFont};
-use crate::shell::{GridPoint, GridSelectionRange, SelectionSide, TermSnapshot};
+use crate::preferences::{Preferences, TerminalCursorShape, TerminalFont};
+use crate::shell::{AppCursorShape, GridPoint, GridSelectionRange, SelectionSide, TermSnapshot};
 use crate::theme as flint_theme;
 use crate::ui::terminal_link::TerminalLink;
 use crate::ui::terminal_palette::{self, ColorKey, TerminalColors};
-use crate::ui::terminal_view::{ScrollbarGeom, TerminalView, SIDE_PADDING};
-
-/// Height of a terminal row, as a multiple of the font size.
-pub(crate) const LINE_HEIGHT_FACTOR: f32 = 1.3;
+use crate::ui::terminal_view::{ScrollbarGeom, TerminalView};
 
 pub struct TerminalElement {
     view: Entity<TerminalView>,
@@ -451,14 +448,27 @@ fn is_symbol(c: char) -> bool {
 /// A saved font can be missing: it was removed, or the preferences file came
 /// from another machine. gpui would then fall back to a proportional font,
 /// so the bundled face is used instead.
-pub(crate) fn terminal_font_family(cx: &App) -> &'static str {
-    let family = Preferences::terminal_font(cx).family();
+pub(crate) fn terminal_font_family(cx: &App) -> SharedString {
+    let family: SharedString = Preferences::terminal_font_family(cx).map_or_else(
+        || Preferences::terminal_font(cx).family().into(),
+        Into::into,
+    );
     let text_system = cx.text_system();
-    let resolved = text_system.get_font_for_id(text_system.resolve_font(&font(family)));
+    let resolved = text_system.get_font_for_id(text_system.resolve_font(&font(family.clone())));
     if resolved.is_some_and(|resolved| resolved.family == family) {
         return family;
     }
-    TerminalFont::default().family()
+    TerminalFont::default().family().into()
+}
+
+/// The shape an app asked for wins over the user's setting, as in other terminals.
+fn cursor_shape(app_shape: Option<AppCursorShape>, cx: &App) -> TerminalCursorShape {
+    match app_shape {
+        Some(AppCursorShape::Block) => TerminalCursorShape::Block,
+        Some(AppCursorShape::Bar) => TerminalCursorShape::Bar,
+        Some(AppCursorShape::Underline) => TerminalCursorShape::Underline,
+        None => Preferences::terminal_cursor_shape(cx),
+    }
 }
 
 fn layout_grid(
@@ -815,7 +825,7 @@ impl Element for TerminalElement {
             .advance(font_id, font_size, 'm')
             .map(|s| s.width)
             .unwrap_or(px(8.0));
-        let line_height = font_size * LINE_HEIGHT_FACTOR;
+        let line_height = font_size * Preferences::terminal_line_height(cx);
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
 
         if bounds.size.width.as_f32() > 0.0 && bounds.size.height.as_f32() > 0.0 {
@@ -1169,7 +1179,10 @@ impl Element for TerminalElement {
         // selection colour is opaque and would hide the search hits under it.
         // The hits are see-through, so they still show on top of a selection.
         if let Some(range) = &layout.selection_range {
-            let selection = layout.colors.selection.unwrap_or(cx.theme().selection);
+            let selection = layout
+                .colors
+                .selection
+                .unwrap_or_else(flint_theme::terminal_selection);
             paint_range(range, selection, origin, layout, window);
         }
 
@@ -1218,16 +1231,46 @@ impl Element for TerminalElement {
         });
 
         let is_focused = self.view.read(cx).focus_handle.is_focused(window);
+        let (shape, is_blink_hidden, is_bell_flashing) = {
+            let view = self.view.read(cx);
+            (
+                cursor_shape(view.shell.app_cursor_shape(), cx),
+                view.is_cursor_blink_hidden,
+                view.is_bell_flashing,
+            )
+        };
+        self.view
+            .update(cx, |view, _| view.was_painted_focused = is_focused);
+        let is_cursor_drawn = is_focused && !is_blink_hidden;
         let cursor = layout.cached.cursor.as_ref().zip(cursor_bounds);
+        let themed_cursor = flint_theme::terminal_cursor();
         if let Some((cur, cur_bounds)) = cursor.filter(|_| !is_focused) {
             // Keys do not go to this terminal: a hollow cursor, as other
             // terminals draw it. The character under it is already painted.
-            window.paint_quad(outline(cur_bounds, cur.fg_under, BorderStyle::Solid));
+            let color = themed_cursor.unwrap_or(cur.fg_under);
+            window.paint_quad(outline(cur_bounds, color, BorderStyle::Solid));
         }
 
-        if let Some((cur, cur_bounds)) = cursor.filter(|_| is_focused) {
+        if let Some((cur, cur_bounds)) =
+            cursor.filter(|_| is_cursor_drawn && shape != TerminalCursorShape::Block)
+        {
+            let thickness = px(2.);
+            let bar = if shape == TerminalCursorShape::Underline {
+                Bounds::new(
+                    Point::new(cur_bounds.origin.x, cur_bounds.bottom() - thickness),
+                    size(cur_bounds.size.width, thickness),
+                )
+            } else {
+                Bounds::new(cur_bounds.origin, size(thickness, cur_bounds.size.height))
+            };
+            window.paint_quad(fill(bar, themed_cursor.unwrap_or(cur.fg_under)));
+        }
+
+        if let Some((cur, cur_bounds)) =
+            cursor.filter(|_| is_cursor_drawn && shape == TerminalCursorShape::Block)
+        {
             // Block cursor: fill in fg color, draw character in bg color (swap).
-            window.paint_quad(fill(cur_bounds, cur.fg_under));
+            window.paint_quad(fill(cur_bounds, themed_cursor.unwrap_or(cur.fg_under)));
 
             let char_str = cur.char_under.to_string();
             let char_len = char_str.len();
@@ -1253,6 +1296,10 @@ impl Element for TerminalElement {
                 window,
                 cx,
             );
+        }
+
+        if is_bell_flashing {
+            window.paint_quad(fill(bounds, layout.colors.fg.opacity(0.12)));
         }
 
         // IME composition overlay: the marked text at the cursor, underlined.
@@ -1345,10 +1392,11 @@ impl Element for TerminalElement {
             // its left, the right margin and the view's side padding out to the
             // window edge, and the full height, so the thin bar is easy to grab.
             let grab_pad = px(4.0);
+            let padding = px(Preferences::terminal_padding(cx));
             self.view.update(cx, |view, _| {
                 view.scrollbar_geom = Some(ScrollbarGeom {
                     hit_x0: track_x - grab_pad,
-                    hit_x1: bounds.origin.x + bounds.size.width + px(SIDE_PADDING),
+                    hit_x1: bounds.origin.x + bounds.size.width + padding,
                     hit_y0: bounds.origin.y,
                     hit_y1: bounds.origin.y + bounds.size.height,
                     track_y,

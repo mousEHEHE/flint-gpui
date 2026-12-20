@@ -1,10 +1,18 @@
+mod about;
+mod appearance;
+mod common;
+mod keys;
+mod proxy;
+pub(crate) mod search;
 mod shortcuts_pane;
+mod snippets;
 mod sync_pane;
 mod teams_pane;
+mod terminal;
 mod vault_pane;
 pub mod view;
 
-pub(crate) use view::set_theme_preference;
+pub(crate) use appearance::set_theme_preference;
 pub use view::{SettingsView, SettingsViewEvent};
 
 use gpui::App;

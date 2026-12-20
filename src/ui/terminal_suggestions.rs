@@ -774,7 +774,7 @@ impl SuggestionState {
                 .items_center()
                 .rounded(rems_from_px(flint_theme::row_radius()))
                 .text_size(px(font_size))
-                .font_family(font_family)
+                .font_family(font_family.clone())
                 .when(is_sel, |r| r.bg(selected_bg))
                 .child(text)
         });

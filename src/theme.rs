@@ -27,6 +27,9 @@ macro_rules! palette {
         struct Palette {
             $($field: Hsla,)*
             sizes: Sizes,
+            fonts: Fonts,
+            /// Tokens that keep gpui-component's own colour.
+            component_unset: Vec<&'static str>,
             terminal_xterm: &'static [(u8, u8, u8); 256],
             /// The theme's own alpha of sidebar, content, side panel and terminal.
             theme_pane_alpha: [f32; 4],
@@ -40,6 +43,8 @@ macro_rules! palette {
                 Self {
                     $($field: gpui::transparent_black(),)*
                     sizes: Sizes::default(),
+                    fonts: Fonts::default(),
+                    component_unset: Vec::new(),
                     terminal_xterm: &[(0, 0, 0); 256],
                     theme_pane_alpha: [1.; 4],
                 }
@@ -168,104 +173,225 @@ palette! {
     ansi_bright_magenta = "terminal.ansi.bright_magenta",
     ansi_bright_cyan = "terminal.ansi.bright_cyan",
     ansi_bright_white = "terminal.ansi.bright_white",
+
+    // Built-in files leave these out; `FALLBACKS` fills them.
+    focus_ring = "focus.ring",
+    shadow_modal = "shadow.modal",
+    shadow_float = "shadow.float",
+    scrollbar_track = "scrollbar.track",
+    titlebar_button_hover = "titlebar.button.hover",
+    window_control_hover = "window.control.hover",
+    window_close_background = "window.close.background",
+    tabbar_background = "tabbar.background",
+    tab_text = "tab.text",
+    tab_hover = "tab.hover",
+    tab_active_background = "tab.active.background",
+    tab_active_hover = "tab.active.hover",
+    tab_active_text = "tab.active.text",
+    statusbar_background = "statusbar.background",
+    statusbar_border = "statusbar.border",
+    // Alpha 0 draws the cursor in the colours of the cell under it.
+    terminal_cursor = "terminal.cursor",
+    terminal_selection = "terminal.selection",
+    button_danger_background = "button.danger.background",
+    button_danger_hover = "button.danger.hover",
+    button_danger_active = "button.danger.active",
+    button_danger_text = "button.danger.text",
+    button_info_background = "button.info.background",
+    button_info_hover = "button.info.hover",
+    button_info_active = "button.info.active",
+    button_info_text = "button.info.text",
+    button_success_background = "button.success.background",
+    button_success_hover = "button.success.hover",
+    button_success_active = "button.success.active",
+    button_success_text = "button.success.text",
+    button_warning_background = "button.warning.background",
+    button_warning_hover = "button.warning.hover",
+    button_warning_active = "button.warning.active",
+    button_warning_text = "button.warning.text",
+    chart_grid = "chart.grid",
 }
 
-/// The sizes a theme file can set, in pixels at 100% interface scale.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Sizes {
-    /// 0 hides every themed border.
-    border_width: f32,
-    /// Stock controls: buttons, inputs, dropdowns.
-    radius_control: f32,
-    /// A host row in the list.
-    row_height: f32,
-    /// A row in the file panes.
-    row_height_compact: f32,
-    /// The space between two rows, so their fills never touch.
-    row_gap: f32,
-    radius_row: f32,
-    /// Until the user drags the sidebar's edge.
-    sidebar_width: f32,
-    inspector_width: f32,
-    /// The inspector's pane while it holds the host form.
-    form_width: f32,
-    radius_dialog: f32,
-    /// Menus, popovers and the command palette.
-    radius_menu: f32,
-    /// The soft gradient from the sidebar into the content; 0 leaves the hairline only.
-    seam_fade_width: f32,
+/// Where a token a theme file leaves out gets its value.
+#[derive(Clone, Copy, Debug)]
+enum Fallback {
+    /// Another token of the same group.
+    Token(&'static str),
+    Color(u32),
+    Size(f32),
+    /// Dark, then light.
+    SizeByAppearance(f32, f32),
+    /// gpui-component's own colour stays.
+    Component,
 }
 
-const SIZE_TOKENS: &[&str] = &[
-    "border.width",
-    "radius.control",
-    "row.height",
-    "row.height.compact",
-    "row.gap",
-    "radius.row",
-    "sidebar.width",
-    "inspector.width",
-    "form.width",
-    "radius.dialog",
-    "radius.menu",
-    "seam.fade.width",
+/// Every token here may be left out of a theme file, so a file written before
+/// it existed still renders as it did. A source comes before what copies it.
+const FALLBACKS: &[(&str, Fallback)] = &[
+    ("focus.ring", Fallback::Token("accent")),
+    ("shadow.modal", Fallback::Token("shadow")),
+    ("shadow.float", Fallback::Token("shadow")),
+    ("scrollbar.track", Fallback::Color(0x00000000)),
+    ("titlebar.button.hover", Fallback::Token("row.hover")),
+    ("window.control.hover", Fallback::Token("control.hover")),
+    ("window.close.background", Fallback::Token("danger")),
+    ("tabbar.background", Fallback::Color(0x00000000)),
+    ("tab.text", Fallback::Token("text.muted")),
+    ("tab.hover", Fallback::Token("row.hover")),
+    ("tab.active.background", Fallback::Token("row.selected")),
+    ("tab.active.hover", Fallback::Token("row.selected.hover")),
+    ("tab.active.text", Fallback::Token("text")),
+    ("statusbar.background", Fallback::Color(0x00000000)),
+    ("statusbar.border", Fallback::Token("seam")),
+    ("terminal.cursor", Fallback::Color(0x00000000)),
+    ("terminal.selection", Fallback::Token("selection")),
+    ("button.danger.background", Fallback::Component),
+    ("button.danger.hover", Fallback::Component),
+    ("button.danger.active", Fallback::Component),
+    ("button.danger.text", Fallback::Component),
+    ("button.info.background", Fallback::Component),
+    ("button.info.hover", Fallback::Component),
+    ("button.info.active", Fallback::Component),
+    ("button.info.text", Fallback::Component),
+    ("button.success.background", Fallback::Component),
+    ("button.success.hover", Fallback::Component),
+    ("button.success.active", Fallback::Component),
+    ("button.success.text", Fallback::Component),
+    ("button.warning.background", Fallback::Component),
+    ("button.warning.hover", Fallback::Component),
+    ("button.warning.active", Fallback::Component),
+    ("button.warning.text", Fallback::Component),
+    ("chart.grid", Fallback::Component),
+    ("shadow.modal.opacity", Fallback::SizeByAppearance(36., 14.)),
+    ("shadow.modal.offset_y", Fallback::Size(8.)),
+    ("shadow.modal.blur", Fallback::Size(24.)),
+    ("shadow.float.opacity", Fallback::SizeByAppearance(22., 8.)),
+    ("shadow.float.offset_y", Fallback::Size(2.)),
+    ("shadow.float.blur", Fallback::Size(8.)),
+    ("tabbar.height", Fallback::Size(34.)),
+    ("statusbar.height", Fallback::Size(24.)),
+    ("button.height", Fallback::Size(28.)),
+    ("radius.button", Fallback::Token("radius.control")),
+    ("opacity.disabled", Fallback::Size(50.)),
+    ("sidebar.row.height", Fallback::Size(28.)),
+    ("sidebar.row.height.compact", Fallback::Size(24.)),
 ];
 
-impl Default for Sizes {
-    fn default() -> Self {
-        Self {
-            border_width: 1.,
-            radius_control: 6.,
-            row_height: 36.,
-            row_height_compact: 28.,
-            row_gap: 2.,
-            radius_row: 6.,
-            sidebar_width: 240.,
-            inspector_width: 344.,
-            form_width: 420.,
-            radius_dialog: 12.,
-            radius_menu: 10.,
-            seam_fade_width: 24.,
+/// The gpui-component colours a theme can set. Left unset, they keep the
+/// library's own value, which it works out from its stock palette.
+fn component_colors(t: &mut gpui_component::theme::ThemeColor) -> [(&'static str, &mut Hsla); 17] {
+    [
+        ("button.danger.background", &mut t.button_danger),
+        ("button.danger.hover", &mut t.button_danger_hover),
+        ("button.danger.active", &mut t.button_danger_active),
+        ("button.danger.text", &mut t.button_danger_foreground),
+        ("button.info.background", &mut t.button_info),
+        ("button.info.hover", &mut t.button_info_hover),
+        ("button.info.active", &mut t.button_info_active),
+        ("button.info.text", &mut t.button_info_foreground),
+        ("button.success.background", &mut t.button_success),
+        ("button.success.hover", &mut t.button_success_hover),
+        ("button.success.active", &mut t.button_success_active),
+        ("button.success.text", &mut t.button_success_foreground),
+        ("button.warning.background", &mut t.button_warning),
+        ("button.warning.hover", &mut t.button_warning_hover),
+        ("button.warning.active", &mut t.button_warning_active),
+        ("button.warning.text", &mut t.button_warning_foreground),
+        ("chart.grid", &mut t.chart_grid),
+    ]
+}
+
+/// Font families a theme can set. The user's own font choice wins over both.
+#[derive(Clone, Default)]
+struct Fonts {
+    ui_family: Option<String>,
+    mono_family: Option<String>,
+}
+
+const FONT_TOKENS: &[&str] = &["ui.family", "mono.family"];
+
+impl Fonts {
+    fn get(&self, token: &str) -> Option<&Option<String>> {
+        match token {
+            "ui.family" => Some(&self.ui_family),
+            "mono.family" => Some(&self.mono_family),
+            _ => None,
+        }
+    }
+
+    fn get_mut(&mut self, token: &str) -> Option<&mut Option<String>> {
+        match token {
+            "ui.family" => Some(&mut self.ui_family),
+            "mono.family" => Some(&mut self.mono_family),
+            _ => None,
         }
     }
 }
 
-impl Sizes {
-    fn get(&self, token: &str) -> Option<f32> {
-        match token {
-            "border.width" => Some(self.border_width),
-            "radius.control" => Some(self.radius_control),
-            "row.height" => Some(self.row_height),
-            "row.height.compact" => Some(self.row_height_compact),
-            "row.gap" => Some(self.row_gap),
-            "radius.row" => Some(self.radius_row),
-            "sidebar.width" => Some(self.sidebar_width),
-            "inspector.width" => Some(self.inspector_width),
-            "form.width" => Some(self.form_width),
-            "radius.dialog" => Some(self.radius_dialog),
-            "radius.menu" => Some(self.radius_menu),
-            "seam.fade.width" => Some(self.seam_fade_width),
-            _ => None,
+/// Declares the sizes like `palette!` declares the colours.
+macro_rules! sizes {
+    ($($(#[$doc:meta])* $field:ident = $token:literal,)*) => {
+        /// The sizes a theme file can set, in pixels at 100% interface scale.
+        /// Opacities are in percent.
+        #[derive(Clone, Copy, Debug, Default, PartialEq)]
+        struct Sizes {
+            $($(#[$doc])* $field: f32,)*
         }
-    }
 
-    fn get_mut(&mut self, token: &str) -> Option<&mut f32> {
-        match token {
-            "border.width" => Some(&mut self.border_width),
-            "radius.control" => Some(&mut self.radius_control),
-            "row.height" => Some(&mut self.row_height),
-            "row.height.compact" => Some(&mut self.row_height_compact),
-            "row.gap" => Some(&mut self.row_gap),
-            "radius.row" => Some(&mut self.radius_row),
-            "sidebar.width" => Some(&mut self.sidebar_width),
-            "inspector.width" => Some(&mut self.inspector_width),
-            "form.width" => Some(&mut self.form_width),
-            "radius.dialog" => Some(&mut self.radius_dialog),
-            "radius.menu" => Some(&mut self.radius_menu),
-            "seam.fade.width" => Some(&mut self.seam_fade_width),
-            _ => None,
+        const SIZE_TOKENS: &[&str] = &[$($token),*];
+
+        impl Sizes {
+            fn get(&self, token: &str) -> Option<f32> {
+                match token {
+                    $($token => Some(self.$field),)*
+                    _ => None,
+                }
+            }
+
+            fn get_mut(&mut self, token: &str) -> Option<&mut f32> {
+                match token {
+                    $($token => Some(&mut self.$field),)*
+                    _ => None,
+                }
+            }
         }
-    }
+    };
+}
+
+sizes! {
+    /// 0 hides every themed border.
+    border_width = "border.width",
+    /// Stock controls: buttons, inputs, dropdowns.
+    radius_control = "radius.control",
+    /// A host row in the list.
+    row_height = "row.height",
+    /// A row in the file panes.
+    row_height_compact = "row.height.compact",
+    /// The space between two rows, so their fills never touch.
+    row_gap = "row.gap",
+    radius_row = "radius.row",
+    /// Until the user drags the sidebar's edge.
+    sidebar_width = "sidebar.width",
+    inspector_width = "inspector.width",
+    /// The inspector's pane while it holds the host form.
+    form_width = "form.width",
+    radius_dialog = "radius.dialog",
+    /// Menus, popovers and the command palette.
+    radius_menu = "radius.menu",
+
+    shadow_modal_opacity = "shadow.modal.opacity",
+    shadow_modal_offset_y = "shadow.modal.offset_y",
+    shadow_modal_blur = "shadow.modal.blur",
+    shadow_float_opacity = "shadow.float.opacity",
+    shadow_float_offset_y = "shadow.float.offset_y",
+    shadow_float_blur = "shadow.float.blur",
+    tabbar_height = "tabbar.height",
+    statusbar_height = "statusbar.height",
+    button_height = "button.height",
+    radius_button = "radius.button",
+    opacity_disabled = "opacity.disabled",
+    sidebar_row_height = "sidebar.row.height",
+    sidebar_row_height_compact = "sidebar.row.height.compact",
 }
 
 /// The master (0..=1) and each pane's own transparency (0..=1); `None` keeps the theme's alpha.
@@ -322,6 +448,42 @@ impl Palette {
             &mut self.seam,
         ] {
             border.a = 0.;
+        }
+    }
+
+    /// Fills every token that no file in the chain set.
+    fn apply_fallbacks(&mut self, set: &[&str], is_light: bool) {
+        for (token, fallback) in FALLBACKS {
+            if set.contains(token) {
+                continue;
+            }
+            match *fallback {
+                Fallback::Token(source) => {
+                    if let Some(color) = self.color(source) {
+                        self.set_color(token, color);
+                    } else if let Some(size) = self.sizes.get(source) {
+                        self.set_size(token, size);
+                    }
+                }
+                Fallback::Color(rgba) => self.set_color(token, gpui::rgba(rgba).into()),
+                Fallback::Size(size) => self.set_size(token, size),
+                Fallback::SizeByAppearance(dark, light) => {
+                    self.set_size(token, if is_light { light } else { dark })
+                }
+                Fallback::Component => self.component_unset.push(token),
+            }
+        }
+    }
+
+    fn set_color(&mut self, token: &str, color: Hsla) {
+        if let Some(slot) = self.color_mut(token) {
+            *slot = color;
+        }
+    }
+
+    fn set_size(&mut self, token: &str, size: f32) {
+        if let Some(slot) = self.sizes.get_mut(token) {
+            *slot = size;
         }
     }
 
@@ -647,7 +809,7 @@ fn resolve_family(
     installed: &[String],
     default: &'static str,
 ) -> SharedString {
-    let Some(name) = chosen else {
+    let Some(name) = chosen.filter(|name| *name != default) else {
         return default.into();
     };
     if installed.iter().any(|family| family == name) {
@@ -660,13 +822,23 @@ fn resolve_family(
     default.into()
 }
 
-/// Reads the font preferences and stores the families the accessors return.
+/// Stores the families the accessors return: the user's font preference,
+/// else the active theme's, else the default.
 pub fn apply_fonts(cx: &mut App) {
-    let installed = cx.text_system().all_font_names();
+    let theme = active();
     let (ui, mono) = cx
         .try_global::<Preferences>()
         .map(|prefs| (prefs.ui_font_family.clone(), prefs.mono_font_family.clone()))
         .unwrap_or_default();
+    let ui = ui.or_else(|| theme.fonts.ui_family.clone());
+    let mono = mono.or_else(|| theme.fonts.mono_family.clone());
+    // Listing the installed fonts is slow, and a theme change lands here on every slider step.
+    let is_unchanged = ui.as_deref().unwrap_or(DEFAULT_UI_FONT) == ui_font().as_ref()
+        && mono.as_deref().unwrap_or(DEFAULT_MONO_FONT) == mono_font().as_ref();
+    if is_unchanged {
+        return;
+    }
+    let installed = cx.text_system().all_font_names();
     let ui = resolve_family(ui.as_deref(), &installed, DEFAULT_UI_FONT);
     let mono = resolve_family(mono.as_deref(), &installed, DEFAULT_MONO_FONT);
     *UI_FAMILY.write().unwrap_or_else(PoisonError::into_inner) = ui;
@@ -843,9 +1015,83 @@ pub fn terminal_xterm() -> &'static [(u8, u8, u8); 256] {
     active().terminal_xterm
 }
 
-/// Modal shadow colour; each shadow layer scales its alpha.
-pub fn shadow() -> Hsla {
-    active().shadow
+pub struct ShadowStyle {
+    pub color: Hsla,
+    pub offset_y: f32,
+    pub blur: f32,
+}
+
+/// A dialog's shadow.
+pub fn modal_shadow() -> ShadowStyle {
+    let p = active();
+    ShadowStyle {
+        color: p.shadow_modal.opacity(p.sizes.shadow_modal_opacity / 100.),
+        offset_y: p.sizes.shadow_modal_offset_y,
+        blur: p.sizes.shadow_modal_blur,
+    }
+}
+
+/// A menu's or popover's shadow.
+pub fn float_shadow() -> ShadowStyle {
+    let p = active();
+    ShadowStyle {
+        color: p.shadow_float.opacity(p.sizes.shadow_float_opacity / 100.),
+        offset_y: p.sizes.shadow_float_offset_y,
+        blur: p.sizes.shadow_float_blur,
+    }
+}
+
+pub fn focus_ring() -> Hsla {
+    active().focus_ring
+}
+
+pub fn titlebar_button_hover() -> Hsla {
+    active().titlebar_button_hover
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn window_control_hover() -> Hsla {
+    active().window_control_hover
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn window_close_background() -> Hsla {
+    active().window_close_background
+}
+
+pub fn tabbar_background() -> Hsla {
+    active().tabbar_background
+}
+
+/// A terminal tab's text, fill and hover fill, active or not.
+pub fn tab_colors(is_active: bool) -> (Hsla, Hsla, Hsla) {
+    let p = active();
+    if is_active {
+        (
+            p.tab_active_text,
+            p.tab_active_background,
+            p.tab_active_hover,
+        )
+    } else {
+        (p.tab_text, gpui::transparent_black(), p.tab_hover)
+    }
+}
+
+pub fn statusbar_background() -> Hsla {
+    active().statusbar_background
+}
+
+pub fn statusbar_border() -> Hsla {
+    active().statusbar_border
+}
+
+/// `None` draws the cursor in the swapped colours of the cell under it.
+pub fn terminal_cursor() -> Option<Hsla> {
+    Some(active().terminal_cursor).filter(|color| color.a > 0.)
+}
+
+pub fn terminal_selection() -> Hsla {
+    active().terminal_selection
 }
 
 /// The close glyph on the red hover of the Windows/Linux close button.
@@ -931,19 +1177,33 @@ pub fn menu_radius() -> f32 {
     active().sizes.radius_menu
 }
 
-/// The soft edge beside the sidebar, or 0 when the user turned it off.
-pub fn seam_fade_width(cx: &App) -> f32 {
-    effective_seam_fade(
-        active().sizes.seam_fade_width,
-        Preferences::is_soft_sidebar_edge(cx),
-    )
+pub fn tabbar_height() -> f32 {
+    active().sizes.tabbar_height
 }
 
-fn effective_seam_fade(theme_width: f32, is_on: bool) -> f32 {
-    if is_on {
-        theme_width
+pub fn statusbar_height() -> f32 {
+    active().sizes.statusbar_height
+}
+
+pub fn button_height() -> f32 {
+    active().sizes.button_height
+}
+
+pub fn button_radius() -> f32 {
+    active().sizes.radius_button
+}
+
+/// 0..=1.
+pub fn disabled_opacity() -> f32 {
+    active().sizes.opacity_disabled / 100.
+}
+
+pub fn sidebar_row_height(is_compact: bool) -> f32 {
+    let sizes = active().sizes;
+    if is_compact {
+        sizes.sidebar_row_height_compact
     } else {
-        0.
+        sizes.sidebar_row_height
     }
 }
 
@@ -983,6 +1243,7 @@ fn resolve_mode(pref: ThemePreference, system: WindowAppearance) -> ThemeMode {
 /// internally (`Theme::input_background`, for one).
 pub fn apply_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     set_mode(mode);
+    apply_fonts(cx);
     Theme::change(mode, window, cx);
     apply_theme(cx);
 }
@@ -1013,7 +1274,7 @@ fn apply_theme(cx: &mut App) {
 
     t.border = p.border;
     t.input  = p.control_background;
-    t.ring   = p.accent;
+    t.ring   = p.focus_ring;
 
     t.primary            = p.accent;
     t.primary_hover      = p.accent_hover;
@@ -1088,7 +1349,7 @@ fn apply_theme(cx: &mut App) {
     t.selection   = p.selection;
     t.drop_target = p.drop_target;
 
-    t.scrollbar             = gpui::rgba(0x00000000).into(); // transparent track
+    t.scrollbar             = p.scrollbar_track;
     t.scrollbar_thumb       = p.scrollbar_thumb;
     t.scrollbar_thumb_hover = p.scrollbar_thumb_hover;
 
@@ -1160,6 +1421,15 @@ fn apply_theme(cx: &mut App) {
     t.magenta_light = p.magenta_light;
     t.cyan          = p.cyan;
     t.cyan_light    = p.cyan_light;
+
+    t.status_bar        = p.statusbar_background;
+    t.status_bar_border = p.statusbar_border;
+
+    for (token, slot) in component_colors(&mut t.colors) {
+        if let Some(color) = p.color(token).filter(|_| !p.component_unset.contains(&token)) {
+            *slot = color;
+        }
+    }
 
     // Tooltip, Checkbox, Switch, Kbd, Notification, GroupBox and Root all read
     // `tokens`, never `colors`. Without this they keep gpui-component's stock
@@ -1283,7 +1553,19 @@ mod tests {
     /// `list_hover` and `list_active` are exactly those two.
     #[test]
     fn light_text_roles_meet_wcag_aa() {
-        let p = &files::builtin_palette(DEFAULT_LIGHT);
+        for id in [
+            DEFAULT_LIGHT,
+            "paper",
+            "catppuccin-latte",
+            "solarized-light",
+            "github-light",
+            "one-light",
+        ] {
+            assert_light_roles_readable(&files::builtin_palette(id));
+        }
+    }
+
+    fn assert_light_roles_readable(p: &Palette) {
         let grounds = [
             ("background", p.panel_background),
             ("card", p.card_background),
@@ -1328,7 +1610,28 @@ mod tests {
 
     #[test]
     fn dark_text_roles_meet_wcag_aa() {
-        for id in [DEFAULT_DARK, "graphite", "midnight"] {
+        for id in [
+            DEFAULT_DARK,
+            "graphite",
+            "midnight",
+            "phosphor",
+            "synthwave",
+            "compact-slate",
+            "high-contrast",
+            "dracula",
+            "one-dark",
+            "tokyo-night",
+            "catppuccin-mocha",
+            "nord",
+            "gruvbox-dark",
+            "solarized-dark",
+            "monokai",
+            "github-dark",
+            "night-owl",
+            "ayu-dark",
+            "rose-pine",
+            "kanagawa",
+        ] {
             assert_dark_roles_readable(&files::builtin_palette(id));
         }
     }
@@ -1365,7 +1668,19 @@ mod tests {
     /// Ink is painted on its own filled surface, so it is measured against that.
     #[test]
     fn light_ink_meets_wcag_aa() {
-        let p = &files::builtin_palette(DEFAULT_LIGHT);
+        for id in [
+            DEFAULT_LIGHT,
+            "paper",
+            "catppuccin-latte",
+            "solarized-light",
+            "github-light",
+            "one-light",
+        ] {
+            assert_light_ink_readable(&files::builtin_palette(id));
+        }
+    }
+
+    fn assert_light_ink_readable(p: &Palette) {
         for (name, ink, fill) in [
             ("accent_ink", p.accent_text, p.accent),
             ("danger_ink", p.danger_text, p.danger),
@@ -1467,14 +1782,6 @@ mod tests {
             }
         }
         assert_eq!(pane_alpha(0.6, 1. * 1.), 0.6);
-    }
-
-    #[test]
-    fn seam_fade_is_zero_with_the_switch_off() {
-        let theme = files::builtin_palette(DEFAULT_DARK).sizes.seam_fade_width;
-        assert_eq!(theme, 24.);
-        assert_eq!(effective_seam_fade(theme, true), 24.);
-        assert_eq!(effective_seam_fade(theme, false), 0.);
     }
 
     #[test]

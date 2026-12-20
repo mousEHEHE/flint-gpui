@@ -7,7 +7,12 @@ use gpui::{
     div, px, relative, Anchor, AnyElement, Context, Entity, EventEmitter, MouseButton,
     MouseDownEvent, SharedString, Window,
 };
-use gpui_component::{h_flex, tooltip::Tooltip, v_flex, ActiveTheme as _, Icon, IconName};
+use gpui_component::{
+    h_flex,
+    input::{InputEvent, InputState},
+    tooltip::Tooltip,
+    v_flex, ActiveTheme as _, Icon, IconName,
+};
 use uuid::Uuid;
 
 use crate::preferences::{HostSubtitle, Preferences};
@@ -17,15 +22,13 @@ use crate::ui::host_icon::{brand_glyph_color, host_glyph};
 use crate::ui::host_sharing;
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
-use crate::ui::servers_view::HostScope;
+use crate::ui::servers_view::{copy_ssh_command, HostScope};
 use crate::ui::settings::SettingsSection;
 use crate::ui::shortcut_hints;
 use crate::ui::sync_service::SyncService;
 use crate::ui::VaultState;
 use crate::vault::ServerEntrySummary;
 
-const ROW_HEIGHT: f32 = 28.;
-const COMPACT_ROW_HEIGHT: f32 = 24.;
 const SIDEBAR_GROUP: &str = "sidebar-host-row";
 
 /// Live connection state of a host that has an open session. Hosts without an
@@ -48,6 +51,8 @@ pub const LOCAL_SESSION_PREFIX: &str = "local-";
 pub enum SidebarEvent {
     OpenServer(Uuid),
     CloseServer(Uuid),
+    DuplicateServerRequested(Uuid),
+    ReconnectServer(Uuid),
     /// The host list, showing these hosts.
     ShowHosts(HostScope),
     EditServerRequested(Uuid),
@@ -95,6 +100,10 @@ pub struct Sidebar {
     is_account_menu_open: bool,
     /// Same toggle guard as `menu_dismissed_at`, for the account menu.
     account_menu_dismissed_at: Option<Instant>,
+    /// The row under the pointer. Group hover only restyles at paint, so the
+    /// room a row makes for its controls has to come from here.
+    hovered_row: Option<usize>,
+    settings_search: Entity<InputState>,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -102,10 +111,18 @@ impl EventEmitter<SidebarEvent> for Sidebar {}
 impl Sidebar {
     pub fn new(
         vault_state: Entity<VaultState>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&vault_state, |_, _, cx| cx.notify()).detach();
+        let settings_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
+        cx.subscribe(&settings_search, |_, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                cx.notify();
+            }
+        })
+        .detach();
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
             .detach();
         // The avatar's badge shows how the last sync went.
@@ -123,6 +140,8 @@ impl Sidebar {
             unseen_sessions: HashSet::new(),
             is_account_menu_open: false,
             account_menu_dismissed_at: None,
+            hovered_row: None,
+            settings_search,
         }
     }
 
@@ -201,6 +220,13 @@ impl Sidebar {
         let group_id: SharedString = format!("{SIDEBAR_GROUP}-{ui_idx}").into();
 
         let label_color = if is_dimmed { text_muted } else { text };
+        // The controls float over the row's end; while they show, the name
+        // stops 6px short of them and truncates rather than running under.
+        let are_controls_shown = hint.is_none()
+            && (is_active
+                || self.open_menu_for == Some(entry_id)
+                || self.hovered_row == Some(ui_idx));
+        let controls_width = if show_close { 62. } else { 41. };
 
         // Coloured mode dims a disconnected host with opacity, as the one
         // muted colour has no brighter or dimmer sibling to swap to.
@@ -232,6 +258,9 @@ impl Sidebar {
                 el.hover(move |s| s.bg(row_hover))
                     .active(|s| s.bg(bg_element_active))
             })
+            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                this.set_hovered_row(ui_idx, *is_hovered, cx)
+            }))
             // The text's visual middle sits a pixel under its box's middle.
             .child(host_glyph(entry.os.as_deref(), 14., glyph_color).mt(rems_from_px(1.5)))
             // The name, and right after it the mark of a host shared with a
@@ -244,6 +273,10 @@ impl Sidebar {
                     .min_w_0()
                     .gap(rems_from_px(4.))
                     .items_center()
+                    // Controls' width + their 4px inset + 6px air - the row's 8px padding.
+                    .when(are_controls_shown, |el| {
+                        el.mr(rems_from_px(controls_width + 2.))
+                    })
                     .child(
                         div()
                             .min_w_0()
@@ -280,6 +313,7 @@ impl Sidebar {
                     .truncate()
                     .group_hover(group_id.clone(), |s| s.invisible())
                     .when(is_active || hint.is_some(), |el| el.invisible())
+                    .when(are_controls_shown, |el| el.hidden())
                     .map(|el| {
                         if has_unseen {
                             el.child(unseen_dot())
@@ -375,6 +409,8 @@ impl Sidebar {
         let group_id: SharedString = format!("{SIDEBAR_GROUP}-{ui_idx}").into();
         let (show_id, close_id, middle_close_id) =
             (session_id.clone(), session_id.clone(), session_id);
+        // As in `host_row`: the name stops short of the close button.
+        let is_close_shown = hint.is_none() && (is_active || self.hovered_row == Some(ui_idx));
 
         h_flex()
             .id(("sidebar-local", ui_idx))
@@ -395,6 +431,9 @@ impl Sidebar {
                 el.hover(|s| s.bg(flint_theme::row_hover()))
                     .active(|s| s.bg(bg_element_active))
             })
+            .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
+                this.set_hovered_row(ui_idx, *is_hovered, cx)
+            }))
             .child(
                 Icon::new(IconName::SquareTerminal)
                     .size(rems_from_px(14.))
@@ -407,9 +446,11 @@ impl Sidebar {
                     .text_size(rems_from_px(13.))
                     .text_color(text)
                     .truncate()
+                    // The 20px button + its 4px inset + 6px air - the row's 8px padding.
+                    .when(is_close_shown, |el| el.mr(rems_from_px(22.)))
                     .child("Local terminal"),
             )
-            .when(has_unseen && hint.is_none(), |el| {
+            .when(has_unseen && !is_close_shown && hint.is_none(), |el| {
                 el.child(unseen_dot().group_hover(group_id.clone(), |s| s.invisible()))
             })
             .child(
@@ -459,6 +500,17 @@ impl Sidebar {
                 cx.emit(SidebarEvent::ShowTab(show_id.clone()));
             }))
             .into_any_element()
+    }
+
+    fn set_hovered_row(&mut self, ui_idx: usize, is_hovered: bool, cx: &mut Context<Self>) {
+        if is_hovered {
+            self.hovered_row = Some(ui_idx);
+        } else if self.hovered_row == Some(ui_idx) {
+            self.hovered_row = None;
+        } else {
+            return;
+        }
+        cx.notify();
     }
 
     /// Pin or unpin from the row. The star is filled on a pinned host.
@@ -682,7 +734,45 @@ impl Sidebar {
                 .icon("icons/star.svg"),
             );
 
+        menu = menu
+            .item(
+                ContextMenuItem::new(
+                    "sidebar-menu-duplicate",
+                    "Duplicate",
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_menu_for = None;
+                        cx.emit(SidebarEvent::DuplicateServerRequested(entry_id));
+                        cx.notify();
+                    }),
+                )
+                .icon("icons/server.svg"),
+            )
+            .item(
+                ContextMenuItem::new(
+                    "sidebar-menu-copy-ssh",
+                    "Copy SSH command",
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_menu_for = None;
+                        copy_ssh_command(&this.vault_state, entry_id, cx);
+                        cx.notify();
+                    }),
+                )
+                .icon("icons/clipboard-copy.svg"),
+            );
+
         if has_session {
+            menu = menu.item(
+                ContextMenuItem::new(
+                    "sidebar-menu-reconnect",
+                    "Reconnect",
+                    cx.listener(move |this, _, _, cx| {
+                        this.open_menu_for = None;
+                        cx.emit(SidebarEvent::ReconnectServer(entry_id));
+                        cx.notify();
+                    }),
+                )
+                .icon("icons/rotate-cw.svg"),
+            );
             menu = menu.item(
                 ContextMenuItem::new(
                     "sidebar-menu-close",
@@ -1455,7 +1545,12 @@ impl Sidebar {
 
 /// "Back to hosts", then one row per settings section, styled like the host
 /// nav rows. A click leaves no ring; a keyboard focus gets a thin one.
-fn settings_nav(current: SettingsSection, cx: &mut Context<Sidebar>) -> Vec<AnyElement> {
+fn settings_nav(
+    current: SettingsSection,
+    search: &Entity<InputState>,
+    window: &Window,
+    cx: &mut Context<Sidebar>,
+) -> Vec<AnyElement> {
     let text = cx.theme().foreground;
     let nav_row = |id: gpui::ElementId| {
         h_flex()
@@ -1488,6 +1583,50 @@ fn settings_nav(current: SettingsSection, cx: &mut Context<Sidebar>) -> Vec<AnyE
         .child("Back to hosts")
         .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::CloseSettings)))
         .into_any_element();
+    let search_field = crate::ui::controls::filter_field(search, window, cx)
+        .w_full()
+        .mb(rems_from_px(8.))
+        .into_any_element();
+
+    let query = search.read(cx).value();
+    if !query.trim().is_empty() {
+        let matches = crate::ui::settings::search::search(&query);
+        let is_empty = matches.is_empty();
+        let rows = matches.into_iter().enumerate().map(|(ix, entry)| {
+            let section = entry.section;
+            nav_row(("sidebar-settings-match", ix).into())
+                .text_color(text)
+                .hover(|s| s.bg(flint_theme::row_hover()))
+                .active(|s| s.bg(flint_theme::element_active()))
+                .child(div().flex_1().min_w_0().truncate().child(entry.label))
+                .child(
+                    div()
+                        .flex_none()
+                        .text_size(rems_from_px(11.5))
+                        .text_color(flint_theme::text_dim())
+                        .child(section.label()),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.settings_search
+                        .update(cx, |input, cx| input.set_value("", window, cx));
+                    cx.emit(SidebarEvent::ShowSettingsSection(section));
+                }))
+                .into_any_element()
+        });
+        let empty = is_empty.then(|| {
+            div()
+                .px(rems_from_px(8.))
+                .text_size(rems_from_px(12.5))
+                .text_color(flint_theme::text_dim())
+                .child("No settings match")
+                .into_any_element()
+        });
+        return [back, search_field]
+            .into_iter()
+            .chain(rows)
+            .chain(empty)
+            .collect();
+    }
 
     let sections = SettingsSection::all().iter().map(|&section| {
         let is_current = section == current;
@@ -1520,15 +1659,11 @@ fn settings_nav(current: SettingsSection, cx: &mut Context<Sidebar>) -> Vec<AnyE
             )
             .into_any_element()
     });
-    std::iter::once(back).chain(sections).collect()
+    [back, search_field].into_iter().chain(sections).collect()
 }
 
 fn row_height(cx: &gpui::App) -> f32 {
-    if Preferences::is_sidebar_compact(cx) {
-        COMPACT_ROW_HEIGHT
-    } else {
-        ROW_HEIGHT
-    }
+    flint_theme::sidebar_row_height(Preferences::is_sidebar_compact(cx))
 }
 
 /// Tab indexes from the top of the sidebar down: open pinned hosts in pin
@@ -1642,7 +1777,7 @@ fn idle_subtitle(
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let mut entries = self
             .vault_state
             .read(cx)
@@ -1651,7 +1786,7 @@ impl Render for Sidebar {
             .unwrap_or_default();
         entries.retain(|e| !crate::ui::hidden_hosts::is_hidden(e.id, cx));
         let content = match self.settings_section {
-            Some(section) => settings_nav(section, cx),
+            Some(section) => settings_nav(section, &self.settings_search, window, cx),
             None => self.host_list(&entries, cx),
         };
 

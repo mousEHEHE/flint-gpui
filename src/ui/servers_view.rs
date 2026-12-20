@@ -7,9 +7,9 @@ use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::{rems_from_px, scaled_px};
 use gpui::prelude::*;
 use gpui::{
-    actions, div, linear_color_stop, linear_gradient, px, Anchor, App, ClickEvent, ClipboardItem,
-    Context, Div, ElementId, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
-    MouseButton, MouseDownEvent, SharedString, Stateful, Window,
+    actions, div, px, Anchor, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
+    EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
+    Stateful, Window,
 };
 use gpui_component::{
     h_flex,
@@ -33,6 +33,22 @@ use crate::vault::ServerEntrySummary;
 mod inspector;
 
 actions!(servers_view, [DeleteSelectedHosts, FocusHostSearch]);
+
+/// Put the host's `ssh` command on the clipboard. The host list and the
+/// sidebar menus both use it.
+pub(crate) fn copy_ssh_command(vault_state: &Entity<VaultState>, id: Uuid, cx: &mut App) {
+    let Some(command) = vault_state
+        .read(cx)
+        .manager()
+        .map(|vm| vm.ssh_command_for(id))
+    else {
+        return;
+    };
+    match command {
+        Ok(command) => cx.write_to_clipboard(ClipboardItem::new_string(command)),
+        Err(e) => tracing::warn!(error = %e, "could not build the ssh command to copy"),
+    }
+}
 
 pub const KEY_CONTEXT: &str = "HostList";
 
@@ -312,18 +328,7 @@ impl ServersView {
     }
 
     fn copy_ssh_command(&self, id: Uuid, cx: &mut Context<Self>) {
-        let Some(command) = self
-            .vault_state
-            .read(cx)
-            .manager()
-            .map(|vm| vm.ssh_command_for(id))
-        else {
-            return;
-        };
-        match command {
-            Ok(command) => cx.write_to_clipboard(ClipboardItem::new_string(command)),
-            Err(e) => tracing::warn!(error = %e, "could not build the ssh command to copy"),
-        }
+        copy_ssh_command(&self.vault_state, id, cx);
     }
 
     fn all_entries(&self, cx: &App) -> Vec<ServerEntrySummary> {
@@ -1086,30 +1091,14 @@ impl ServersView {
     }
 }
 
-/// A pane's fill on the main column. Beside the sidebar it starts at the
-/// sidebar's density and reaches its own within a few pixels.
-pub(crate) fn list_backdrop(is_beside_sidebar: bool, cx: &App) -> Div {
-    let fill = flint_theme::list_background();
-    let fade = flint_theme::seam_fade_width(cx);
+/// A pane's fill on the main column, with the hairline seam beside the sidebar.
+pub(crate) fn list_backdrop(is_beside_sidebar: bool) -> Div {
     h_flex()
         .absolute()
         .top_0()
         .left_0()
         .size_full()
-        .when(is_beside_sidebar && fade > 0., |row| {
-            row.child(
-                div()
-                    .flex_none()
-                    .h_full()
-                    .w(rems_from_px(fade))
-                    .bg(linear_gradient(
-                        90.,
-                        linear_color_stop(flint_theme::sidebar_background(), 0.),
-                        linear_color_stop(fill, 1.),
-                    )),
-            )
-        })
-        .child(div().flex_1().h_full().bg(fill))
+        .child(div().flex_1().h_full().bg(flint_theme::list_background()))
         .when(is_beside_sidebar, |row| row.child(seam_line()))
 }
 
@@ -1865,7 +1854,7 @@ impl Render for ServersView {
             .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                 this.open_search(window, cx);
             }))
-            .child(list_backdrop(Preferences::is_sidebar_shown(cx), cx))
+            .child(list_backdrop(Preferences::is_sidebar_shown(cx)))
             .child(title_row)
             .child(toolbar)
             .children(selection_bar.map(|bar| div().pt(rems_from_px(6.)).child(bar)))

@@ -19,6 +19,7 @@ use crate::ui::servers_view::list_backdrop;
 use crate::ui::sftp_browser::{
     BrowserEvent, PreservedFiles, RestorePaths, SftpBrowser, TransferKind,
 };
+use crate::ui::tasks_popover::TransferBatch;
 use crate::ui::terminal_view::TerminalView;
 use crate::ui::transfer_rate::TransferRate;
 use crate::ui::VaultState;
@@ -177,6 +178,8 @@ pub enum ServerSessionEvent {
         route: Option<String>,
         outcome: TransferOutcome,
     },
+    /// The last running transfer ended. AppView shows one toast for the run.
+    TransferBatchFinished(TransferBatch),
 }
 
 /// The machine an event came from, resolved against the live route. Prompts
@@ -835,6 +838,8 @@ pub struct ServerSession {
     pub transfers: Vec<TransferTask>,
     /// Finished transfers, newest first, capped at [`HISTORY_CAP`].
     pub transfer_history: Vec<TransferTask>,
+    /// The transfers finished since the queue was last empty.
+    transfer_batch: TransferBatch,
     /// Whether the tasks popover is open.
     pub tasks_open: bool,
     /// The host's saved port forwards and their live state.
@@ -1065,6 +1070,7 @@ impl ServerSession {
             pending_conflict: VecDeque::new(),
             transfers: Vec::new(),
             transfer_history: Vec::new(),
+            transfer_batch: TransferBatch::default(),
             tasks_open: false,
             forwards,
             forwards_open: false,
@@ -1149,6 +1155,7 @@ impl ServerSession {
             pending_conflict: VecDeque::new(),
             transfers: Vec::new(),
             transfer_history: Vec::new(),
+            transfer_batch: TransferBatch::default(),
             tasks_open: false,
             forwards: Vec::new(),
             forwards_open: false,
@@ -1273,6 +1280,7 @@ impl ServerSession {
         task.is_queued = false;
         task.outcome = Some(outcome.clone());
         task.finished_at = Some(Instant::now());
+        self.transfer_batch.add(&task.name, task.kind, &outcome);
         cx.emit(ServerSessionEvent::TransferFinished {
             name: task.name.clone(),
             kind: task.kind,
@@ -1281,7 +1289,16 @@ impl ServerSession {
         });
         self.transfer_history.insert(0, task);
         self.transfer_history.truncate(HISTORY_CAP);
+        self.end_batch_if_idle(cx);
         cx.notify();
+    }
+
+    fn end_batch_if_idle(&mut self, cx: &mut Context<Self>) {
+        if !self.transfers.is_empty() || self.transfer_batch.is_empty() {
+            return;
+        }
+        let batch = std::mem::take(&mut self.transfer_batch);
+        cx.emit(ServerSessionEvent::TransferBatchFinished(batch));
     }
 
     /// The session's own connection is gone: end every transfer that ran
@@ -2192,11 +2209,11 @@ impl ServerSession {
 /// A dimmed layer over the working area that centres a dialog card and
 /// swallows clicks meant for what is under it.
 /// A bar with a border on the list's fill: the fill goes under the border too.
-fn on_list_fill(bar: AnyElement, is_beside_sidebar: bool, cx: &App) -> Div {
+fn on_list_fill(bar: AnyElement, is_beside_sidebar: bool) -> Div {
     v_flex()
         .relative()
         .flex_none()
-        .child(list_backdrop(is_beside_sidebar, cx))
+        .child(list_backdrop(is_beside_sidebar))
         .child(bar)
 }
 
@@ -2324,7 +2341,7 @@ impl Render for ServerSession {
                 .relative()
                 .size_full()
                 .overflow_hidden()
-                .child(list_backdrop(are_files_beside_sidebar, cx))
+                .child(list_backdrop(are_files_beside_sidebar))
                 .child(
                     div().flex_1().min_h_0().child(
                         browser
@@ -2380,7 +2397,6 @@ impl Render for ServerSession {
                 .child(on_list_fill(
                     self.render_session_header(cx),
                     is_beside_sidebar,
-                    cx,
                 ))
                 .child(
                     h_flex()
@@ -2411,7 +2427,7 @@ impl Render for ServerSession {
                 )
                 .children(
                     self.render_status_bar(cx)
-                        .map(|bar| on_list_fill(bar, is_beside_sidebar, cx)),
+                        .map(|bar| on_list_fill(bar, is_beside_sidebar)),
                 );
 
             if let Some(ref info) = self.disconnected {
@@ -2549,7 +2565,7 @@ impl Render for ServerSession {
             .relative()
             .size_full()
             .when(!has_own_panes, |el| {
-                el.child(list_backdrop(is_beside_sidebar, cx))
+                el.child(list_backdrop(is_beside_sidebar))
             })
             .child(content)
             .when_some(

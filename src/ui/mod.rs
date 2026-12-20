@@ -1,3 +1,4 @@
+pub mod app_menu;
 pub mod app_picker;
 pub mod app_view;
 pub mod closed_tabs;
@@ -73,7 +74,7 @@ pub fn float_chrome<E: gpui::Styled>(element: E) -> E {
         .border_1()
         .border_color(crate::theme::float_border())
         .rounded(rems_from_px(crate::theme::menu_radius()))
-        .shadow(modal_shadow())
+        .shadow(float_shadow())
 }
 
 /// A size that follows the interface scale; equals `px(value)` at 100%.
@@ -166,14 +167,23 @@ pub fn resize_edge(edge: ResizeEdge) -> gpui::Stateful<gpui::Div> {
 pub const DIALOG_NARROW: gpui::Pixels = gpui::px(400.);
 pub const DIALOG_WIDE: gpui::Pixels = gpui::px(480.);
 
-/// The one soft shadow every floating surface casts, so they all sit at the
-/// same height. Nothing else in the app has a shadow.
+/// The soft shadow a dialog casts, so every dialog sits at the same height.
+/// Menus and popovers cast the lighter `float_shadow`; nothing else has one.
 pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
-    let alpha = if crate::theme::is_light() { 0.14 } else { 0.36 };
+    drop_shadow(crate::theme::modal_shadow())
+}
+
+/// A menu's or popover's shadow: small surfaces sit just above the chrome,
+/// and the dialog's shadow made a dark smudge around them.
+pub fn float_shadow() -> Vec<gpui::BoxShadow> {
+    drop_shadow(crate::theme::float_shadow())
+}
+
+fn drop_shadow(style: crate::theme::ShadowStyle) -> Vec<gpui::BoxShadow> {
     vec![gpui::BoxShadow {
-        color: crate::theme::shadow().opacity(alpha),
-        offset: gpui::point(gpui::px(0.), gpui::px(8.)),
-        blur_radius: gpui::px(24.),
+        color: style.color,
+        offset: gpui::point(gpui::px(0.), gpui::px(style.offset_y)),
+        blur_radius: gpui::px(style.blur),
         spread_radius: gpui::px(0.),
         inset: false,
     }]

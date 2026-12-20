@@ -15,8 +15,10 @@ use crate::ui::update_service::{Download, UpdateService};
 use crate::update::Release;
 use crate::version;
 
-const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
+pub(crate) const REVEAL_LABEL: &str = if cfg!(target_os = "macos") {
     "Show in Finder"
+} else if cfg!(target_os = "windows") {
+    "Show in Explorer"
 } else {
     "Show in folder"
 };

@@ -312,6 +312,7 @@ pub fn apply(cx: &mut App) {
     cx.clear_key_bindings();
     cx.bind_keys(kept);
     cx.bind_keys(ours);
+    crate::ui::app_menu::set(cx);
 }
 
 fn bindings(overrides: &Overrides, is_mac: bool) -> Vec<KeyBinding> {

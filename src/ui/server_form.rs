@@ -109,6 +109,7 @@ pub struct ServerFormView {
     startup: Startup,
     startup_dropdown_open: bool,
     startup_command: Entity<TextareaState>,
+    notes_input: Entity<TextareaState>,
     /// The host's own snippet the command edits; `None` makes a new one.
     startup_command_id: Option<Uuid>,
     /// Carried through, so that a save keeps the ones made in the server panel.
@@ -253,6 +254,17 @@ impl ServerFormView {
                 .rows(3)
                 .placeholder("cd /srv/app")
                 .default_value(SharedString::from(command))
+        });
+
+        let notes = prefill
+            .as_ref()
+            .and_then(|e| e.notes.clone())
+            .unwrap_or_default();
+        let notes_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .rows(3)
+                .placeholder("What this server is for, links, how to get root")
+                .default_value(SharedString::from(notes))
         });
 
         let addkey_paste = cx.new(|cx| {
@@ -403,6 +415,7 @@ impl ServerFormView {
             jump_dropdown_open: false,
             startup,
             startup_command,
+            notes_input,
             startup_command_id,
             host_snippets,
             forward_agent: prefill.as_ref().is_some_and(|e| e.forward_agent),
@@ -854,6 +867,8 @@ impl ServerFormView {
         };
 
         let (startup_snippet, snippets) = self.startup_and_snippets(cx);
+        let notes = self.notes_input.read(cx).value().trim().to_string();
+        let notes = (!notes.is_empty()).then_some(notes);
         let now = crate::ui::sidebar::unix_now();
         let entry = match &self.mode {
             FormMode::Add => ServerEntry {
@@ -863,7 +878,7 @@ impl ServerFormView {
                 port,
                 username,
                 auth,
-                notes: None,
+                notes: notes.clone(),
                 os: None,
                 last_opened_at: None,
                 host_key_fingerprint: None,
@@ -888,7 +903,7 @@ impl ServerFormView {
                 port,
                 username,
                 auth,
-                notes: None,
+                notes: notes.clone(),
                 // Carried over from the stored entry on save (see app_view).
                 os: None,
                 last_opened_at: None,
@@ -1524,6 +1539,14 @@ impl Render for ServerFormView {
                     .items_start()
                     .child(labeled("Group", cx, group_field).flex_1().min_w_0())
                     .child(labeled("Tags", cx, tags_field).flex_1().min_w_0()),
+            )
+            .child(
+                labeled(
+                    "Notes",
+                    cx,
+                    Textarea::new(&self.notes_input).h(rems_from_px(76.)),
+                )
+                .mt(rems_from_px(12.)),
             );
 
         let sign_in_group = v_flex()

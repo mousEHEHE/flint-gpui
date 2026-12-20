@@ -5,9 +5,9 @@
     "window.background": "#F6F6F7D1",
     "panel.background": "#FFFFFFE6",
     "surface": "#FAFAFBF0",
-    "sidebar.background": "#F6F6F79E",
-    "list.background": "#FFFFFFE6",
-    "inspector.background": "#FAFAFBF0",
+    "sidebar.background": "#F6F6F7B3",
+    "list.background": "#FFFFFFCC",
+    "inspector.background": "#FAFAFBE6",
     "surface.sunken": "#0000000D",
     "popover.background": "#FFFFFF",
     "modal.background": "#FFFFFF",
@@ -77,7 +77,7 @@
     "cyan.light": "#2A7F78",
     "terminal.background": "#FFFFFF",
     "terminal.foreground": "#2C2C2E",
-    "terminal.pane.background": "#FBFBFC",
+    "terminal.pane.background": "#FBFBFCD9",
     "terminal.ansi.black": "#2C2C2E",
     "terminal.ansi.red": "#B53B31",
     "terminal.ansi.green": "#24753F",
@@ -106,7 +106,6 @@
     "inspector.width": 344,
     "form.width": 420,
     "radius.dialog": 12,
-    "radius.menu": 10,
-    "seam.fade.width": 24
+    "radius.menu": 10
   }
 }

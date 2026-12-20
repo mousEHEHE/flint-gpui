@@ -22,6 +22,7 @@ use crate::open_tabs::OpenTabs;
 use crate::preferences::Preferences;
 use crate::ssh::{AuthCredential, ForwardState, SshRoute, TransferOutcome};
 use crate::ssh_target::{find_saved_host, find_saved_jump_host, SshTarget};
+use crate::ui::app_menu::{About, SendFeedback, ShowShortcuts};
 use crate::ui::app_picker::{AppPicker, AppPickerEvent};
 use crate::ui::closed_tabs::ClosedTabs;
 use crate::ui::command_palette::{CommandPalette, CommandPaletteEvent, PaletteCommand};
@@ -36,11 +37,12 @@ use crate::ui::server_session::{
     connect_time_message, ForwardRuntime, ServerSession, ServerSessionEvent,
 };
 use crate::ui::servers_view::{ServersView, ServersViewEvent};
-use crate::ui::settings::{SettingsView, SettingsViewEvent};
+use crate::ui::settings::{SettingsSection, SettingsView, SettingsViewEvent};
 use crate::ui::sftp_browser::{RestorePaths, SftpBrowser, TransferKind};
 use crate::ui::shortcut_hints;
 use crate::ui::sidebar::{HostStatus, Sidebar, SidebarEvent};
 use crate::ui::sync_service::SyncService;
+use crate::ui::tasks_popover::TransferBatch;
 use crate::ui::transfer_conflict::transfer_conflict_dialog;
 use crate::ui::update_consent_view::{UpdateConsentEvent, UpdateConsentView};
 use crate::ui::update_service::UpdateService;
@@ -89,6 +91,7 @@ actions!(
 
 pub fn init(cx: &mut App) {
     crate::ui::command_palette::init(cx);
+    crate::ui::app_menu::init(cx);
 
     // A global handler, so it also works on the lock screens.
     cx.on_action(|_: &Quit, cx| {
@@ -187,6 +190,8 @@ impl AppView {
         cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
             SidebarEvent::OpenServer(id) => this.open_server_by_id(*id, window, cx),
             SidebarEvent::CloseServer(id) => this.close_server_by_id(*id, window, cx),
+            SidebarEvent::DuplicateServerRequested(id) => this.duplicate_server(*id, cx),
+            SidebarEvent::ReconnectServer(id) => this.reconnect_server_by_id(*id, window, cx),
             SidebarEvent::ShowHosts(scope) => {
                 this.show_all_servers(cx);
                 let scope = scope.clone();
@@ -206,7 +211,9 @@ impl AppView {
                 // The account menu asks for a section while Settings is closed.
                 this.open_settings(window, cx);
                 if let Some(settings) = this.settings_view.clone() {
-                    settings.update(cx, |settings, cx| settings.show_section(*section, cx));
+                    settings.update(cx, |settings, cx| {
+                        settings.show_section(*section, window, cx)
+                    });
                     // A clicked row took the focus; Esc works from the page.
                     settings.focus_handle(cx).focus(window, cx);
                 }
@@ -545,6 +552,21 @@ impl AppView {
         });
         self.settings_view = Some(sv);
         cx.notify();
+    }
+
+    fn open_settings_section(
+        &mut self,
+        section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.is_vault_locked(cx) {
+            return;
+        }
+        self.open_settings(window, cx);
+        if let Some(view) = self.settings_view.clone() {
+            view.update(cx, |view, cx| view.show_section(section, window, cx));
+        }
     }
 
     /// Back to where the user was: the host list or the tab in front.
@@ -1399,6 +1421,14 @@ impl AppView {
         self.change_active_tab(self.active_tab, cx);
     }
 
+    fn reconnect_server_by_id(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(idx) = self.tab_index_for_host(&id.to_string(), cx) else {
+            return;
+        };
+        let session = self.tabs[idx].clone();
+        self.reconnect_session(&session, window, cx);
+    }
+
     fn close_server_by_id(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(idx) = self.tab_index_for_host(&id.to_string(), cx) {
             self.close_tab_asking(idx, window, cx);
@@ -1795,6 +1825,9 @@ impl AppView {
                         cx,
                     );
                 }
+                ServerSessionEvent::TransferBatchFinished(batch) => {
+                    this.show_transfer_toast(session_entity, batch, window, cx);
+                }
                 ServerSessionEvent::CloseRequested => {
                     if let Some(idx) = this.tabs.iter().position(|s| s == session_entity) {
                         this.close_tab_asking(idx, window, cx);
@@ -1951,6 +1984,49 @@ impl AppView {
             title: title.into(),
             body: body.into(),
             actions: Vec::new(),
+        });
+    }
+
+    /// One toast for a run of transfers; a click shows the session's tasks.
+    fn show_transfer_toast(
+        &self,
+        session: &Entity<ServerSession>,
+        batch: &TransferBatch,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (this, session) = (cx.weak_entity(), session.downgrade());
+        let message = batch.message();
+        let toast = if batch.has_failed() {
+            Notification::error(message).autohide(false)
+        } else {
+            Notification::success(message)
+        };
+        let toast = toast.on_click(move |_, window, cx| {
+            this.update(cx, |this, cx| this.show_transfers(&session, window, cx))
+                .ok();
+        });
+        window.push_notification(toast, cx);
+    }
+
+    fn show_transfers(
+        &mut self,
+        session: &WeakEntity<ServerSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(session) = session.upgrade() else {
+            return;
+        };
+        let Some(idx) = self.tabs.iter().position(|tab| *tab == session) else {
+            return;
+        };
+        self.drop_settings(cx);
+        self.set_active_tab(idx, window, cx);
+        session.update(cx, |session, cx| {
+            if !session.tasks_open {
+                session.toggle_tasks(cx);
+            }
         });
     }
 
@@ -2700,7 +2776,7 @@ impl AppView {
                             if is_add {
                                 vm.add_entry(entry.clone())
                             } else {
-                                // The form does not know the detected OS, notes,
+                                // The form does not know the detected OS,
                                 // recency or trusted host key; they come from
                                 // the stored entry. The trusted key is kept only
                                 // for the same host:port: a different address is
@@ -2708,9 +2784,6 @@ impl AppView {
                                 let mut entry = entry.clone();
                                 if let Ok(stored) = vm.get_entry(id) {
                                     entry.os = stored.os;
-                                    // The form has no notes field, so it
-                                    // always sends `None`.
-                                    entry.notes = stored.notes;
                                     entry.last_opened_at = stored.last_opened_at;
                                     // The last shown SFTP folders come from the
                                     // session, not from the form.
@@ -2998,7 +3071,7 @@ impl AppView {
             .w_full()
             .h(window_chrome::TITLE_BAR_HEIGHT)
             .items_center()
-            .child(crate::ui::servers_view::list_backdrop(is_sidebar_shown, cx))
+            .child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
             .map(|row| match leading {
                 Some(leading) => row
                     .child(leading)
@@ -3136,7 +3209,7 @@ impl Render for AppView {
                         .min_h_0()
                         .overflow_hidden()
                         .when(is_settings_screen, |body| {
-                            body.child(crate::ui::servers_view::list_backdrop(is_sidebar_shown, cx))
+                            body.child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
                         })
                         .child(active_body),
                 )
@@ -3186,6 +3259,17 @@ impl Render for AppView {
                 this.shortcut_toggle_server_panel(window, cx)
             }))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+            .on_action(cx.listener(|this, _: &About, window, cx| {
+                this.open_settings_section(SettingsSection::About, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| {
+                this.open_settings_section(SettingsSection::Shortcuts, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &SendFeedback, window, cx| {
+                if !this.is_vault_locked(cx) {
+                    this.show_feedback_dialog(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &ReopenClosedTab, window, cx| {
                 if !this.is_overlay_open(window, cx) {
                     this.reopen_closed_tab(window, cx);

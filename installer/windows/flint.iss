@@ -35,6 +35,8 @@ SetupIconFile={#Art}\flint.ico
 WizardStyle=modern dark
 WizardImageFile={#Art}\wizard-100.bmp,{#Art}\wizard-125.bmp,{#Art}\wizard-150.bmp,{#Art}\wizard-200.bmp
 WizardSmallImageFile={#Art}\wizard-small-100.bmp,{#Art}\wizard-small-125.bmp,{#Art}\wizard-small-150.bmp,{#Art}\wizard-small-200.bmp
+; the small header images are 32-bit with a transparent background
+WizardImageAlphaFormat=defined
 Compression=lzma2/ultra64
 SolidCompression=yes
 OutputDir={#Root}
@@ -60,6 +62,22 @@ Name: "{autodesktop}\Flint"; Filename: "{app}\flint.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\flint.exe"; Description: "{cm:LaunchProgram,Flint}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+procedure InitializeWizard;
+begin
+  { the dark header has no band, so pull the page up over its empty bottom strip }
+  WizardForm.InnerNotebook.Top := WizardForm.InnerNotebook.Top - ScaleY(10);
+  WizardForm.InnerNotebook.Height := WizardForm.InnerNotebook.Height + ScaleY(10);
+  WizardForm.InnerNotebook.BringToFront;
+end;
+
+procedure CurPageChanged(CurPageID: Integer);
+begin
+  { Cancel is hidden on the finish page, so Finish takes its place }
+  if CurPageID = wpFinished then
+    WizardForm.NextButton.Left := WizardForm.CancelButton.Left;
+end;
 
 [UninstallDelete]
 ; the self-updater leaves the replaced exe here until the next start

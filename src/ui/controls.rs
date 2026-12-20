@@ -257,7 +257,7 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
                 .rounded(rems_from_px(flint_theme::control_radius() - 1.))
                 .border_1()
                 .border_color(gpui::transparent_black())
-                .focus_visible(|s| s.border_color(flint_theme::accent()))
+                .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
                 .text_size(rems_from_px(12.))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .cursor_pointer()
@@ -302,7 +302,7 @@ pub(crate) fn stepper(
             .rounded(rems_from_px(flint_theme::control_radius()))
             .border_1()
             .border_color(gpui::transparent_black())
-            .focus_visible(|s| s.border_color(flint_theme::accent()))
+            .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
             .text_color(flint_theme::muted_gray())
             .cursor_pointer()
             .hover(|s| {
@@ -341,7 +341,7 @@ pub(crate) fn stepper(
 
 /// gpui-component's small button is 1.5rem, 21px at this app's 14px rem.
 pub(crate) fn button_height() -> gpui::Rems {
-    rems_from_px(28.)
+    rems_from_px(flint_theme::button_height())
 }
 
 /// The plain button of a settings row.
@@ -349,6 +349,11 @@ pub(crate) fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedStri
     Button::new(id)
         .small()
         .h(button_height())
+        // The same box as `filter_field`: the stock fill matches the page and
+        // the button read shorter than the field beside it. Styled wins over
+        // the variant's normal colours; hover still uses the variant's fill.
+        .bg(flint_theme::field())
+        .border_color(flint_theme::border())
         .child(label.into())
 }
 
@@ -370,10 +375,10 @@ pub(crate) fn danger_button(
         .px(rems_from_px(10.))
         .flex()
         .items_center()
-        .rounded(rems_from_px(flint_theme::control_radius()))
+        .rounded(rems_from_px(flint_theme::button_radius()))
         .border_1()
         .border_color(gpui::transparent_black())
-        .focus_visible(|s| s.border_color(flint_theme::accent()))
+        .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
         .text_size(rems_from_px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(danger)
@@ -382,7 +387,7 @@ pub(crate) fn danger_button(
                 el.cursor_pointer()
                     .hover(move |s| s.bg(danger.opacity(0.1)))
             } else {
-                el.opacity(0.5)
+                el.opacity(flint_theme::disabled_opacity())
             }
         })
         .child(label.into())
@@ -447,10 +452,10 @@ pub(crate) fn icon_button(
         .flex()
         .items_center()
         .justify_center()
-        .rounded(rems_from_px(flint_theme::control_radius()))
+        .rounded(rems_from_px(flint_theme::button_radius()))
         .border_1()
         .border_color(gpui::transparent_black())
-        .focus_visible(|s| s.border_color(flint_theme::accent()))
+        .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
         .text_color(ink)
         .cursor_pointer()
         .hover(move |s| s.bg(flint_theme::element_hover()).text_color(hover_ink))
@@ -609,7 +614,7 @@ pub(crate) fn dropdown_trigger(
         .bg(flint_theme::element())
         .border_1()
         .border_color(flint_theme::border())
-        .focus_visible(|s| s.border_color(flint_theme::accent()))
+        .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
         .cursor_pointer()
         .hover(|s| s.bg(flint_theme::element_hover()))
         .text_size(rems_from_px(12.5))

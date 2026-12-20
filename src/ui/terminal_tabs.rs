@@ -31,7 +31,6 @@ use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 
 /// Also where the task and forward popovers start, just under it.
 pub(crate) const SESSION_HEADER_HEIGHT: f32 = 44.;
-const STATUS_BAR_HEIGHT: f32 = 24.;
 /// A toggle inside a segmented track: the track's 26 less its padding.
 const SEGMENT_ITEM_HEIGHT: f32 = 22.;
 
@@ -169,6 +168,7 @@ impl ServerSession {
                         cx.emit(ServerSessionEvent::UnseenOutput);
                     }
                 }
+                TerminalEvent::UnseenBellChanged => cx.notify(),
             },
         )
         .detach();
@@ -424,7 +424,6 @@ impl ServerSession {
                 .size_full()
                 .child(crate::ui::servers_view::list_backdrop(
                     Preferences::is_sidebar_shown(cx),
-                    cx,
                 ))
                 .into_any_element();
         };
@@ -926,14 +925,15 @@ impl ServerSession {
         };
         Some(
             h_flex()
-                .h(rems_from_px(STATUS_BAR_HEIGHT))
+                .h(rems_from_px(theme::statusbar_height()))
                 .flex_none()
                 .pl(rems_from_px(20.))
                 .pr(rems_from_px(14.))
                 .gap(rems_from_px(14.))
                 .items_center()
+                .bg(theme::statusbar_background())
                 .border_t(rems_from_px(theme::border_width()))
-                .border_color(theme::seam())
+                .border_color(theme::statusbar_border())
                 .whitespace_nowrap()
                 .text_size(rems_from_px(11.5))
                 .text_color(theme::text_dim())
@@ -958,9 +958,10 @@ impl ServerSession {
     /// The terminal's tab strip; the terminal block under it paints the pane.
     fn render_terminal_strip(&self, cx: &Context<Self>) -> AnyElement {
         h_flex()
-            .h(rems_from_px(34.))
+            .h(rems_from_px(theme::tabbar_height()))
             .flex_none()
             .min_w_0()
+            .bg(theme::tabbar_background())
             .px(rems_from_px(12.))
             .items_center()
             .child(self.render_terminal_tabs(cx))
@@ -1112,21 +1113,28 @@ impl ServerSession {
             )
             .child(self.tab_icon(ix, is_active, cx))
             .map(|el| {
-                if is_active {
-                    el.bg(theme::row_selected())
-                        .text_color(cx.theme().foreground)
-                        .hover(|s| s.bg(theme::row_selected_hover()))
-                } else {
-                    el.text_color(cx.theme().muted_foreground)
-                        .hover(|s| s.bg(theme::row_hover()))
-                }
+                let (text, fill, hover) = theme::tab_colors(is_active);
+                el.bg(fill).text_color(text).hover(move |s| s.bg(hover))
             });
 
         let tab = match rename_input {
             Some(input) => tab.child(self.render_tab_rename_field(&input, cx)),
             None => self.with_tab_label(tab, ix, label, cx),
         };
-        tab.when(is_closable, |el| {
+        let has_unseen_bell = self
+            .terminals
+            .get(ix)
+            .is_some_and(|terminal| terminal.read(cx).has_unseen_bell);
+        tab.when(has_unseen_bell, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .size(rems_from_px(6.))
+                    .rounded_full()
+                    .bg(theme::accent()),
+            )
+        })
+        .when(is_closable, |el| {
             el.child(self.render_tab_close(ix, is_active, group, cx))
         })
         .into_any_element()

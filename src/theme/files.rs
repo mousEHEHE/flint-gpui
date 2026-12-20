@@ -1,7 +1,8 @@
 //! Theme files: one JSON file per theme, a flat map of named tokens.
 //!
-//! A theme file is data only. Just `name`, `appearance`, `base`, `colors` and
-//! `sizes` are read; nothing in it is run, fetched or treated as a path.
+//! A theme file is data only. Just `name`, `appearance`, `base`, `colors`,
+//! `sizes` and `fonts` are read (`$schema` is ignored); nothing in it is run,
+//! fetched or treated as a path. A font is only a family name to look up.
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -11,13 +12,13 @@ use gpui::{App, Hsla};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
-use super::{Palette, Translucency, COLOR_TOKENS, SIZE_TOKENS};
+use super::{Palette, Translucency, COLOR_TOKENS, FONT_TOKENS, SIZE_TOKENS};
 use crate::preferences::Preferences;
 
 pub const DEFAULT_DARK: &str = "glass-dark";
 pub const DEFAULT_LIGHT: &str = "glass-light";
 
-const BUILTIN: [(&str, &str); 4] = [
+const BUILTIN: [(&str, &str); 26] = [
     (
         DEFAULT_DARK,
         include_str!("../../assets/themes/glass-dark.json"),
@@ -33,6 +34,82 @@ const BUILTIN: [(&str, &str); 4] = [
     (
         "midnight",
         include_str!("../../assets/themes/midnight.json"),
+    ),
+    ("paper", include_str!("../../assets/themes/paper.json")),
+    (
+        "phosphor",
+        include_str!("../../assets/themes/phosphor.json"),
+    ),
+    (
+        "synthwave",
+        include_str!("../../assets/themes/synthwave.json"),
+    ),
+    (
+        "compact-slate",
+        include_str!("../../assets/themes/compact-slate.json"),
+    ),
+    (
+        "high-contrast",
+        include_str!("../../assets/themes/high-contrast.json"),
+    ),
+    ("dracula", include_str!("../../assets/themes/dracula.json")),
+    (
+        "one-dark",
+        include_str!("../../assets/themes/one-dark.json"),
+    ),
+    (
+        "tokyo-night",
+        include_str!("../../assets/themes/tokyo-night.json"),
+    ),
+    (
+        "catppuccin-mocha",
+        include_str!("../../assets/themes/catppuccin-mocha.json"),
+    ),
+    ("nord", include_str!("../../assets/themes/nord.json")),
+    (
+        "gruvbox-dark",
+        include_str!("../../assets/themes/gruvbox-dark.json"),
+    ),
+    (
+        "solarized-dark",
+        include_str!("../../assets/themes/solarized-dark.json"),
+    ),
+    ("monokai", include_str!("../../assets/themes/monokai.json")),
+    (
+        "github-dark",
+        include_str!("../../assets/themes/github-dark.json"),
+    ),
+    (
+        "night-owl",
+        include_str!("../../assets/themes/night-owl.json"),
+    ),
+    (
+        "ayu-dark",
+        include_str!("../../assets/themes/ayu-dark.json"),
+    ),
+    (
+        "rose-pine",
+        include_str!("../../assets/themes/rose-pine.json"),
+    ),
+    (
+        "kanagawa",
+        include_str!("../../assets/themes/kanagawa.json"),
+    ),
+    (
+        "catppuccin-latte",
+        include_str!("../../assets/themes/catppuccin-latte.json"),
+    ),
+    (
+        "solarized-light",
+        include_str!("../../assets/themes/solarized-light.json"),
+    ),
+    (
+        "github-light",
+        include_str!("../../assets/themes/github-light.json"),
+    ),
+    (
+        "one-light",
+        include_str!("../../assets/themes/one-light.json"),
     ),
 ];
 
@@ -58,6 +135,7 @@ pub struct ThemeSource {
     base: Option<String>,
     colors: Vec<(&'static str, Hsla)>,
     sizes: Vec<(&'static str, f32)>,
+    fonts: Vec<(&'static str, String)>,
     is_builtin: bool,
 }
 
@@ -137,19 +215,23 @@ impl ThemeLibrary {
     fn build(&self, id: &str, translucency: Translucency) -> Result<Palette, String> {
         let chain = self.chain(id)?;
         let mut palette = Palette::empty();
+        let mut set: Vec<&'static str> = Vec::new();
         for theme in chain.iter().rev() {
             for (token, color) in &theme.colors {
-                if let Some(slot) = palette.color_mut(token) {
-                    *slot = *color;
-                }
+                palette.set_color(token, *color);
+                set.push(token);
             }
             for (token, size) in &theme.sizes {
-                if let Some(slot) = palette.sizes.get_mut(token) {
-                    *slot = *size;
+                palette.set_size(token, *size);
+                set.push(token);
+            }
+            for (token, family) in &theme.fonts {
+                if let Some(slot) = palette.fonts.get_mut(token) {
+                    *slot = Some(family.clone());
                 }
             }
         }
-        finish(&mut palette, translucency);
+        finish(&mut palette, &set, chain[0].is_light, translucency);
         Ok(palette)
     }
 
@@ -199,11 +281,14 @@ impl ThemeLibrary {
     }
 }
 
-fn finish(palette: &mut Palette, translucency: Translucency) {
+/// Fallbacks go last, so a token copied from a pane colour or a border gets
+/// the value the code painted before the token existed.
+fn finish(palette: &mut Palette, set: &[&str], is_light: bool, translucency: Translucency) {
     if palette.sizes.border_width <= 0. {
         palette.hide_borders();
     }
     palette.apply_translucency(translucency);
+    palette.apply_fallbacks(set, is_light);
     let ansi = palette.ansi().map(|color| {
         let rgba = gpui::Rgba::from(color);
         let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;
@@ -363,6 +448,7 @@ fn parse_theme(
         base: None,
         colors: Vec::new(),
         sizes: Vec::new(),
+        fonts: Vec::new(),
         is_builtin: false,
     };
     for (key, value) in &root {
@@ -389,6 +475,11 @@ fn parse_theme(
             "sizes" => {
                 theme.sizes = parse_group(value, key, SIZE_TOKENS, &mut warnings, parse_size_value)
             }
+            "fonts" => {
+                theme.fonts = parse_group(value, key, FONT_TOKENS, &mut warnings, parse_font_value)
+            }
+            // For an editor's autocomplete; the app never follows it.
+            "$schema" => {}
             _ => warnings.add(key, "unknown key"),
         }
     }
@@ -424,7 +515,16 @@ fn parse_color_value(value: &Value) -> Result<Hsla, &'static str> {
     value
         .as_str()
         .and_then(parse_color)
-        .ok_or("expected #RGB, #RRGGBB, #RRGGBBAA or rgba(r, g, b, a)")
+        .ok_or("expected #RGB, #RRGGBB, #RRGGBBAA, rgba(r, g, b, a) or \"transparent\"")
+}
+
+fn parse_font_value(value: &Value) -> Result<String, &'static str> {
+    value
+        .as_str()
+        .map(str::trim)
+        .filter(|family| !family.is_empty() && family.chars().count() <= MAX_NAME_CHARS)
+        .map(str::to_string)
+        .ok_or("expected a font family name of up to 60 characters")
 }
 
 fn parse_size_value(value: &Value) -> Result<f32, &'static str> {
@@ -435,9 +535,12 @@ fn parse_size_value(value: &Value) -> Result<f32, &'static str> {
         .ok_or("expected a number from 0 to 640")
 }
 
-/// `#RGB`, `#RRGGBB`, `#RRGGBBAA` or `rgba(r, g, b, a)` with `a` from 0 to 1.
+/// `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgba(r, g, b, a)` with `a` from 0 to 1, or `transparent`.
 pub(super) fn parse_color(text: &str) -> Option<Hsla> {
     let text = text.trim();
+    if text == "transparent" {
+        return Some(gpui::transparent_black());
+    }
     if let Some(hex) = text.strip_prefix('#') {
         return parse_hex(hex);
     }
@@ -490,10 +593,12 @@ fn hex(color: Hsla) -> String {
     }
 }
 
-/// Every token of `palette`, in the same layout as the built-in files.
+/// Every resolved token of `palette`, in the same layout as the built-in
+/// files: the full list a user can copy and edit.
 fn theme_json(name: &str, is_light: bool, palette: &Palette) -> String {
     let colors: Vec<String> = COLOR_TOKENS
         .iter()
+        .filter(|token| !palette.component_unset.contains(token))
         .filter_map(|token| {
             Some(format!(
                 "    \"{token}\": \"{}\"",
@@ -505,12 +610,24 @@ fn theme_json(name: &str, is_light: bool, palette: &Palette) -> String {
         .iter()
         .filter_map(|token| Some(format!("    \"{token}\": {}", palette.sizes.get(token)?)))
         .collect();
+    let fonts: Vec<String> = FONT_TOKENS
+        .iter()
+        .map(|token| {
+            let family = match (palette.fonts.get(token), *token) {
+                (Some(Some(family)), _) => family.as_str(),
+                (_, "ui.family") => super::DEFAULT_UI_FONT,
+                _ => super::DEFAULT_MONO_FONT,
+            };
+            format!("    \"{token}\": {}", Value::from(family))
+        })
+        .collect();
     let appearance = if is_light { "light" } else { "dark" };
     format!(
-        "{{\n  \"name\": {},\n  \"appearance\": \"{appearance}\",\n  \"colors\": {{\n{}\n  }},\n  \"sizes\": {{\n{}\n  }}\n}}\n",
+        "{{\n  \"name\": {},\n  \"appearance\": \"{appearance}\",\n  \"colors\": {{\n{}\n  }},\n  \"sizes\": {{\n{}\n  }},\n  \"fonts\": {{\n{}\n  }}\n}}\n",
         Value::from(name),
         colors.join(",\n"),
         sizes.join(",\n"),
+        fonts.join(",\n"),
     )
 }
 
@@ -556,7 +673,7 @@ pub fn export_current_theme(cx: &mut App) {
     } else {
         fallback.to_string()
     };
-    let palette = match library.build(&id, Translucency::uniform(1.)) {
+    let mut palette = match library.build(&id, Translucency::uniform(1.)) {
         Ok(palette) => palette,
         Err(error) => {
             tracing::error!(%error, "failed to export the theme");
@@ -566,6 +683,12 @@ pub fn export_current_theme(cx: &mut App) {
     let name = library
         .find(&id)
         .map_or(id.clone(), |theme| format!("{} (copy)", theme.name));
+    // The live theme holds gpui-component's own value of what the file leaves unset.
+    let mut live = gpui_component::theme::Theme::global(cx).colors.clone();
+    for (token, slot) in super::component_colors(&mut live) {
+        palette.set_color(token, *slot);
+    }
+    palette.component_unset.clear();
     let json = theme_json(&name, is_light, &palette);
     let Some(dir) = themes_dir() else {
         tracing::error!("no config directory, cannot export the theme");
@@ -659,6 +782,7 @@ pub(super) fn builtin_palette(id: &str) -> Palette {
 
 #[cfg(test)]
 mod tests {
+    use super::super::{Fallback, FALLBACKS};
     use super::*;
 
     fn rgba(color: Hsla) -> (u8, u8, u8, u8) {
@@ -699,6 +823,7 @@ mod tests {
             (10, 20, 30, 128)
         );
         assert_eq!(rgba(parse_color("rgba(0,0,0,0)").unwrap()), (0, 0, 0, 0));
+        assert_eq!(rgba(parse_color(" transparent ").unwrap()), (0, 0, 0, 0));
     }
 
     #[test]
@@ -732,25 +857,193 @@ mod tests {
         }
     }
 
+    fn has_fallback(token: &str) -> bool {
+        FALLBACKS.iter().any(|(derived, _)| *derived == token)
+    }
+
     #[test]
-    fn every_builtin_parses_cleanly_and_sets_every_token() {
+    fn every_builtin_parses_cleanly_and_resolves_every_token() {
+        let library = ThemeLibrary::default();
         for (id, text) in BUILTIN {
             let mut warnings = Vec::new();
-            let theme = parse_theme(id, id, text, &mut warnings).unwrap();
+            parse_theme(id, id, text, &mut warnings).unwrap();
             assert!(warnings.is_empty(), "{id}: {warnings:?}");
+            // A colour theme takes its sizes from its `base`.
+            let chain = library.chain(id).unwrap();
             for token in COLOR_TOKENS {
                 assert!(
-                    theme.colors.iter().any(|(set, _)| set == token),
+                    chain
+                        .iter()
+                        .any(|t| t.colors.iter().any(|(set, _)| set == token))
+                        || has_fallback(token),
                     "{id} lacks {token}"
                 );
             }
             for token in SIZE_TOKENS {
                 assert!(
-                    theme.sizes.iter().any(|(set, _)| set == token),
+                    chain
+                        .iter()
+                        .any(|t| t.sizes.iter().any(|(set, _)| set == token))
+                        || has_fallback(token),
                     "{id} lacks {token}"
                 );
             }
         }
+    }
+
+    #[test]
+    fn every_fallback_names_a_token_of_its_own_group() {
+        for (token, fallback) in FALLBACKS {
+            let is_color = COLOR_TOKENS.contains(token);
+            assert!(
+                is_color || SIZE_TOKENS.contains(token),
+                "{token} is not a token"
+            );
+            match fallback {
+                Fallback::Token(source) if is_color => {
+                    assert!(COLOR_TOKENS.contains(source), "{token} -> {source}")
+                }
+                Fallback::Token(source) => {
+                    assert!(SIZE_TOKENS.contains(source), "{token} -> {source}")
+                }
+                Fallback::Color(_) | Fallback::Component => assert!(is_color, "{token}"),
+                Fallback::Size(_) | Fallback::SizeByAppearance(..) => {
+                    assert!(!is_color, "{token}")
+                }
+            }
+        }
+    }
+
+    /// The new tokens resolve to what the code painted before they existed,
+    /// and the old ones keep the file's value.
+    #[test]
+    fn builtins_render_as_before() {
+        // The rest set the new tokens on purpose.
+        for (id, text) in &BUILTIN[..4] {
+            let theme = parse_theme(id, id, text, &mut Vec::new()).unwrap();
+            let palette = builtin_palette(id);
+            for (token, color) in &theme.colors {
+                assert_eq!(palette.color(token), Some(*color), "{id} {token}");
+            }
+            for (token, size) in &theme.sizes {
+                assert_eq!(palette.sizes.get(token), Some(*size), "{id} {token}");
+            }
+            for (token, fallback) in FALLBACKS {
+                if let Fallback::Token(source) = fallback {
+                    assert_eq!(palette.color(token), palette.color(source), "{id} {token}");
+                    assert_eq!(
+                        palette.sizes.get(token),
+                        palette.sizes.get(source),
+                        "{id} {token}"
+                    );
+                }
+            }
+            let sizes = palette.sizes;
+            assert_eq!(sizes.radius_button, sizes.radius_control);
+            assert_eq!(
+                (
+                    sizes.tabbar_height,
+                    sizes.statusbar_height,
+                    sizes.button_height
+                ),
+                (34., 24., 28.)
+            );
+            assert_eq!(
+                (sizes.sidebar_row_height, sizes.sidebar_row_height_compact),
+                (28., 24.)
+            );
+            assert_eq!(sizes.opacity_disabled, 50.);
+            let shadows = if theme.is_light {
+                (14., 8.)
+            } else {
+                (36., 22.)
+            };
+            assert_eq!(
+                (sizes.shadow_modal_opacity, sizes.shadow_float_opacity),
+                shadows
+            );
+            assert_eq!(
+                (sizes.shadow_modal_offset_y, sizes.shadow_modal_blur),
+                (8., 24.)
+            );
+            assert_eq!(
+                (sizes.shadow_float_offset_y, sizes.shadow_float_blur),
+                (2., 8.)
+            );
+            assert_eq!(rgba(palette.scrollbar_track), (0, 0, 0, 0));
+            assert_eq!(rgba(palette.tabbar_background), (0, 0, 0, 0));
+            assert_eq!(rgba(palette.statusbar_background), (0, 0, 0, 0));
+            assert_eq!(rgba(palette.terminal_cursor), (0, 0, 0, 0));
+            let component: Vec<&str> = FALLBACKS
+                .iter()
+                .filter(|(_, fallback)| matches!(fallback, Fallback::Component))
+                .map(|(token, _)| *token)
+                .collect();
+            assert_eq!(palette.component_unset, component, "{id}");
+            assert_eq!(palette.fonts.ui_family, None);
+            assert_eq!(palette.fonts.mono_family, None);
+        }
+    }
+
+    #[test]
+    fn an_old_theme_file_gets_new_tokens_from_its_own_colours() {
+        let library = library_with(&[(
+            "old",
+            r##"{"colors": {"accent": "#FF0000", "row.selected": "#00FF00"}, "sizes": {"radius.control": 3}}"##,
+        )]);
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        let old = library.build("old", Translucency::uniform(1.)).unwrap();
+        assert_eq!(rgba(old.focus_ring), (255, 0, 0, 255));
+        assert_eq!(rgba(old.tab_active_background), (0, 255, 0, 255));
+        assert_eq!(old.sizes.radius_button, 3.);
+        let glass = builtin_palette(DEFAULT_DARK);
+        assert_eq!(old.text, glass.text);
+        assert_eq!(old.tab_hover, glass.row_hover);
+    }
+
+    #[test]
+    fn new_tokens_and_fonts_override_their_fallback() {
+        let library = library_with(&[(
+            "new",
+            r##"{
+                "$schema": "https://example.com/flint-theme.json",
+                "colors": {"focus.ring": "transparent", "button.danger.background": "#FF0000"},
+                "sizes": {"tabbar.height": 40, "shadow.modal.opacity": 0},
+                "fonts": {"ui.family": " Inter ", "mono.family": "Menlo"}
+            }"##,
+        )]);
+        assert!(library.warnings.is_empty(), "{:?}", library.warnings);
+        let new = library.build("new", Translucency::uniform(1.)).unwrap();
+        assert_eq!(rgba(new.focus_ring), (0, 0, 0, 0));
+        assert_eq!(rgba(new.button_danger_background), (255, 0, 0, 255));
+        assert!(!new.component_unset.contains(&"button.danger.background"));
+        assert!(new.component_unset.contains(&"button.danger.hover"));
+        assert_eq!(new.sizes.tabbar_height, 40.);
+        assert_eq!(new.sizes.shadow_modal_opacity, 0.);
+        assert_eq!(new.fonts.ui_family.as_deref(), Some("Inter"));
+        assert_eq!(new.fonts.mono_family.as_deref(), Some("Menlo"));
+    }
+
+    #[test]
+    fn a_bad_new_token_is_only_a_warning() {
+        let library = library_with(&[(
+            "bad",
+            r##"{
+                "colors": {"focus.ring": "#12", "text": "#00FF00"},
+                "sizes": {"tabbar.height": 999},
+                "fonts": {"ui.family": 3, "mono.family": ""}
+            }"##,
+        )]);
+        let keys: Vec<&str> = library.warnings.iter().map(|w| w.key.as_str()).collect();
+        assert_eq!(
+            keys,
+            ["focus.ring", "tabbar.height", "ui.family", "mono.family"]
+        );
+        let bad = library.build("bad", Translucency::uniform(1.)).unwrap();
+        assert_eq!(rgba(bad.text), (0, 255, 0, 255));
+        assert_eq!(bad.focus_ring, bad.accent);
+        assert_eq!(bad.sizes.tabbar_height, 34.);
+        assert_eq!(bad.fonts.ui_family, None);
     }
 
     #[test]
@@ -839,11 +1132,19 @@ mod tests {
         let theme = parse_theme("copy", "copy.json", &json, &mut warnings).unwrap();
         assert!(warnings.is_empty(), "{warnings:?}");
         assert_eq!(theme.name, "Midnight \"copy\"");
-        assert_eq!(theme.colors.len(), COLOR_TOKENS.len());
+        assert_eq!(
+            theme.colors.len(),
+            COLOR_TOKENS.len() - palette.component_unset.len()
+        );
+        assert_eq!(theme.sizes.len(), SIZE_TOKENS.len());
+        assert_eq!(theme.fonts.len(), FONT_TOKENS.len());
         let mut library = ThemeLibrary::default();
         library.themes.push(theme);
         let back = library.build("copy", Translucency::uniform(1.)).unwrap();
-        for token in COLOR_TOKENS {
+        for token in COLOR_TOKENS
+            .iter()
+            .filter(|token| !palette.component_unset.contains(token))
+        {
             assert_eq!(
                 rgba(back.color(token).unwrap()),
                 rgba(palette.color(token).unwrap()),

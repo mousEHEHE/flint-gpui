@@ -3,6 +3,7 @@
 //! Lives next to `file_associations.json` so the app keeps one config folder.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -29,6 +30,8 @@ const MAX_SERVER_PANEL_WIDTH: f32 = 640.;
 /// How long a value must stay unchanged before it is written to disk.
 /// Holding the zoom shortcut or dragging an edge changes it many times a second.
 const SAVE_DELAY: Duration = Duration::from_millis(400);
+static SAVE_CHANGE: AtomicU64 = AtomicU64::new(0);
+static IS_SAVE_PENDING: AtomicBool = AtomicBool::new(false);
 
 /// Most hosts have vim. Minimal images often have only vi, which is a preset
 /// in the settings.
@@ -50,6 +53,28 @@ impl ThemePreference {
             ThemePreference::Dark => "Dark",
             ThemePreference::Light => "Light",
             ThemePreference::System => "System",
+        }
+    }
+}
+
+/// The Dock icon. Auto keeps the bundled one, which follows the macOS appearance.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AppIcon {
+    #[default]
+    Auto,
+    Graphite,
+    Night,
+    Light,
+}
+
+impl AppIcon {
+    pub fn label(self) -> &'static str {
+        match self {
+            AppIcon::Auto => "Auto",
+            AppIcon::Graphite => "Graphite",
+            AppIcon::Night => "Night",
+            AppIcon::Light => "Light",
         }
     }
 }
@@ -84,8 +109,8 @@ impl RememberUnlock {
     }
 }
 
-/// The terminal font. A fixed list keeps proportional fonts, which break the
-/// cell grid, out of the terminal.
+/// The terminal font when `terminal_font_family` is not set: the fixed list
+/// earlier builds offered.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TerminalFont {
@@ -105,20 +130,6 @@ pub enum TerminalFont {
 }
 
 impl TerminalFont {
-    pub const ALL: [TerminalFont; 11] = [
-        TerminalFont::CascadiaCode,
-        TerminalFont::Menlo,
-        TerminalFont::Monaco,
-        TerminalFont::JetBrainsMono,
-        TerminalFont::FiraCode,
-        TerminalFont::SourceCodePro,
-        TerminalFont::Hack,
-        TerminalFont::Consolas,
-        TerminalFont::DejaVuSansMono,
-        TerminalFont::UbuntuMono,
-        TerminalFont::LiberationMono,
-    ];
-
     /// The family name the system knows the font by. Also the label.
     pub fn family(self) -> &'static str {
         match self {
@@ -135,19 +146,49 @@ impl TerminalFont {
             TerminalFont::LiberationMono => "Liberation Mono",
         }
     }
+}
 
-    /// The fonts this machine can draw, out of `ALL`. `installed` is the
-    /// system's list of family names.
-    pub fn available(installed: &[String]) -> Vec<TerminalFont> {
-        Self::ALL
-            .into_iter()
-            .filter(|font| {
-                *font == TerminalFont::CascadiaCode
-                    || installed.iter().any(|name| name == font.family())
-            })
-            .collect()
+/// The cursor shape when the app running in the terminal does not ask for one.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalCursorShape {
+    #[default]
+    Block,
+    Bar,
+    Underline,
+}
+
+impl TerminalCursorShape {
+    pub const ALL: [TerminalCursorShape; 3] = [Self::Block, Self::Bar, Self::Underline];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Block => "Block",
+            Self::Bar => "Bar",
+            Self::Underline => "Underline",
+        }
     }
 }
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalBell {
+    /// The bell is ignored.
+    #[default]
+    Off,
+    /// A short flash on the terminal, and a dot on its tab when it is in the background.
+    Visual,
+}
+
+pub const TERMINAL_LINE_HEIGHTS: [f32; 7] = [1.0, 1.1, 1.2, 1.3, 1.4, 1.5, 1.6];
+const DEFAULT_TERMINAL_LINE_HEIGHT: f32 = 1.3;
+pub const TERMINAL_SCROLLBACK_LINES: [usize; 4] = [1_000, 10_000, 50_000, 100_000];
+const DEFAULT_TERMINAL_SCROLLBACK_LINES: usize = 10_000;
+pub const TERMINAL_PADDINGS: [f32; 6] = [0., 4., 8., 12., 16., 24.];
+const DEFAULT_TERMINAL_PADDING: f32 = 12.;
+/// 0 turns keepalive off.
+pub const TERMINAL_KEEPALIVE_SECS: [u64; 5] = [0, 10, 20, 30, 60];
+const DEFAULT_TERMINAL_KEEPALIVE_SECS: u64 = 20;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -341,6 +382,33 @@ pub struct Preferences {
     pub terminal_font: TerminalFont,
     #[serde(default, deserialize_with = "or_default")]
     pub terminal_scheme: TerminalScheme,
+    /// Any installed family; wins over `terminal_font` when set.
+    #[serde(default, deserialize_with = "or_default")]
+    pub terminal_font_family: Option<String>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub terminal_cursor_shape: TerminalCursorShape,
+    #[serde(default, deserialize_with = "or_default")]
+    pub is_terminal_cursor_blinking: bool,
+    /// Read the numbers below through their getters, which clamp a hand-edited value.
+    #[serde(
+        default = "default_terminal_line_height",
+        deserialize_with = "or_default"
+    )]
+    pub terminal_line_height: f32,
+    #[serde(
+        default = "default_terminal_scrollback_lines",
+        deserialize_with = "or_default"
+    )]
+    pub terminal_scrollback_lines: usize,
+    #[serde(default = "default_terminal_padding", deserialize_with = "or_default")]
+    pub terminal_padding: f32,
+    #[serde(default, deserialize_with = "or_default")]
+    pub terminal_bell: TerminalBell,
+    #[serde(
+        default = "default_terminal_keepalive_secs",
+        deserialize_with = "or_default"
+    )]
+    pub terminal_keepalive_secs: u64,
     /// Whole-interface zoom. `None` follows the display, see `theme::auto_ui_scale`.
     #[serde(default, deserialize_with = "or_default")]
     pub ui_scale: Option<f32>,
@@ -419,7 +487,7 @@ pub struct Preferences {
     #[serde(default)]
     pub is_sidebar_compact: bool,
     /// Distro icons in the sidebar in their brand colours, not one muted one.
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub is_sidebar_icons_colored: bool,
     #[serde(default = "default_true")]
     pub is_sidebar_groups_shown: bool,
@@ -433,12 +501,11 @@ pub struct Preferences {
     /// Selecting text in the terminal copies it.
     #[serde(default)]
     pub is_copy_on_select: bool,
-    /// The gradient from the sidebar into the content; off leaves the hairline.
-    #[serde(default = "default_true")]
-    pub is_soft_sidebar_edge: bool,
     /// Replaces the old relative `pane_translucency` key, which is ignored.
     #[serde(default, deserialize_with = "or_default")]
     pub pane_transparency: PaneTransparency,
+    #[serde(default, deserialize_with = "or_default")]
+    pub app_icon: AppIcon,
 }
 
 /// The strongest see-through a pane can be set to, in percent.
@@ -633,6 +700,30 @@ fn clamp_ui_font_size(size: f32) -> f32 {
     )
 }
 
+fn default_terminal_line_height() -> f32 {
+    DEFAULT_TERMINAL_LINE_HEIGHT
+}
+
+fn default_terminal_scrollback_lines() -> usize {
+    DEFAULT_TERMINAL_SCROLLBACK_LINES
+}
+
+fn default_terminal_padding() -> f32 {
+    DEFAULT_TERMINAL_PADDING
+}
+
+fn default_terminal_keepalive_secs() -> u64 {
+    DEFAULT_TERMINAL_KEEPALIVE_SECS
+}
+
+fn clamp_terminal_line_height(height: f32) -> f32 {
+    clamp_or_default(height, DEFAULT_TERMINAL_LINE_HEIGHT, 1.0, 1.6)
+}
+
+fn clamp_terminal_padding(padding: f32) -> f32 {
+    clamp_or_default(padding, DEFAULT_TERMINAL_PADDING, 0., 24.)
+}
+
 fn clamp_or_default(value: f32, default: f32, min: f32, max: f32) -> f32 {
     if !value.is_finite() {
         return default;
@@ -652,6 +743,14 @@ impl Default for Preferences {
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_font: TerminalFont::default(),
             terminal_scheme: TerminalScheme::default(),
+            terminal_font_family: None,
+            terminal_cursor_shape: TerminalCursorShape::default(),
+            is_terminal_cursor_blinking: false,
+            terminal_line_height: DEFAULT_TERMINAL_LINE_HEIGHT,
+            terminal_scrollback_lines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
+            terminal_padding: DEFAULT_TERMINAL_PADDING,
+            terminal_bell: TerminalBell::default(),
+            terminal_keepalive_secs: DEFAULT_TERMINAL_KEEPALIVE_SECS,
             ui_scale: None,
             ui_font_family: None,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
@@ -676,14 +775,14 @@ impl Default for Preferences {
             recent_hosts_limit: DEFAULT_RECENT_HOSTS_LIMIT,
             host_subtitle: HostSubtitle::default(),
             is_sidebar_compact: false,
-            is_sidebar_icons_colored: false,
+            is_sidebar_icons_colored: true,
             is_sidebar_groups_shown: true,
             is_sidebar_pinned_shown: true,
             is_feedback_button_shown: true,
             file_sort: Default::default(),
             is_copy_on_select: false,
-            is_soft_sidebar_edge: true,
             pane_transparency: PaneTransparency::default(),
+            app_icon: AppIcon::default(),
         }
     }
 }
@@ -760,9 +859,86 @@ impl Preferences {
             .unwrap_or_default()
     }
 
+    pub fn terminal_font_family(cx: &gpui::App) -> Option<String> {
+        cx.try_global::<Self>()
+            .and_then(|prefs| prefs.terminal_font_family.clone())
+            .filter(|family| !family.is_empty())
+    }
+
+    pub fn terminal_cursor_shape(cx: &gpui::App) -> TerminalCursorShape {
+        cx.try_global::<Self>()
+            .map(|prefs| prefs.terminal_cursor_shape)
+            .unwrap_or_default()
+    }
+
+    pub fn is_terminal_cursor_blinking(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.is_terminal_cursor_blinking)
+    }
+
+    /// Row height as a multiple of the font size.
+    pub fn terminal_line_height(cx: &gpui::App) -> f32 {
+        cx.try_global::<Self>()
+            .map_or(DEFAULT_TERMINAL_LINE_HEIGHT, |prefs| {
+                clamp_terminal_line_height(prefs.terminal_line_height)
+            })
+    }
+
+    /// Space in pixels between the terminal's edges and its text.
+    pub fn terminal_padding(cx: &gpui::App) -> f32 {
+        cx.try_global::<Self>()
+            .map_or(DEFAULT_TERMINAL_PADDING, |prefs| {
+                clamp_terminal_padding(prefs.terminal_padding)
+            })
+    }
+
+    pub fn terminal_scrollback_lines(cx: &gpui::App) -> usize {
+        cx.try_global::<Self>()
+            .map_or(DEFAULT_TERMINAL_SCROLLBACK_LINES, |prefs| {
+                prefs.clamped_scrollback_lines()
+            })
+    }
+
+    pub fn terminal_bell(cx: &gpui::App) -> TerminalBell {
+        cx.try_global::<Self>()
+            .map(|prefs| prefs.terminal_bell)
+            .unwrap_or_default()
+    }
+
+    /// 0 means keepalive is off.
+    pub fn terminal_keepalive_secs(cx: &gpui::App) -> u64 {
+        cx.try_global::<Self>()
+            .map_or(DEFAULT_TERMINAL_KEEPALIVE_SECS, |prefs| {
+                prefs.clamped_keepalive_secs()
+            })
+    }
+
+    fn clamped_scrollback_lines(&self) -> usize {
+        self.terminal_scrollback_lines.clamp(1_000, 100_000)
+    }
+
+    fn clamped_keepalive_secs(&self) -> u64 {
+        self.terminal_keepalive_secs.min(600)
+    }
+
+    /// flint-core reads these when it opens a terminal or a connection.
+    fn apply_to_core(&self) {
+        flint_core::term_emulator::set_scrollback_lines(self.clamped_scrollback_lines());
+        let keepalive = self.clamped_keepalive_secs();
+        flint_core::ssh::set_keepalive_interval(
+            (keepalive > 0).then(|| Duration::from_secs(keepalive)),
+        );
+    }
+
     pub fn terminal_scheme(cx: &gpui::App) -> TerminalScheme {
         cx.try_global::<Self>()
             .map(|prefs| prefs.terminal_scheme)
+            .unwrap_or_default()
+    }
+
+    pub fn app_icon(cx: &gpui::App) -> AppIcon {
+        cx.try_global::<Self>()
+            .map(|prefs| prefs.app_icon)
             .unwrap_or_default()
     }
 
@@ -775,11 +951,6 @@ impl Preferences {
     pub fn is_second_pane_shown(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|prefs| prefs.is_second_pane_shown)
-    }
-
-    pub fn is_soft_sidebar_edge(cx: &gpui::App) -> bool {
-        cx.try_global::<Self>()
-            .is_none_or(|prefs| prefs.is_soft_sidebar_edge)
     }
 
     pub fn pane_transparency(cx: &gpui::App) -> PaneTransparency {
@@ -917,7 +1088,7 @@ impl Preferences {
 
     pub fn is_sidebar_icons_colored(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
-            .is_some_and(|prefs| prefs.is_sidebar_icons_colored)
+            .is_none_or(|prefs| prefs.is_sidebar_icons_colored)
     }
 
     pub fn is_sidebar_groups_shown(cx: &gpui::App) -> bool {
@@ -935,8 +1106,6 @@ impl Preferences {
             .is_none_or(|prefs| prefs.is_feedback_button_shown)
     }
 
-    /// Change the preferences and write them to disk. The change has already
-    /// taken effect in memory, so a failed write is logged and not surfaced.
     pub fn file_sort(cx: &gpui::App) -> (FileSortKey, FileSortDir) {
         cx.try_global::<Self>()
             .map(|prefs| prefs.file_sort)
@@ -948,12 +1117,11 @@ impl Preferences {
             .is_some_and(|prefs| prefs.is_copy_on_select)
     }
 
+    /// Change the preferences now and write them to disk once they settle.
     pub fn update(cx: &mut gpui::App, change: impl FnOnce(&mut Self)) {
-        let prefs = cx.default_global::<Self>();
-        change(prefs);
-        if let Err(e) = prefs.save() {
-            tracing::warn!(?e, "failed to save preferences");
-        }
+        change(cx.default_global::<Self>());
+        cx.default_global::<Self>().apply_to_core();
+        Self::save_when_settled(cx);
     }
 
     /// Set the font size of every terminal. The write to disk waits until the
@@ -964,7 +1132,7 @@ impl Preferences {
             return;
         }
         cx.default_global::<Self>().terminal_font_size = size;
-        Self::save_when_settled(cx, move |prefs| prefs.terminal_font_size == size);
+        Self::save_when_settled(cx);
     }
 
     pub fn set_ui_font_size(size: f32, cx: &mut gpui::App) {
@@ -978,7 +1146,7 @@ impl Preferences {
             return;
         }
         cx.default_global::<Self>().sidebar_width = Some(width);
-        Self::save_when_settled(cx, move |prefs| prefs.sidebar_width == Some(width));
+        Self::save_when_settled(cx);
     }
 
     /// Back to the theme's width.
@@ -992,36 +1160,54 @@ impl Preferences {
             return;
         }
         cx.default_global::<Self>().server_panel_width = width;
-        Self::save_when_settled(cx, move |prefs| prefs.server_panel_width == width);
+        Self::save_when_settled(cx);
     }
 
-    /// Writes only if `is_unchanged` still holds after the delay, so a drag or
-    /// a held shortcut gives one write.
-    fn save_when_settled(cx: &mut gpui::App, is_unchanged: impl Fn(&Self) -> bool + 'static) {
+    /// Writes once no change came for `SAVE_DELAY`, so a drag, typing or a
+    /// held shortcut gives one write.
+    fn save_when_settled(cx: &mut gpui::App) {
+        let change = SAVE_CHANGE.fetch_add(1, Ordering::Relaxed) + 1;
+        IS_SAVE_PENDING.store(true, Ordering::Relaxed);
         cx.spawn(async move |cx| {
             cx.background_executor().timer(SAVE_DELAY).await;
-            cx.update(|cx| {
-                let Some(prefs) = cx.try_global::<Self>() else {
-                    return;
-                };
-                // A later change started its own timer and will do the write.
-                if !is_unchanged(prefs) {
-                    return;
-                }
-                // Written on the main thread like every other preference. A
-                // copy written from another thread could land after a newer
-                // save and put an old value back.
-                if let Err(e) = prefs.save() {
-                    tracing::warn!(?e, "failed to save preferences");
-                }
-            });
+            // A later change started its own timer and will do the write.
+            if SAVE_CHANGE.load(Ordering::Relaxed) == change {
+                cx.update(Self::flush);
+            }
+        })
+        .detach();
+    }
+
+    /// Writes a change that is still waiting for its delay. Written on the
+    /// main thread: a copy written from another thread could land after a
+    /// newer save and put an old value back.
+    pub fn flush(cx: &mut gpui::App) {
+        if !IS_SAVE_PENDING.swap(false, Ordering::Relaxed) {
+            return;
+        }
+        let Some(prefs) = cx.try_global::<Self>() else {
+            return;
+        };
+        if let Err(e) = prefs.save() {
+            tracing::warn!(?e, "failed to save preferences");
+        }
+    }
+
+    pub fn flush_on_quit(cx: &mut gpui::App) {
+        cx.on_app_quit(|cx| {
+            Self::flush(cx);
+            async {}
         })
         .detach();
     }
 
     pub fn load_or_default() -> Self {
         match Self::path() {
-            Some(path) => Self::load_from(&path),
+            Some(path) => {
+                let prefs = Self::load_from(&path);
+                prefs.apply_to_core();
+                prefs
+            }
             None => {
                 tracing::warn!("no config directory, using default preferences");
                 Self::default()
@@ -1078,10 +1264,52 @@ impl Preferences {
     }
 
     /// `None` when the OS gives no config directory, as in some sandboxes.
-    fn path() -> Option<PathBuf> {
+    pub fn path() -> Option<PathBuf> {
         Some(dirs::config_dir()?.join("Flint").join("preferences.json"))
     }
+
+    /// The settings as a file for another computer, without `LOCAL_ONLY`.
+    pub fn export_json(&self) -> serde_json::Result<Vec<u8>> {
+        let mut file = serde_json::to_value(self)?;
+        if let Some(fields) = file.as_object_mut() {
+            for key in LOCAL_ONLY {
+                fields.remove(key);
+            }
+        }
+        serde_json::to_vec_pretty(&file)
+    }
+
+    /// The settings of an exported file, read like the file at startup, with
+    /// `LOCAL_ONLY` kept from `current`.
+    pub fn import_json(current: &Self, data: &[u8]) -> anyhow::Result<Self> {
+        let file: serde_json::Value = serde_json::from_slice(data)?;
+        let known = serde_json::to_value(Self::default())?;
+        let is_settings = file.as_object().is_some_and(|fields| {
+            fields
+                .keys()
+                .any(|key| known.get(key).is_some() && !LOCAL_ONLY.contains(&key.as_str()))
+        });
+        anyhow::ensure!(is_settings, "this is not a flint settings file");
+        let imported: Self = serde_json::from_value(file)?;
+        Ok(Self {
+            update_checks: current.update_checks,
+            has_account: current.has_account,
+            is_touch_id_enabled: current.is_touch_id_enabled,
+            remember_unlock: current.remember_unlock,
+            pinned_hosts: current.pinned_hosts.clone(),
+            ..imported
+        })
+    }
 }
+
+/// Fields that belong to this computer and its vault, never exported or imported.
+const LOCAL_ONLY: [&str; 5] = [
+    "update_checks",
+    "has_account",
+    "is_touch_id_enabled",
+    "remember_unlock",
+    "pinned_hosts",
+];
 
 /// `id` takes the place of `onto`: dragged down it lands after `onto`, up before it.
 fn move_pin(pins: &mut Vec<uuid::Uuid>, id: uuid::Uuid, onto: uuid::Uuid) {
@@ -1112,6 +1340,12 @@ mod tests {
     }
 
     #[test]
+    fn missing_app_icon_loads_as_auto() {
+        let old: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(old.app_icon, AppIcon::Auto);
+    }
+
+    #[test]
     fn missing_and_unknown_fields_fall_back_to_dark() {
         let empty: Preferences = serde_json::from_str("{}").unwrap();
         assert_eq!(empty.theme, ThemePreference::Dark);
@@ -1124,14 +1358,15 @@ mod tests {
     #[test]
     fn appearance_extras_default_on_and_load_from_old_files() {
         let fresh = Preferences::default();
-        assert!(fresh.is_soft_sidebar_edge);
         assert_eq!(fresh.pane_transparency, PaneTransparency::default());
         assert!(!fresh.pane_transparency.is_any_set());
 
-        let old: Preferences =
-            serde_json::from_str(r#"{"theme":"light","translucency":40}"#).unwrap();
+        // `is_soft_sidebar_edge` is a removed key; old files must still load.
+        let old: Preferences = serde_json::from_str(
+            r#"{"theme":"light","translucency":40,"is_soft_sidebar_edge":false}"#,
+        )
+        .unwrap();
         assert_eq!(old.translucency, 40);
-        assert!(old.is_soft_sidebar_edge);
         assert_eq!(old.pane_transparency, PaneTransparency::default());
 
         let old_default: Preferences = serde_json::from_str(
@@ -1374,7 +1609,7 @@ mod tests {
         assert_eq!(old.recent_hosts_limit, 6);
         assert_eq!(old.host_subtitle, HostSubtitle::LastOpened);
         assert!(!old.is_sidebar_compact);
-        assert!(!old.is_sidebar_icons_colored);
+        assert!(old.is_sidebar_icons_colored);
         assert!(old.is_sidebar_groups_shown);
         assert!(old.is_sidebar_pinned_shown);
         assert!(old.is_feedback_button_shown);
@@ -1386,7 +1621,7 @@ mod tests {
             recent_hosts_limit: 10,
             host_subtitle: HostSubtitle::UserAtHost,
             is_sidebar_compact: true,
-            is_sidebar_icons_colored: true,
+            is_sidebar_icons_colored: false,
             is_feedback_button_shown: false,
             ..Preferences::default()
         };
@@ -1397,7 +1632,7 @@ mod tests {
         assert_eq!(back.recent_hosts_limit, 10);
         assert_eq!(back.host_subtitle, HostSubtitle::UserAtHost);
         assert!(back.is_sidebar_compact);
-        assert!(back.is_sidebar_icons_colored);
+        assert!(!back.is_sidebar_icons_colored);
         assert!(!back.is_feedback_button_shown);
     }
 
@@ -1573,6 +1808,31 @@ mod tests {
     }
 
     #[test]
+    fn new_terminal_settings_default_to_old_behaviour_and_clamp() {
+        let old: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert_eq!(old.terminal_font_family, None);
+        assert_eq!(old.terminal_cursor_shape, TerminalCursorShape::Block);
+        assert!(!old.is_terminal_cursor_blinking);
+        assert_eq!(old.terminal_line_height, 1.3);
+        assert_eq!(old.terminal_scrollback_lines, 10_000);
+        assert_eq!(old.terminal_padding, 12.);
+        assert_eq!(old.terminal_bell, TerminalBell::Off);
+        assert_eq!(old.terminal_keepalive_secs, 20);
+
+        let edited: Preferences = serde_json::from_str(
+            r#"{"theme":"light","terminal_cursor_shape":"later","terminal_line_height":9,"terminal_padding":-5,"terminal_scrollback_lines":7,"terminal_keepalive_secs":99999}"#,
+        )
+        .unwrap();
+        assert_eq!(edited.theme, ThemePreference::Light);
+        assert_eq!(edited.terminal_cursor_shape, TerminalCursorShape::Block);
+        assert_eq!(clamp_terminal_line_height(edited.terminal_line_height), 1.6);
+        assert_eq!(clamp_terminal_line_height(f32::NAN), 1.3);
+        assert_eq!(clamp_terminal_padding(edited.terminal_padding), 0.);
+        assert_eq!(edited.clamped_scrollback_lines(), 1_000);
+        assert_eq!(edited.clamped_keepalive_secs(), 600);
+    }
+
+    #[test]
     fn terminal_font_size_is_clamped_to_a_usable_range() {
         assert_eq!(clamp_terminal_font_size(14.0), 14.0);
         assert_eq!(clamp_terminal_font_size(0.0), MIN_TERMINAL_FONT_SIZE);
@@ -1609,32 +1869,13 @@ mod tests {
     }
 
     #[test]
-    fn every_terminal_font_and_scheme_is_listed_once() {
-        for (ix, font) in TerminalFont::ALL.iter().enumerate() {
-            assert!(
-                !TerminalFont::ALL[..ix].contains(font),
-                "{font:?} listed twice"
-            );
-        }
+    fn every_terminal_scheme_is_listed_once() {
         for (ix, scheme) in TerminalScheme::ALL.iter().enumerate() {
             assert!(
                 !TerminalScheme::ALL[..ix].contains(scheme),
                 "{scheme:?} listed twice"
             );
         }
-    }
-
-    #[test]
-    fn available_fonts_keep_the_bundled_one_and_drop_missing_ones() {
-        let installed = vec!["Menlo".to_string(), "Helvetica".to_string()];
-        assert_eq!(
-            TerminalFont::available(&installed),
-            vec![TerminalFont::CascadiaCode, TerminalFont::Menlo]
-        );
-        assert_eq!(
-            TerminalFont::available(&[]),
-            vec![TerminalFont::CascadiaCode]
-        );
     }
 
     #[test]
@@ -1651,5 +1892,65 @@ mod tests {
         let path = dir.path().join("preferences.json");
         std::fs::write(&path, r#"{"theme":"system"}"#).unwrap();
         assert_eq!(Preferences::load_from(&path).theme, ThemePreference::System);
+    }
+
+    #[test]
+    fn export_leaves_out_account_and_vault_state() {
+        let prefs = Preferences {
+            has_account: true,
+            is_touch_id_enabled: true,
+            pinned_hosts: vec![uuid::Uuid::nil()],
+            ..Preferences::default()
+        };
+        let file: serde_json::Value =
+            serde_json::from_slice(&prefs.export_json().unwrap()).unwrap();
+        for key in LOCAL_ONLY {
+            assert!(file.get(key).is_none(), "{key} was exported");
+        }
+        assert!(file.get("theme").is_some());
+    }
+
+    #[test]
+    fn import_keeps_local_state_and_clamps_like_loading() {
+        let current = Preferences {
+            has_account: true,
+            is_touch_id_enabled: true,
+            remember_unlock: RememberUnlock::Day,
+            update_checks: Some(UpdateChecks::Manual),
+            pinned_hosts: vec![uuid::Uuid::nil()],
+            ..Preferences::default()
+        };
+        let file = br#"{
+            "theme": "light",
+            "translucency": 250,
+            "terminal_scheme": "no-such-scheme",
+            "has_account": false,
+            "is_touch_id_enabled": false,
+            "remember_unlock": "never",
+            "update_checks": "on_start",
+            "pinned_hosts": []
+        }"#;
+        let imported = Preferences::import_json(&current, file).unwrap();
+        assert_eq!(imported.theme, ThemePreference::Light);
+        assert_eq!(imported.translucency, 100);
+        assert_eq!(imported.terminal_scheme, TerminalScheme::default());
+        assert!(imported.has_account);
+        assert!(imported.is_touch_id_enabled);
+        assert_eq!(imported.remember_unlock, RememberUnlock::Day);
+        assert_eq!(imported.update_checks, Some(UpdateChecks::Manual));
+        assert_eq!(imported.pinned_hosts, vec![uuid::Uuid::nil()]);
+    }
+
+    #[test]
+    fn import_refuses_files_that_are_not_settings() {
+        let current = Preferences::default();
+        for file in [
+            &b"not json"[..],
+            b"[1, 2]",
+            b"{}",
+            br#"{"has_account": true}"#,
+        ] {
+            assert!(Preferences::import_json(&current, file).is_err());
+        }
     }
 }

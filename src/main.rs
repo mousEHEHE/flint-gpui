@@ -9,6 +9,7 @@ use gpui::{
 use gpui_component::{theme::ThemeMode, Root};
 
 mod app_discovery;
+mod app_icon;
 mod assets;
 mod authorized_keys;
 mod avatar;
@@ -80,6 +81,7 @@ fn main() {
             crate::ui::keymap::apply(cx);
             theme::init(cx);
             theme::apply_preference(theme_preference, None, cx);
+            crate::app_icon::apply(cx);
 
             let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
             cx.open_window(

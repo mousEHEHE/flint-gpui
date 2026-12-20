@@ -106,7 +106,6 @@
     "inspector.width": 344,
     "form.width": 420,
     "radius.dialog": 12,
-    "radius.menu": 10,
-    "seam.fade.width": 24
+    "radius.menu": 10
   }
 }

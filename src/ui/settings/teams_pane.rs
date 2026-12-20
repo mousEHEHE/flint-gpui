@@ -1239,7 +1239,7 @@ impl TeamsPane {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .font_family(mono),
+                            .font_family(mono.clone()),
                     )
                     .child(copy)
                     .child(revoke)
