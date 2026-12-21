@@ -20,6 +20,7 @@ use crate::connection::Connection;
 use crate::file_associations::{FileAssociations, SharedFileAssociations};
 use crate::open_tabs::OpenTabs;
 use crate::preferences::Preferences;
+use crate::settings_sync::{self, Decision};
 use crate::ssh::{AuthCredential, ForwardState, SshRoute, TransferOutcome};
 use crate::ssh_target::{find_saved_host, find_saved_jump_host, SshTarget};
 use crate::ui::app_menu::{About, SendFeedback, ShowShortcuts};
@@ -51,7 +52,7 @@ use crate::ui::window_chrome;
 use crate::ui::{dialog_chrome, VaultState, DIALOG_NARROW, DIALOG_WIDE};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::ui::{resize_edge, ResizeEdge};
-use crate::vault::{AuthMethod, ServerEntry};
+use crate::vault::{AuthMethod, ServerEntry, SettingsState};
 use flint_core::route::{self, CredentialIssue};
 
 actions!(
@@ -115,6 +116,9 @@ const VAULT_SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 /// Tags the "Deleted · Undo" toast, one per delete.
 struct HostDeleteToast;
 
+/// Tags the "Settings changed on …" banner, so a newer version replaces it.
+struct SyncedSettingsToast;
+
 /// What a connect that may first ask for a key passphrase is for.
 #[derive(Clone)]
 enum ConnectIntent {
@@ -157,6 +161,8 @@ pub struct AppView {
     /// The tabs of the last run. They need the vault, so they open on the
     /// first unlock; until then the file must not be written over.
     tabs_owed_after_unlock: Option<OpenTabs>,
+    /// The synced settings version the banner shows, so it is not pushed again.
+    offered_settings_version: Option<Uuid>,
     status: String,
     status_clear_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
@@ -183,6 +189,11 @@ impl AppView {
 
         cx.observe(&vault_state, |this, _, cx| this.follow_renamed_hosts(cx))
             .detach();
+        // Runs after an unlock and after a sync round that changed the vault.
+        cx.observe_in(&vault_state, window, |this, _, window, cx| {
+            this.follow_synced_settings(window, cx)
+        })
+        .detach();
         // The title bar shows the update mark.
         cx.observe(&UpdateService::global(cx), |_, _, cx| cx.notify())
             .detach();
@@ -343,6 +354,7 @@ impl AppView {
             sessions_owed_reconnect: Vec::new(),
             picker_owed_after_unlock: None,
             tabs_owed_after_unlock: Some(OpenTabs::load()),
+            offered_settings_version: None,
             status: String::new(),
             status_clear_task: None,
             window_handle: window.window_handle(),
@@ -1398,6 +1410,62 @@ impl AppView {
         });
         self.servers_view
             .update(cx, |s, cx| s.set_connected_ids(connected_ids, cx));
+    }
+
+    /// Settings edited on another device: applied, offered in a banner, or only noted.
+    fn follow_synced_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(remote) = self
+            .vault_state
+            .read(cx)
+            .manager()
+            .map(|vault| vault.synced_settings().cloned())
+        else {
+            return;
+        };
+        let own_device = settings_sync::own_device_id(cx);
+        let prefs = cx.global::<Preferences>();
+        let is_local_default = settings_sync::portable_json(prefs)
+            == settings_sync::portable_json(&Preferences::default());
+        let decision = settings_sync::decide(
+            remote.as_ref(),
+            own_device,
+            prefs.applied_settings_version,
+            prefs.is_settings_auto_applied,
+            is_local_default,
+            |remote| {
+                settings_sync::changed_labels(
+                    prefs,
+                    &remote.json,
+                    settings_sync::is_same_os(remote),
+                    settings_sync::font_check(cx),
+                )
+            },
+        );
+        let Some(remote) = remote else {
+            if decision == Decision::Seed {
+                SyncService::global(cx).update(cx, |service, cx| service.seed_settings(cx));
+            }
+            return;
+        };
+        match decision {
+            Decision::Nothing | Decision::Seed => {}
+            Decision::MarkApplied => settings_sync::mark_applied(remote.version, cx),
+            Decision::ApplySilently => {
+                tracing::info!(device = %remote.device_name, "applying settings from another device");
+                apply_synced_settings(&remote, window, cx);
+            }
+            Decision::Offer {
+                device_name,
+                labels,
+            } => {
+                if self.offered_settings_version == Some(remote.version) {
+                    return;
+                }
+                self.offered_settings_version = Some(remote.version);
+                let message = format!("Settings changed on {device_name}: {}", labels.join(", "));
+                show_synced_settings_toast(message, remote, window, cx);
+            }
+        }
     }
 
     /// A host whose team vault was lost goes on under a new id. Move the
@@ -3527,6 +3595,52 @@ fn answer_conflict(
     if let Some(browser) = session.read(cx).browser.clone() {
         browser.update(cx, |browser, cx| answer(browser, local.to_path_buf(), cx));
     }
+}
+
+fn apply_synced_settings(remote: &SettingsState, window: &mut Window, cx: &mut App) {
+    SyncService::global(cx).update(cx, |service, cx| service.take_synced_settings(remote, cx));
+    crate::ui::keymap::apply(cx);
+    crate::ui::settings::apply_appearance(window, cx);
+}
+
+/// Stays until answered. "Not now" and closing both skip this version for good.
+fn show_synced_settings_toast(
+    message: String,
+    remote: SettingsState,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let version = remote.version;
+    let toast = Notification::new()
+        .message(message)
+        .id::<SyncedSettingsToast>()
+        .autohide(false)
+        .content(move |_, _, cx| {
+            let remote = remote.clone();
+            h_flex()
+                .gap_2()
+                .mt_2()
+                .child(
+                    Button::new("synced-settings-apply")
+                        .small()
+                        .primary()
+                        .child("Apply")
+                        .on_click(cx.listener(move |note, _, window, cx| {
+                            apply_synced_settings(&remote, window, cx);
+                            note.dismiss(window, cx);
+                        })),
+                )
+                .child(
+                    Button::new("synced-settings-skip")
+                        .small()
+                        .ghost()
+                        .child("Not now")
+                        .on_click(cx.listener(|note, _, window, cx| note.dismiss(window, cx))),
+                )
+                .into_any_element()
+        })
+        .on_close(move |_, cx| settings_sync::mark_applied(version, cx));
+    window.push_notification(toast, cx);
 }
 
 #[cfg(test)]

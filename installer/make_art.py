@@ -13,6 +13,8 @@ from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 ICON = Image.open(ROOT / "assets/app-icon/icon.png").convert("RGBA")
+# the Dock-style one, with the macOS margin around the tile
+MAC_ICON = Image.open(ROOT / "assets/app-icon/icon@2x.png").convert("RGBA")
 FONT = ROOT / "assets/fonts/CascadiaCode.ttf"
 WINDOWS = ROOT / "installer/windows/art"
 MACOS = ROOT / "installer/macos/art"
@@ -108,8 +110,8 @@ def icns(path):
         iconset = Path(tmp) / "Flint.iconset"
         iconset.mkdir()
         for size in (16, 32, 128, 256, 512):
-            ICON.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{size}x{size}.png")
-            ICON.resize((size * 2, size * 2), Image.LANCZOS).save(iconset / f"icon_{size}x{size}@2x.png")
+            MAC_ICON.resize((size, size), Image.LANCZOS).save(iconset / f"icon_{size}x{size}.png")
+            MAC_ICON.resize((size * 2, size * 2), Image.LANCZOS).save(iconset / f"icon_{size}x{size}@2x.png")
         subprocess.run(["iconutil", "-c", "icns", "-o", str(path), str(iconset)], check=True)
 
 

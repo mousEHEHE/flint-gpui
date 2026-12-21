@@ -194,6 +194,22 @@ impl SettingsView {
                         .pb(rems_from_px(10.))
                 }))
                 .into_any_element(),
+            row(
+                "Apply settings from other devices automatically",
+                Some(
+                    "With sync on, the theme, fonts, terminal and shortcuts follow you. Off, \
+                     flint asks first."
+                        .into(),
+                ),
+                controls::switch(
+                    "settings-auto-apply",
+                    cx.global::<Preferences>().is_settings_auto_applied,
+                    |is_on, _, cx| {
+                        Preferences::update(cx, |prefs| prefs.is_settings_auto_applied = is_on)
+                    },
+                ),
+            )
+            .into_any_element(),
         ]
     }
 

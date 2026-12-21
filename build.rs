@@ -98,7 +98,7 @@ fn embed_windows_icon() {
         .expect("build.rs: failed to compile windows resource");
 }
 
-/// icon.png is a few pixels off square. Resizing it as it is would stretch
+/// icon.png may be a few pixels off square. Resizing it as it is would stretch
 /// it, so it goes onto a transparent square first.
 #[cfg(windows)]
 fn pad_to_square(source: &image::RgbaImage) -> image::RgbaImage {

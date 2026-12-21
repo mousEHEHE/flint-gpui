@@ -41,7 +41,7 @@ impl SettingsView {
         if mode != ThemePreference::Dark {
             theme_rows.push(self.render_theme_grid(true, cx).into_any_element());
         }
-        if cfg!(target_os = "macos") {
+        if cfg!(any(target_os = "macos", windows)) {
             let icons = with_reset(
                 "app-icon-reset",
                 is_modified(cx, |p| p.app_icon),
@@ -56,7 +56,7 @@ impl SettingsView {
             theme_rows.push(
                 row(
                     "App icon",
-                    Some("Auto follows the macOS appearance".into()),
+                    Some("Auto follows the light or dark mode".into()),
                     icons,
                 )
                 .into_any_element(),
@@ -272,7 +272,15 @@ impl SettingsView {
             .clone()
             .unwrap_or_default()
             .into();
-        let ui_items = font_choices("System default", None, &fonts);
+        let ui_items = font_choices(
+            if cfg!(target_os = "macos") {
+                "System default"
+            } else {
+                "Inter (default)"
+            },
+            None,
+            &fonts,
+        );
         self.ui_font_select.sync(ui_items, &ui_current, window, cx);
 
         let data_current: SharedString = cx
@@ -577,7 +585,7 @@ fn reset_appearance(window: &mut Window, cx: &mut App) {
 }
 
 /// Repaints after many appearance settings changed at once.
-pub(super) fn apply_appearance(window: &mut Window, cx: &mut App) {
+pub(crate) fn apply_appearance(window: &mut Window, cx: &mut App) {
     crate::theme::apply_fonts(cx);
     let theme = cx.global::<Preferences>().theme;
     crate::theme::apply_preference(theme, Some(window), cx);

@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use gpui::{App, AppContext as _, Context, Entity, Global};
+use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use secrecy::SecretString;
 use uuid::Uuid;
 
@@ -19,14 +19,18 @@ use crate::account::flow::{
 use crate::account::team::{self, TeamError, TeamKeys};
 use crate::account::{self, AccountError, Api, GitHubStep, OAuthError};
 use crate::avatar;
+use crate::preferences::Preferences;
+use crate::settings_sync;
 use crate::ui::VaultState;
 use crate::vault::sync::{
     AdoptedAccount, InviteSecret, PendingJoin, Registration, TeamContext, TeamUpdate,
 };
-use crate::vault::{RecoveryPhrase, VaultError, VaultManager};
+use crate::vault::{RecoveryPhrase, SettingsState, SidebarLayout, VaultError, VaultManager};
 
 /// How often the vault is checked for edits to send.
 const TICK: Duration = Duration::from_secs(20);
+/// A slider drag or a run of clicks in Settings goes up as one settings version.
+const SETTINGS_SEND_DELAY: Duration = Duration::from_secs(2);
 /// How often the server is asked for changes when nothing was edited here.
 const PULL_INTERVAL: Duration = Duration::from_secs(120);
 /// How long to leave the server alone after a failed round.
@@ -89,6 +93,11 @@ pub struct SyncService {
     /// People waiting to be let into a team, by team. Each was checked
     /// against the secret of an invite link made on this device.
     pub join_requests: BTreeMap<Uuid, Vec<(Uuid, JoinRequest)>>,
+    /// The sidebar layout the preferences and the vault last agreed on.
+    sidebar_seen: SidebarLayout,
+    /// The synced settings, as portable JSON, that the preferences and the vault last agreed on.
+    settings_seen: String,
+    settings_send_task: Option<Task<()>>,
 }
 
 /// Something the user asked to do with a team.
@@ -200,6 +209,8 @@ impl SyncService {
 
     fn new(vault_state: Entity<VaultState>, cx: &mut Context<Self>) -> Self {
         cx.observe(&vault_state, |this, vault_state, cx| {
+            this.follow_vault_sidebar(cx);
+            this.send_settings_soon(cx);
             this.refresh_avatar(cx);
             let is_unlocked = vault_state.read(cx).manager().is_some();
             let just_unlocked = is_unlocked && !this.was_unlocked;
@@ -229,6 +240,11 @@ impl SyncService {
                 }
                 None => this.refresh_all(cx),
             }
+        })
+        .detach();
+        cx.observe_global::<Preferences>(|this, cx| {
+            this.send_sidebar_layout(cx);
+            this.send_settings_soon(cx);
         })
         .detach();
 
@@ -265,6 +281,118 @@ impl SyncService {
             team_error: None,
             team_notice: None,
             join_requests: BTreeMap::new(),
+            sidebar_seen: preferred_sidebar_layout(cx),
+            settings_seen: preferred_settings_json(cx),
+            settings_send_task: None,
+        }
+    }
+
+    /// A settings edit here goes to the other devices once it settles.
+    fn send_settings_soon(&mut self, cx: &mut Context<Self>) {
+        if preferred_settings_json(cx) == self.settings_seen {
+            return;
+        }
+        self.settings_send_task = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SETTINGS_SEND_DELAY).await;
+            this.update(cx, |this, cx| this.send_settings(false, cx))
+                .ok();
+        }));
+    }
+
+    /// Puts this device's settings into the vault as a new version. A seed only fills an empty
+    /// slot and dates itself 0, so any edit on another device wins over it.
+    fn send_settings(&mut self, is_seed: bool, cx: &mut Context<Self>) {
+        let json = preferred_settings_json(cx);
+        // Since the timer started, a version from another device was applied.
+        if json == self.settings_seen && !is_seed {
+            return;
+        }
+        let updated_at = if is_seed {
+            0
+        } else {
+            crate::ui::sidebar::unix_now()
+        };
+        let device_id = settings_sync::own_device_id(cx);
+        let state = settings_sync::state_of(cx.global::<Preferences>(), device_id, updated_at);
+        let version = state.version;
+        // Locked: the unlock sends it.
+        let is_sent = self.vault_state.update(cx, |vault_state, _| {
+            let vault = vault_state.manager_mut()?;
+            if is_seed {
+                vault.seed_synced_settings(state);
+            } else {
+                vault.set_synced_settings(state);
+            }
+            Some(())
+        });
+        if is_sent.is_some() {
+            self.settings_seen = json;
+            settings_sync::mark_applied(version, cx);
+        }
+    }
+
+    /// No device has uploaded settings yet: this one's go up, losing to any later edit.
+    pub fn seed_settings(&mut self, cx: &mut Context<Self>) {
+        self.send_settings(true, cx);
+    }
+
+    /// Applies another device's settings here without sending them back as an edit of ours.
+    pub fn take_synced_settings(&mut self, remote: &SettingsState, cx: &mut Context<Self>) {
+        let applied = settings_sync::apply_portable(
+            cx.global::<Preferences>(),
+            &remote.json,
+            settings_sync::is_same_os(remote),
+            settings_sync::font_check(cx),
+        );
+        self.settings_seen = settings_sync::portable_json(&applied);
+        let version = remote.version;
+        Preferences::update(cx, |prefs| {
+            *prefs = applied;
+            prefs.applied_settings_version = Some(version);
+        });
+    }
+
+    /// A sidebar edit here goes into the vault, and from there to the other devices.
+    fn send_sidebar_layout(&mut self, cx: &mut Context<Self>) {
+        let layout = preferred_sidebar_layout(cx);
+        if layout == self.sidebar_seen {
+            return;
+        }
+        // Locked: `follow_vault_sidebar` sends it after the unlock.
+        let is_sent = self.vault_state.update(cx, |vault_state, _| {
+            let vault = vault_state.manager_mut()?;
+            vault.set_sidebar_layout(layout.clone());
+            Some(())
+        });
+        if is_sent.is_some() {
+            self.sidebar_seen = layout;
+        }
+    }
+
+    /// A layout pulled from another device goes into the preferences. The first unlock after
+    /// an upgrade seeds the vault with the layout this device had.
+    fn follow_vault_sidebar(&mut self, cx: &mut Context<Self>) {
+        let preferred = preferred_sidebar_layout(cx);
+        let Some(vault) = self.vault_state.read(cx).manager() else {
+            return;
+        };
+        match vault.sidebar_layout().cloned() {
+            Some(synced) if synced != self.sidebar_seen => {
+                self.sidebar_seen = synced.clone();
+                if synced != preferred {
+                    Preferences::update(cx, |prefs| prefs.set_sidebar_layout(&synced));
+                }
+            }
+            Some(_) => self.send_sidebar_layout(cx),
+            None if preferred != Preferences::default().sidebar_layout() => {
+                self.sidebar_seen = preferred.clone();
+                self.vault_state.update(cx, |vault_state, _| {
+                    if let Some(vault) = vault_state.manager_mut() {
+                        vault.seed_sidebar_layout(preferred);
+                    }
+                });
+            }
+            None => {}
         }
     }
 
@@ -1043,6 +1171,20 @@ fn run_team_action(
         }
     };
     Ok((keys, done))
+}
+
+fn preferred_settings_json(cx: &App) -> String {
+    cx.try_global::<Preferences>().map_or_else(
+        || settings_sync::portable_json(&Preferences::default()),
+        settings_sync::portable_json,
+    )
+}
+
+fn preferred_sidebar_layout(cx: &App) -> SidebarLayout {
+    cx.try_global::<Preferences>().map_or_else(
+        || Preferences::default().sidebar_layout(),
+        Preferences::sidebar_layout,
+    )
 }
 
 /// The rounds left after a round that worked, and whether another runs now.

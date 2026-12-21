@@ -11,7 +11,7 @@ publish = false
 [package.metadata.bundle]
 name = "Flint"
 identifier = "com.mouse.flint"
-icon = ["assets/app-icon/icon@2x.png", "assets/app-icon/icon_512.png"]
+icon = ["assets/app-icon/icon@2x.png", "assets/app-icon/graphite.png"]
 category = "public.app-category.developer-tools"
 osx_minimum_system_version = "12.0"
 
@@ -63,7 +63,7 @@ objc2-local-authentication = { version = "0.3", default-features = false, featur
 
 [target.'cfg(windows)'.dependencies]
 # Windows Hello unlock (UserConsentVerifier) and the vault keys in Credential Manager.
-windows = { version = "0.54", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security_Credentials", "Foundation", "Security_Credentials_UI", "Win32_System_WinRT"] }
+windows = { version = "0.54", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security_Credentials", "Foundation", "Security_Credentials_UI", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
 raw-window-handle = "0.6"
 winreg = "0.52"
 # Termius local import (Windows only): NaCl secretbox field decryption and

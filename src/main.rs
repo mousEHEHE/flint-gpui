@@ -23,6 +23,7 @@ mod preferences;
 mod release_message;
 mod self_update;
 mod server_stats;
+mod settings_sync;
 // Reads the Termius app's local database. Only Windows stores the vault key
 // in a form flint can use; on macOS and Linux a signed-in Termius encrypts its
 // hosts with an account key that is not kept locally, so the feature is
@@ -57,6 +58,10 @@ fn main() {
                 "fonts/CascadiaCode.ttf",
                 "fonts/FlintMono.ttf",
                 "fonts/CaskaydiaMonoNerdFontMono.ttf",
+                "fonts/Inter-Regular.ttf",
+                "fonts/Inter-Medium.ttf",
+                "fonts/Inter-SemiBold.ttf",
+                "fonts/Inter-Bold.ttf",
             ]
             .map(|path| {
                 Assets
@@ -81,7 +86,6 @@ fn main() {
             crate::ui::keymap::apply(cx);
             theme::init(cx);
             theme::apply_preference(theme_preference, None, cx);
-            crate::app_icon::apply(cx);
             crate::ui::import_view::probe_termius(cx);
 
             let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
@@ -144,6 +148,8 @@ fn main() {
                 },
             )
             .expect("open window");
+            // Windows sets the icon on the window, which did not exist at the first apply.
+            crate::app_icon::apply(cx);
 
             // Clicking a transfer notification should bring flint forward, not
             // just dismiss the banner.

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use flint_core::vault::SidebarLayout;
 use serde::{Deserialize, Serialize};
 
 /// Terminal font size in pixels, and the bounds zooming clamps to. The
@@ -57,7 +58,7 @@ impl ThemePreference {
     }
 }
 
-/// The Dock icon. Auto keeps the bundled one, which follows the macOS appearance.
+/// The Dock icon. Auto shows Light in light mode and Graphite in dark mode.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AppIcon {
@@ -467,7 +468,8 @@ pub struct Preferences {
     /// Shortcuts the user changed, see `ui::keymap`.
     #[serde(default, deserialize_with = "valid_shortcuts")]
     pub shortcuts: crate::ui::keymap::Overrides,
-    /// Hosts pinned to the top of the sidebar, in pin order. Device-local.
+    /// Hosts pinned to the top of the sidebar, in pin order. Synced through the vault, not the
+    /// settings file, see `sidebar_layout`.
     #[serde(default, deserialize_with = "or_default")]
     pub pinned_hosts: Vec<uuid::Uuid>,
     #[serde(default = "default_true")]
@@ -505,6 +507,15 @@ pub struct Preferences {
     pub pane_transparency: PaneTransparency,
     #[serde(default, deserialize_with = "or_default")]
     pub app_icon: AppIcon,
+    /// Tells this device's synced settings from another's. Made once, see `settings_sync`.
+    #[serde(default, deserialize_with = "or_default")]
+    pub device_id: Option<uuid::Uuid>,
+    /// The synced settings version last applied or turned down here, so it is not offered again.
+    #[serde(default, deserialize_with = "or_default")]
+    pub applied_settings_version: Option<uuid::Uuid>,
+    /// Apply settings from other devices without asking.
+    #[serde(default)]
+    pub is_settings_auto_applied: bool,
 }
 
 /// The strongest see-through a pane can be set to, in percent.
@@ -630,6 +641,15 @@ fn default_true() -> bool {
 
 fn default_recent_hosts_limit() -> usize {
     DEFAULT_RECENT_HOSTS_LIMIT
+}
+
+/// A hand-edited or synced value outside the choices falls back to the default.
+fn valid_recent_hosts_limit(limit: usize) -> usize {
+    if RECENT_HOSTS_LIMITS.contains(&limit) {
+        limit
+    } else {
+        DEFAULT_RECENT_HOSTS_LIMIT
+    }
 }
 
 fn default_editor_command() -> String {
@@ -782,6 +802,9 @@ impl Default for Preferences {
             is_copy_on_select: false,
             pane_transparency: PaneTransparency::default(),
             app_icon: AppIcon::default(),
+            device_id: None,
+            applied_settings_version: None,
+            is_settings_auto_applied: false,
         }
     }
 }
@@ -1059,13 +1082,31 @@ impl Preferences {
             .is_none_or(|prefs| prefs.is_recent_hosts_shown)
     }
 
-    /// The sidebar's cap on recent hosts. A hand-edited value outside the
-    /// choices falls back to the default.
+    /// The sidebar's cap on recent hosts.
     pub fn recent_hosts_limit(cx: &gpui::App) -> usize {
         cx.try_global::<Self>()
-            .map(|prefs| prefs.recent_hosts_limit)
-            .filter(|limit| RECENT_HOSTS_LIMITS.contains(limit))
-            .unwrap_or(DEFAULT_RECENT_HOSTS_LIMIT)
+            .map_or(DEFAULT_RECENT_HOSTS_LIMIT, |prefs| {
+                valid_recent_hosts_limit(prefs.recent_hosts_limit)
+            })
+    }
+
+    /// The part of the sidebar that syncs with the vault.
+    pub fn sidebar_layout(&self) -> SidebarLayout {
+        SidebarLayout {
+            pinned: self.pinned_hosts.clone(),
+            is_pinned_shown: self.is_sidebar_pinned_shown,
+            is_recent_shown: self.is_recent_hosts_shown,
+            is_groups_shown: self.is_sidebar_groups_shown,
+            recent_limit: valid_recent_hosts_limit(self.recent_hosts_limit) as u32,
+        }
+    }
+
+    pub fn set_sidebar_layout(&mut self, layout: &SidebarLayout) {
+        self.pinned_hosts = layout.pinned.clone();
+        self.is_sidebar_pinned_shown = layout.is_pinned_shown;
+        self.is_recent_hosts_shown = layout.is_recent_shown;
+        self.is_sidebar_groups_shown = layout.is_groups_shown;
+        self.recent_hosts_limit = valid_recent_hosts_limit(layout.recent_limit as usize);
     }
 
     pub fn host_subtitle(cx: &gpui::App) -> HostSubtitle {
@@ -1288,17 +1329,23 @@ impl Preferences {
             is_touch_id_enabled: current.is_touch_id_enabled,
             remember_unlock: current.remember_unlock,
             pinned_hosts: current.pinned_hosts.clone(),
+            device_id: current.device_id,
+            applied_settings_version: current.applied_settings_version,
+            is_settings_auto_applied: current.is_settings_auto_applied,
             ..imported
         })
     }
 }
 
 /// Fields that belong to this computer and its vault, never exported or imported.
-const LOCAL_ONLY: [&str; 4] = [
+const LOCAL_ONLY: [&str; 7] = [
     "update_checks",
     "is_touch_id_enabled",
     "remember_unlock",
     "pinned_hosts",
+    "device_id",
+    "applied_settings_version",
+    "is_settings_auto_applied",
 ];
 
 /// `id` takes the place of `onto`: dragged down it lands after `onto`, up before it.
@@ -1607,6 +1654,26 @@ mod tests {
     }
 
     #[test]
+    fn the_sidebar_layout_round_trips_through_the_preferences() {
+        let layout = SidebarLayout {
+            pinned: vec![uuid::Uuid::new_v4(), uuid::Uuid::new_v4()],
+            is_pinned_shown: false,
+            is_recent_shown: false,
+            is_groups_shown: false,
+            recent_limit: 10,
+        };
+        let mut prefs = Preferences::default();
+        prefs.set_sidebar_layout(&layout);
+        assert_eq!(prefs.sidebar_layout(), layout);
+
+        prefs.set_sidebar_layout(&SidebarLayout {
+            recent_limit: 7,
+            ..layout
+        });
+        assert_eq!(prefs.recent_hosts_limit, DEFAULT_RECENT_HOSTS_LIMIT);
+    }
+
+    #[test]
     fn panel_sections_are_shown_when_missing_and_round_trip() {
         let old: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert!(old.hidden_panel_sections.is_empty());
@@ -1869,6 +1936,9 @@ mod tests {
         let prefs = Preferences {
             is_touch_id_enabled: true,
             pinned_hosts: vec![uuid::Uuid::nil()],
+            device_id: Some(uuid::Uuid::new_v4()),
+            applied_settings_version: Some(uuid::Uuid::new_v4()),
+            is_settings_auto_applied: true,
             ..Preferences::default()
         };
         let file: serde_json::Value =
@@ -1886,6 +1956,7 @@ mod tests {
             remember_unlock: RememberUnlock::Day,
             update_checks: Some(UpdateChecks::Manual),
             pinned_hosts: vec![uuid::Uuid::nil()],
+            device_id: Some(uuid::Uuid::nil()),
             ..Preferences::default()
         };
         let file = br#"{
@@ -1895,7 +1966,8 @@ mod tests {
             "is_touch_id_enabled": false,
             "remember_unlock": "never",
             "update_checks": "on_start",
-            "pinned_hosts": []
+            "pinned_hosts": [],
+            "device_id": "00000000-0000-0000-0000-000000000001"
         }"#;
         let imported = Preferences::import_json(&current, file).unwrap();
         assert_eq!(imported.theme, ThemePreference::Light);
@@ -1905,6 +1977,7 @@ mod tests {
         assert_eq!(imported.remember_unlock, RememberUnlock::Day);
         assert_eq!(imported.update_checks, Some(UpdateChecks::Manual));
         assert_eq!(imported.pinned_hosts, vec![uuid::Uuid::nil()]);
+        assert_eq!(imported.device_id, Some(uuid::Uuid::nil()));
     }
 
     #[test]

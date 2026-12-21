@@ -828,9 +828,13 @@ fn set_mode(mode: ThemeMode) {
     GENERATION.fetch_add(1, Ordering::Relaxed);
 }
 
-/// gpui maps this name to the platform's system font (SF on macOS, the
-/// system UI face on Windows, a fallback on Linux).
-pub const DEFAULT_UI_FONT: &str = ".SystemUIFont";
+/// SF on macOS. Elsewhere the system face (Segoe UI on Windows) looks poor,
+/// so the interface uses the bundled Inter.
+pub const DEFAULT_UI_FONT: &str = if cfg!(target_os = "macos") {
+    ".SystemUIFont"
+} else {
+    "Inter"
+};
 // Cascadia Code's Regular draws heavy next to the system font on macOS, so data text
 // uses a static light instance of it (wght 320). The terminal keeps the real family.
 pub const DEFAULT_MONO_FONT: &str = "Flint Mono";
@@ -1294,6 +1298,7 @@ pub fn apply_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     apply_fonts(cx);
     Theme::change(mode, window, cx);
     apply_theme(cx);
+    crate::app_icon::apply(cx);
 }
 
 /// Paints our palette over gpui-component's stock theme.
