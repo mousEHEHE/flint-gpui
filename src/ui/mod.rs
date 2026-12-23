@@ -16,12 +16,14 @@ pub mod folder_history;
 pub mod forwards_popover;
 pub mod hidden_hosts;
 pub mod host_icon;
+pub mod host_labels;
 pub mod host_sharing;
 pub mod import_view;
 pub mod keyboard_layout;
 pub mod keymap;
 pub mod lock_screen;
 pub mod mouse_report;
+pub mod name_dialog;
 pub mod onboarding_view;
 pub mod passphrase_prompt;
 pub mod password_strength;
@@ -86,7 +88,7 @@ pub const fn rems_from_px(value: f32) -> gpui::Rems {
 
 /// For APIs that take only `Pixels`, such as a dialog's width.
 pub fn scaled_px(value: gpui::Pixels, cx: &gpui::App) -> gpui::Pixels {
-    value * crate::theme::ui_scale(cx)
+    value * crate::theme::rem_scale(cx)
 }
 
 /// Which side panel a drag resizes. Also the (empty) drag preview.
@@ -99,7 +101,7 @@ pub enum ResizeEdge {
 impl ResizeEdge {
     /// `width` is in real pixels; it is stored in 100% units.
     pub fn set_width(self, width: f32, cx: &mut gpui::App) {
-        self.set_unscaled_width(width / crate::theme::ui_scale(cx), cx);
+        self.set_unscaled_width(width / crate::theme::rem_scale(cx), cx);
     }
 
     fn set_unscaled_width(self, width: f32, cx: &mut gpui::App) {

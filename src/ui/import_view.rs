@@ -19,7 +19,8 @@ use crate::import::{
 };
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
-use crate::ui::{controls, dialog_max_height, VaultState};
+use crate::ui::controls::{self, TabStop as _};
+use crate::ui::{dialog_max_height, VaultState};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{AuthMethod, ServerEntry, ServerEntrySummary, SnippetBody, VaultManager};
 
@@ -1061,6 +1062,8 @@ fn list_row(
 ) -> gpui::Stateful<gpui::Div> {
     h_flex()
         .id(id)
+        // The row is the tab stop, not its box.
+        .tab_stop_ring()
         .w_full()
         .min_h(rems_from_px(flint_theme::row_height_compact()))
         .px(rems_from_px(ROW_PADDING))
@@ -1069,7 +1072,7 @@ fn list_row(
         .rounded(rems_from_px(flint_theme::row_radius()))
         .cursor_pointer()
         .hover(|s| s.bg(flint_theme::row_hover()))
-        .child(check)
+        .child(check.tab_stop(false))
         .child(
             div()
                 .flex_none()

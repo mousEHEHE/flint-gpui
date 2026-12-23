@@ -11,7 +11,7 @@ use gpui_component::{
     dialog::DialogAction,
     h_flex,
     notification::Notification,
-    v_flex, ActiveTheme as _, Sizable as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -31,19 +31,22 @@ use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::controls;
 use crate::ui::feedback_view::{FeedbackEvent, FeedbackView};
 use crate::ui::hidden_hosts;
+use crate::ui::host_labels::{self, LabelChange};
 use crate::ui::import_view::{plural, ImportView, ImportViewEvent};
+use crate::ui::name_dialog::{self, NameRequest};
 use crate::ui::passphrase_prompt::{PassphrasePromptEvent, PassphrasePromptView};
 use crate::ui::server_form::{FormEvent, FormMode, ServerFormView};
 use crate::ui::server_session::{
-    connect_time_message, ForwardRuntime, ServerSession, ServerSessionEvent,
+    connect_time_message, ForwardRuntime, ServerSession, ServerSessionEvent, UnsentFiles,
 };
-use crate::ui::servers_view::{ServersView, ServersViewEvent};
+use crate::ui::servers_view::{HostScope, ServersView, ServersViewEvent};
 use crate::ui::settings::{SettingsSection, SettingsView, SettingsViewEvent};
-use crate::ui::sftp_browser::{RestorePaths, SftpBrowser, TransferKind};
+use crate::ui::sftp_browser::{ReopenedFile, RestorePaths, SftpBrowser, TransferKind};
 use crate::ui::shortcut_hints;
 use crate::ui::sidebar::{HostStatus, Sidebar, SidebarEvent};
 use crate::ui::sync_service::SyncService;
 use crate::ui::tasks_popover::TransferBatch;
+use crate::ui::terminal_tabs::running_work;
 use crate::ui::transfer_conflict::transfer_conflict_dialog;
 use crate::ui::update_consent_view::{UpdateConsentEvent, UpdateConsentView};
 use crate::ui::update_service::UpdateService;
@@ -52,7 +55,7 @@ use crate::ui::window_chrome;
 use crate::ui::{dialog_chrome, VaultState, DIALOG_NARROW, DIALOG_WIDE};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::ui::{resize_edge, ResizeEdge};
-use crate::vault::{AuthMethod, ServerEntry, SettingsState};
+use crate::vault::{AuthMethod, ServerEntry, SettingsState, VaultError, VaultManager};
 use flint_core::route::{self, CredentialIssue};
 
 actions!(
@@ -73,6 +76,10 @@ actions!(
         CloseTab,
         NextTab,
         PrevTab,
+        NextTerminalTab,
+        PrevTerminalTab,
+        CloseTerminalTab,
+        FocusOtherPane,
         ActivateTab1,
         ActivateTab2,
         ActivateTab3,
@@ -112,6 +119,9 @@ const UPDATE_QUESTION_DELAY: std::time::Duration = std::time::Duration::from_mil
 /// How long small vault changes, like the last folder of a host, wait before
 /// they are written. Folder changes come in bursts.
 const VAULT_SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
+
+const UNSAVED_SETTINGS: &str =
+    "This snippet or proxy has changes that are not saved. They will be lost.";
 
 /// Tags the "Deleted · Undo" toast, one per delete.
 struct HostDeleteToast;
@@ -164,6 +174,8 @@ pub struct AppView {
     /// The synced settings version the banner shows, so it is not pushed again.
     offered_settings_version: Option<Uuid>,
     status: String,
+    /// The status is a failure: it stays until closed or replaced.
+    is_status_error: bool,
     status_clear_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
     file_associations: SharedFileAssociations,
@@ -203,30 +215,30 @@ impl AppView {
             SidebarEvent::CloseServer(id) => this.close_server_by_id(*id, window, cx),
             SidebarEvent::DuplicateServerRequested(id) => this.duplicate_server(*id, cx),
             SidebarEvent::ReconnectServer(id) => this.reconnect_server_by_id(*id, window, cx),
-            SidebarEvent::ShowHosts(scope) => {
+            SidebarEvent::ShowAllHosts => {
                 this.show_all_servers(cx);
-                let scope = scope.clone();
                 this.servers_view
-                    .update(cx, |view, cx| view.set_scope(scope, cx));
+                    .update(cx, |view, cx| view.set_scope(HostScope::All, cx));
             }
             SidebarEvent::EditServerRequested(id) => this.show_edit_form(*id, window, cx),
             SidebarEvent::DeleteServerRequested(id) => this.delete_hosts(vec![*id], window, cx),
             SidebarEvent::ConnectInNewTab(id) => this.connect_in_new_tab(*id, window, cx),
             SidebarEvent::OpenInSplit(id) => this.open_in_split(*id, window, cx),
-            SidebarEvent::MoveToGroup { host, group } => {
-                this.move_hosts_to_group(&[*host], *group, cx)
+            SidebarEvent::ChangeLabels { host, change } => {
+                this.change_labels(&[*host], change, window, cx)
             }
             SidebarEvent::SettingsRequested => this.toggle_settings(window, cx),
-            SidebarEvent::CloseSettings => this.close_settings(window, cx),
+            SidebarEvent::CloseSettings => this.close_settings_asking(window, cx),
             SidebarEvent::ShowSettingsSection(section) => {
                 // The account menu asks for a section while Settings is closed.
                 this.open_settings(window, cx);
                 if let Some(settings) = this.settings_view.clone() {
+                    // A clicked row took the focus; Esc works from the page.
+                    // Before the page opens: it may ask a question first.
+                    settings.focus_handle(cx).focus(window, cx);
                     settings.update(cx, |settings, cx| {
                         settings.show_section(*section, window, cx)
                     });
-                    // A clicked row took the focus; Esc works from the page.
-                    settings.focus_handle(cx).focus(window, cx);
                 }
             }
             SidebarEvent::TermiusImportRequested => this.show_termius_import(window, cx),
@@ -269,8 +281,11 @@ impl AppView {
                 }
                 ServersViewEvent::ConnectInNewTab(id) => this.connect_in_new_tab(*id, window, cx),
                 ServersViewEvent::OpenInSplit(id) => this.open_in_split(*id, window, cx),
-                ServersViewEvent::MoveToGroup { hosts, group } => {
-                    this.move_hosts_to_group(hosts, *group, cx)
+                ServersViewEvent::ChangeLabels { hosts, change } => {
+                    this.change_labels(hosts, change, window, cx)
+                }
+                ServersViewEvent::RenameGroupRequested(group) => {
+                    this.ask_group_name(*group, window, cx)
                 }
                 ServersViewEvent::ExportKeyRequested { host, key } => {
                     this.add_key_to_host(*host, *key, window, cx)
@@ -316,6 +331,22 @@ impl AppView {
         })
         .detach();
 
+        // A button pressed by keyboard can be gone after its click (a closed
+        // form, a cleared selection). The keys must not go nowhere then.
+        cx.on_focus_lost(window, |this, window, cx| {
+            if this.is_vault_locked(cx)
+                || this.command_palette.is_some()
+                || window.has_active_dialog(cx)
+            {
+                return;
+            }
+            match &this.settings_view {
+                Some(settings) => settings.focus_handle(cx).focus(window, cx),
+                None => this.focus_front_tab(window, cx),
+            }
+        })
+        .detach();
+
         // Sleep takes the network down with the machine, so every open session
         // comes back to a dead link and a backoff timer that was counting down
         // against a network that no longer existed.
@@ -326,6 +357,43 @@ impl AppView {
                 .ok();
         })
         .detach();
+
+        // Keys pressed in a dialog do not pass through this view, so its own
+        // handler misses them.
+        let weak_self = cx.weak_entity();
+        let window_handle = window.window_handle();
+        App::on_action(cx, move |_: &Quit, cx| {
+            let unlocked = weak_self
+                .upgrade()
+                .filter(|this| !this.read(cx).is_vault_locked(cx));
+            let Some(this) = unlocked else {
+                cx.propagate();
+                return;
+            };
+            // The window is busy dispatching this action.
+            cx.defer(move |cx| {
+                let asked = window_handle.update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| this.quit(window, cx))
+                });
+                // macOS keeps running after its window closed.
+                if asked.is_err() {
+                    cx.quit();
+                }
+            });
+        });
+        let weak_self = cx.weak_entity();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak_self
+                .update(cx, |this, cx| {
+                    let can_close = this.is_vault_locked(cx) || this.can_quit(window, cx);
+                    // macOS keeps running without this view, so no quit would do it.
+                    if can_close {
+                        this.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
+                    }
+                    can_close
+                })
+                .unwrap_or(true)
+        });
 
         cx.on_app_quit(|this, cx| {
             this.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
@@ -356,6 +424,7 @@ impl AppView {
             tabs_owed_after_unlock: Some(OpenTabs::load()),
             offered_settings_version: None,
             status: String::new(),
+            is_status_error: false,
             status_clear_task: None,
             window_handle: window.window_handle(),
             file_associations: std::rc::Rc::new(std::cell::RefCell::new(
@@ -504,8 +573,16 @@ impl AppView {
         });
     }
 
+    fn set_error(&mut self, message: String, cx: &mut Context<Self>) {
+        self.status = message;
+        self.is_status_error = true;
+        self.status_clear_task = None;
+        cx.notify();
+    }
+
     fn set_status(&mut self, msg: String, cx: &mut Context<Self>) {
         self.status = msg;
+        self.is_status_error = false;
         self.status_clear_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(3))
@@ -521,7 +598,7 @@ impl AppView {
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.settings_view.is_some() {
-            self.close_settings(window, cx);
+            self.close_settings_asking(window, cx);
         } else {
             self.open_settings(window, cx);
         }
@@ -539,7 +616,7 @@ impl AppView {
             &sv,
             window,
             |this, _, event: &SettingsViewEvent, window, cx| match event {
-                SettingsViewEvent::Close => this.close_settings(window, cx),
+                SettingsViewEvent::Close => this.close_settings_asking(window, cx),
                 SettingsViewEvent::SectionShown(section) => {
                     let section = Some(*section);
                     this.sidebar
@@ -564,6 +641,7 @@ impl AppView {
         .detach();
         let section = sv.read(cx).active_section();
         self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.clear_settings_search(window, cx);
             sidebar.set_settings_section(Some(section), cx)
         });
         self.settings_view = Some(sv);
@@ -592,6 +670,51 @@ impl AppView {
         }
         self.focus_front_tab(window, cx);
         cx.notify();
+    }
+
+    fn close_settings_asking(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let has_changes = self.has_unsaved_settings(cx);
+        confirm_dialog::ask_to_discard(
+            self,
+            has_changes,
+            UNSAVED_SETTINGS,
+            window,
+            cx,
+            Self::close_settings,
+        );
+    }
+
+    /// Drop Settings for something the user asked to see instead, after a
+    /// question when a snippet or proxy in them is not saved.
+    fn leave_settings_for(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let has_changes = self.has_unsaved_settings(cx);
+        if has_changes {
+            // The palette may have had the keys and is gone; "Cancel" gives them back.
+            self.focus_main(window, cx);
+        }
+        confirm_dialog::ask_to_discard(
+            self,
+            has_changes,
+            UNSAVED_SETTINGS,
+            window,
+            cx,
+            move |this, window, cx| {
+                this.drop_settings(cx);
+                action(this, window, cx);
+                cx.notify();
+            },
+        );
+    }
+
+    fn has_unsaved_settings(&self, cx: &App) -> bool {
+        self.settings_view
+            .as_ref()
+            .is_some_and(|settings| settings.read(cx).has_unsaved_changes(cx))
     }
 
     /// The keys back to Settings while they are open, else to this view.
@@ -654,52 +777,63 @@ impl AppView {
                             cx.notify();
                         }
                         CommandPaletteEvent::OpenServer(id) => {
+                            let id = *id;
                             this.command_palette = None;
-                            this.drop_settings(cx);
-                            this.open_server_by_id(*id, window, cx);
+                            this.leave_settings_for(window, cx, move |this, window, cx| {
+                                this.open_server_by_id(id, window, cx)
+                            });
                             cx.notify();
                         }
                         CommandPaletteEvent::QuickConnect(target) => {
+                            let target = target.clone();
                             this.command_palette = None;
-                            this.drop_settings(cx);
-                            this.quick_connect(target, window, cx);
+                            this.leave_settings_for(window, cx, move |this, window, cx| {
+                                this.quick_connect(&target, window, cx)
+                            });
                             cx.notify();
                         }
                         CommandPaletteEvent::RunSnippet {
                             snippet_id,
                             server_id,
                         } => {
-                            let snip = *snippet_id;
+                            let (snip, server_id) = (*snippet_id, *server_id);
                             this.command_palette = None;
-                            this.drop_settings(cx);
-                            match server_id {
-                                None => {
-                                    this.run_snippet_on_active_session(snip, cx);
-                                    this.focus_handle.focus(window, cx);
+                            this.leave_settings_for(window, cx, move |this, window, cx| {
+                                match server_id {
+                                    None => {
+                                        this.run_snippet_on_active_session(snip, cx);
+                                        this.focus_handle.focus(window, cx);
+                                    }
+                                    Some(srv) => {
+                                        this.pending_snippet_for_server =
+                                            Some((srv.to_string(), snip));
+                                        this.open_server_by_id(srv, window, cx);
+                                        // Runs the snippet if the host was already
+                                        // connected. Otherwise the Connected handler does.
+                                        this.try_drain_pending_snippet(cx);
+                                    }
                                 }
-                                Some(srv) => {
-                                    this.pending_snippet_for_server = Some((srv.to_string(), snip));
-                                    this.open_server_by_id(*srv, window, cx);
-                                    // Runs the snippet if the host was already
-                                    // connected. Otherwise the Connected handler does.
-                                    this.try_drain_pending_snippet(cx);
-                                }
-                            }
+                            });
                             cx.notify();
                         }
                         CommandPaletteEvent::RunCommand(command) => {
+                            let command = *command;
                             this.command_palette = None;
                             // Commands that act on a session show it.
-                            if !matches!(
+                            if matches!(
                                 command,
                                 PaletteCommand::OpenSettings
                                     | PaletteCommand::SetTheme(_)
                                     | PaletteCommand::LockVault
                             ) {
-                                this.drop_settings(cx);
+                                this.focus_main(window, cx);
+                                this.run_palette_command(command, window, cx);
+                            } else {
+                                this.leave_settings_for(window, cx, move |this, window, cx| {
+                                    this.focus_main(window, cx);
+                                    this.run_palette_command(command, window, cx);
+                                });
                             }
-                            this.focus_main(window, cx);
-                            this.run_palette_command(*command, window, cx);
                             cx.notify();
                         }
                         // Only the left-source and key pickers emit these.
@@ -761,7 +895,7 @@ impl AppView {
                     return;
                 };
                 let session = session.clone();
-                self.reconnect_session(&session, window, cx);
+                self.reconnect_session_asking(&session, window, cx);
             }
             PaletteCommand::ChooseLeftSource => {
                 let Some(session) = self.tabs.get(self.active_tab) else {
@@ -786,7 +920,7 @@ impl AppView {
             return;
         }
         if let Some(refusal) = session.read(cx).left_switch_refusal(cx) {
-            self.set_status(refusal, cx);
+            self.set_error(refusal, cx);
             return;
         }
         let Ok(session_server_id) = Uuid::parse_str(&session.read(cx).server_id) else {
@@ -1021,7 +1155,7 @@ impl AppView {
         let Some(script) = key.as_ref().and_then(|(name, public_key)| {
             crate::authorized_keys::install_script(public_key, &format!("{name}@flint"))
         }) else {
-            self.set_status(
+            self.set_error(
                 "The key was not added: its public key could not be read.".into(),
                 cx,
             );
@@ -1039,20 +1173,27 @@ impl AppView {
                 &executor,
             )
             .await;
-            let message = match crate::authorized_keys::outcome(output.as_deref()) {
-                Ok(crate::authorized_keys::Outcome::Added) => {
-                    format!("Added \u{201C}{key_name}\u{201D} to {host_name}.")
-                }
-                Ok(crate::authorized_keys::Outcome::AlreadyThere) => {
-                    format!("{host_name} already has \u{201C}{key_name}\u{201D}.")
-                }
+            let outcome = crate::authorized_keys::outcome(output.as_deref());
+            this.update(cx, |this, cx| match outcome {
+                Ok(crate::authorized_keys::Outcome::Added) => this.set_status(
+                    format!("Added \u{201C}{key_name}\u{201D} to {host_name}."),
+                    cx,
+                ),
+                Ok(crate::authorized_keys::Outcome::AlreadyThere) => this.set_status(
+                    format!("{host_name} already has \u{201C}{key_name}\u{201D}."),
+                    cx,
+                ),
                 Err(problem) => {
                     tracing::warn!(host = %host_name, %problem, "could not add the key");
-                    format!("Could not add \u{201C}{key_name}\u{201D} to {host_name}: {problem}")
+                    this.set_error(
+                        format!(
+                            "Could not add \u{201C}{key_name}\u{201D} to {host_name}: {problem}"
+                        ),
+                        cx,
+                    );
                 }
-            };
-            this.update(cx, |this, cx| this.set_status(message, cx))
-                .ok();
+            })
+            .ok();
         })
         .detach();
     }
@@ -1160,11 +1301,9 @@ impl AppView {
         if let Some(session) = self.tabs.get(idx) {
             let session = session.clone();
             self.focus_front_tab(window, cx);
-            if !session.read(cx).pending_conflict.is_empty() {
-                self.open_conflict_dialog(session.clone(), cx);
-            }
+            self.open_conflict_dialog(session.clone(), cx);
             // A question asked while another tab was in front.
-            self.open_transfer_conflict_dialog(session.clone(), cx);
+            self.open_transfer_conflict_dialog(session, cx);
         } else {
             self.focus_handle.focus(window, cx);
         }
@@ -1199,6 +1338,10 @@ impl AppView {
             return;
         }
         self.focus_front_tab(window, cx);
+        // A question asked while another tab was in front.
+        if let Some(session) = self.tabs.get(self.active_tab).cloned() {
+            self.open_conflict_dialog(session, cx);
+        }
     }
 
     /// Show the shortcut hints once the modifier has been held a moment, and
@@ -1305,7 +1448,7 @@ impl AppView {
                 Some(id) => Some(id),
                 None => {
                     tracing::warn!(host = %target.host, jump = %jump, "quick connect: jump host is not saved");
-                    self.set_status(
+                    self.set_error(
                         format!("Jump host \u{201C}{jump}\u{201D} is not saved. Add it first."),
                         cx,
                     );
@@ -1324,7 +1467,7 @@ impl AppView {
             Some(Ok(())) => {}
             Some(Err(e)) => {
                 tracing::error!(?e, host = %entry.host, "quick connect: failed to save host");
-                self.set_status(format!("Could not save {}: {e}", entry.host), cx);
+                self.set_error(format!("Could not save {}: {e}", entry.host), cx);
                 return;
             }
             None => return,
@@ -1389,6 +1532,9 @@ impl AppView {
         for s in &self.tabs {
             let sess = s.read(cx);
             let id = sess.server_id.clone();
+            if is_host_hidden(&id, cx) {
+                continue;
+            }
             if sess.unseen.has_unseen {
                 unseen_ids.insert(id.clone());
             }
@@ -1500,7 +1646,7 @@ impl AppView {
             return;
         };
         let session = self.tabs[idx].clone();
-        self.reconnect_session(&session, window, cx);
+        self.reconnect_session_asking(&session, window, cx);
     }
 
     fn close_server_by_id(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
@@ -1586,7 +1732,7 @@ impl AppView {
                 if matches!(intent, ConnectIntent::OpenTab) {
                     self.forget_pending_snippet(entry.id);
                 }
-                self.set_status("The vault is locked.".to_string(), cx);
+                self.set_error("The vault is locked.".to_string(), cx);
                 return;
             }
         };
@@ -1605,7 +1751,7 @@ impl AppView {
                 if matches!(intent, ConnectIntent::OpenTab) {
                     self.forget_pending_snippet(entry.id);
                 }
-                self.set_status(
+                self.set_error(
                     "SSH key not found. Reassign it in Settings.".to_string(),
                     cx,
                 );
@@ -1641,13 +1787,13 @@ impl AppView {
             Ok(route) => route,
             Err(message) => {
                 tracing::warn!(host = %entry.label, message, "cannot build the left server's route");
-                self.set_status(message, cx);
+                self.set_error(message, cx);
                 return;
             }
         };
         // Asked again: a transfer may have started while the dialog was up.
         if let Some(refusal) = session.read(cx).left_switch_refusal(cx) {
-            self.set_status(refusal, cx);
+            self.set_error(refusal, cx);
             return;
         }
         let info = connection_info(&entry);
@@ -1739,7 +1885,7 @@ impl AppView {
             Err(message) => {
                 tracing::warn!(host = %entry.label, message, "cannot build the connection route");
                 self.forget_pending_snippet(entry.id);
-                self.set_status(message, cx);
+                self.set_error(message, cx);
                 return;
             }
         };
@@ -1790,6 +1936,15 @@ impl AppView {
             |this, session_entity, event, window, cx| match event {
                 ServerSessionEvent::StatusChanged(msg) => {
                     this.set_status(msg.clone(), cx);
+                    this.sync_session_states(cx);
+                }
+                ServerSessionEvent::Progress(msg) => {
+                    if !this.is_status_error {
+                        this.set_status(msg.clone(), cx);
+                    }
+                }
+                ServerSessionEvent::Failed(msg) => {
+                    this.set_error(msg.clone(), cx);
                     this.sync_session_states(cx);
                 }
                 ServerSessionEvent::Connected { elapsed } => {
@@ -1908,7 +2063,7 @@ impl AppView {
                     }
                 }
                 ServerSessionEvent::ReconnectRequested => {
-                    this.reconnect_session(session_entity, window, cx);
+                    this.reconnect_session_asking(session_entity, window, cx);
                 }
                 ServerSessionEvent::UnseenOutput => this.sync_session_states(cx),
                 ServerSessionEvent::ConnectionStateChanged => {
@@ -1931,7 +2086,7 @@ impl AppView {
                             .is_some_and(|(server_id, _)| *server_id == session.server_id);
                     if is_key_waiting_on_failed {
                         this.pending_key_for_server = None;
-                        this.set_status(
+                        this.set_error(
                             "The key was not added: the host could not be reached.".into(),
                             cx,
                         );
@@ -1957,7 +2112,7 @@ impl AppView {
                         });
                         if let Some(Err(e)) = result {
                             tracing::warn!(?e, "failed to save the new password");
-                            this.set_status("Could not save the new password".to_string(), cx);
+                            this.set_error("Could not save the new password".to_string(), cx);
                         }
                     }
                 }
@@ -1975,7 +2130,7 @@ impl AppView {
             Ok(shell) => shell,
             Err(e) => {
                 tracing::warn!(%e, "could not open a local terminal");
-                self.set_status(format!("Could not open a local terminal: {e}"), cx);
+                self.set_error(format!("Could not open a local terminal: {e}"), cx);
                 return;
             }
         };
@@ -2018,6 +2173,49 @@ impl AppView {
         if let Ok(id) = Uuid::parse_str(&server_id) {
             self.open_server_by_id(id, window, cx);
         }
+    }
+
+    /// `reconnect_session`, after a question when the connection still works.
+    /// A dead one, from the "connection lost" card or a wake-up, reconnects at once.
+    fn reconnect_session_asking(
+        &mut self,
+        session: &Entity<ServerSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !session.read(cx).is_live(cx) {
+            self.reconnect_session(session, window, cx);
+            return;
+        }
+        let live = session.read(cx);
+        let mut message = format!(
+            "{} is still connected. Reconnecting closes {}",
+            live.conn_info.display_name(),
+            plural(live.terminals.len(), "terminal")
+        );
+        if !live.transfers.is_empty() {
+            let transfers = plural(live.transfers.len(), "running transfer");
+            message.push_str(&format!(" and stops {transfers}"));
+        }
+        message.push('.');
+        let question = Question {
+            title: "Reconnect?".into(),
+            message: message.into(),
+            preview: None,
+            confirm_label: "Reconnect".into(),
+            is_danger: true,
+        };
+        let session = session.downgrade();
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                let tab = this.tabs.iter().find(|s| s.downgrade() == session).cloned();
+                if let Some(session) = tab {
+                    this.reconnect_session(&session, window, cx);
+                }
+            })
+            .ok();
+        });
     }
 
     /// Report a finished transfer to the user when they are looking at another
@@ -2089,18 +2287,23 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(session) = session.upgrade() else {
+        let session = session.clone();
+        if !self.tabs.iter().any(|tab| tab.downgrade() == session) {
             return;
-        };
-        let Some(idx) = self.tabs.iter().position(|tab| *tab == session) else {
-            return;
-        };
-        self.drop_settings(cx);
-        self.set_active_tab(idx, window, cx);
-        session.update(cx, |session, cx| {
-            if !session.tasks_open {
-                session.toggle_tasks(cx);
-            }
+        }
+        self.leave_settings_for(window, cx, move |this, window, cx| {
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            let Some(idx) = this.tabs.iter().position(|tab| *tab == session) else {
+                return;
+            };
+            this.set_active_tab(idx, window, cx);
+            session.update(cx, |session, cx| {
+                if !session.tasks_open {
+                    session.toggle_tasks(cx);
+                }
+            });
         });
     }
 
@@ -2151,48 +2354,65 @@ impl AppView {
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let running = self.running_transfers(cx);
-        if running == 0 {
+        if self.can_quit(window, cx) {
             tracing::info!("quit from the keyboard");
             cx.quit();
-            return;
+        }
+    }
+
+    /// False when quitting would lose something: then the user is asked, and
+    /// a yes quits.
+    fn can_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let programs = self
+            .tabs
+            .iter()
+            .map(|session| session.read(cx).full_screen_count(cx))
+            .sum();
+        let mut losses = Vec::new();
+        if let Some((work, pronoun)) = running_work(self.running_transfers(cx), programs) {
+            losses.push(format!("{work} still running. Quitting stops {pronoun}."));
+        }
+        for session in &self.tabs {
+            let session = session.read(cx);
+            losses.extend(unsent_note(
+                session.unsent_edits(cx),
+                session.conn_info.display_name(),
+            ));
+        }
+        if self.servers_view.read(cx).has_unsaved_form(cx) || self.has_unsaved_settings(cx) {
+            losses.push("Unsaved changes in an open form will be lost.".to_string());
+        }
+        if losses.is_empty() {
+            return true;
         }
         let question = Question {
             title: "Quit Flint?".into(),
-            message: format!(
-                "{} still running. Quitting stops them.",
-                plural(running, "transfer")
-            )
-            .into(),
+            message: losses.join(" ").into(),
             preview: None,
             confirm_label: "Quit".into(),
             is_danger: true,
         };
         confirm_dialog::ask(question, window, cx, |_, cx| {
-            tracing::info!("quit with transfers running");
+            tracing::info!("quit with work unfinished");
             cx.quit();
         });
+        false
     }
 
     /// Close a tab the user asked to close, after a question when its
-    /// transfers would stop.
+    /// transfers or full-screen programs would stop or edits were not uploaded.
     fn close_tab_asking(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(session) = self.tabs.get(idx).cloned() else {
             return;
         };
-        let running = session.read(cx).transfers.len();
-        if running == 0 {
+        let losses = session_losses(session.read(cx), "Closing the tab", cx);
+        if losses.is_empty() {
             self.close_tab_by_user(idx, cx);
             return;
         }
         let question = Question {
             title: "Close tab?".into(),
-            message: format!(
-                "{} still running in {}. Closing the tab stops them.",
-                plural(running, "transfer"),
-                session.read(cx).conn_info.display_name()
-            )
-            .into(),
+            message: losses.join(" ").into(),
             preview: None,
             confirm_label: "Close".into(),
             is_danger: true,
@@ -2285,9 +2505,13 @@ impl AppView {
     }
 
     fn open_conflict_dialog(&mut self, session: Entity<ServerSession>, cx: &mut Context<Self>) {
-        let Some(local) = session.read(cx).pending_conflict.front().cloned() else {
+        let Some((local, reopened)) = session.read(cx).pending_conflict.front().cloned() else {
             return;
         };
+        if let Some(reopened) = reopened {
+            self.open_reopened_file_dialog(session.downgrade(), local, reopened, cx);
+            return;
+        }
         let weak_session = session.downgrade();
         let wh = self.window_handle;
         cx.spawn(async move |_, cx| {
@@ -2386,12 +2610,91 @@ impl AppView {
         .detach();
     }
 
+    /// The user opened a file whose copy on this computer may hold edits that
+    /// never reached the host.
+    fn open_reopened_file_dialog(
+        &mut self,
+        session: WeakEntity<ServerSession>,
+        local: PathBuf,
+        reopened: ReopenedFile,
+        cx: &mut Context<Self>,
+    ) {
+        let filename = local
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let wh = self.window_handle;
+        cx.spawn(async move |_, cx| {
+            cx.update_window(wh, |_, window, cx| {
+                window.open_dialog(cx, move |dialog, _, cx| {
+                    let answer = {
+                        let (session, local) = (session.clone(), local.clone());
+                        move |cx: &mut App, action: ReopenAnswer| {
+                            answer_conflict(&session, &local, cx, action)
+                        }
+                    };
+                    let (on_escape, on_cancel) = (answer.clone(), answer.clone());
+                    let (on_reload, on_keep) = (answer.clone(), answer);
+                    let (reload_file, kept_file) = (reopened.clone(), reopened.clone());
+                    let cancel = controls::quiet_button("reopen-cancel", "Cancel").on_click(
+                        move |_, window, cx| {
+                            on_cancel(cx, Box::new(|_, _, _| {}));
+                            window.close_dialog(cx);
+                        },
+                    );
+                    let reload = controls::quiet_button("reopen-reload", "Reload from host")
+                        .on_click(move |_, window, cx| {
+                            let file = reload_file.clone();
+                            on_reload(
+                                cx,
+                                Box::new(|b, local, cx| b.reload_reopened(local, file, cx)),
+                            );
+                            window.close_dialog(cx);
+                        });
+                    let keep = controls::primary_button("reopen-keep", "Open my copy").on_click(
+                        move |_, window, cx| {
+                            let file = kept_file.clone();
+                            on_keep(cx, Box::new(|b, local, cx| b.open_my_copy(local, file, cx)));
+                            window.close_dialog(cx);
+                        },
+                    );
+                    dialog_chrome(dialog)
+                        .w(scaled_px(DIALOG_WIDE, cx))
+                        // Escape or a click outside: the same as Cancel.
+                        .on_close(move |_, _, cx| on_escape(cx, Box::new(|_, _, _| {})))
+                        .child(
+                            v_flex()
+                                .gap(rems_from_px(10.))
+                                .child(controls::dialog_title(format!(
+                                    "{filename} differs from the host"
+                                )))
+                                .child(
+                                    div()
+                                        .text_size(rems_from_px(13.))
+                                        .text_color(crate::theme::text())
+                                        .child(
+                                            "This computer has a copy with changes that may not have been uploaded.",
+                                        ),
+                                )
+                                .child(div().mt(rems_from_px(4.)).child(controls::dialog_footer(
+                                    cancel,
+                                    h_flex().gap(rems_from_px(8.)).child(reload).child(keep),
+                                ))),
+                        )
+                });
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     fn show_picker_for(&mut self, extension: String, local: PathBuf, cx: &mut Context<Self>) {
         let file_associations = self.file_associations.clone();
         let picker = cx.new(|cx| AppPicker::new(extension, local, file_associations, cx));
         cx.subscribe(&picker, |this, _, event: &AppPickerEvent, cx| {
             if let AppPickerEvent::OpenFailed(message) = event {
-                this.set_status(message.clone(), cx);
+                this.set_error(message.clone(), cx);
             }
             let wh = this.window_handle;
             cx.spawn(async move |_, cx| {
@@ -2424,8 +2727,60 @@ impl AppView {
         }
     }
 
-    /// Hide the hosts at once and delete them when the "Undo" toast goes.
+    /// Delete the hosts, after a question when their open tabs would lose work.
     fn delete_hosts(&mut self, ids: Vec<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        let hosts: Vec<String> = ids.iter().map(Uuid::to_string).collect();
+        let action = match ids.len() {
+            1 => "Deleting the host",
+            _ => "Deleting the hosts",
+        };
+        let mut losses = Vec::new();
+        for session in &self.tabs {
+            let session = session.read(cx);
+            if hosts.contains(&session.server_id) {
+                losses.extend(session_losses(session, action, cx));
+                continue;
+            }
+            // The host may also be the left server of another tab.
+            let is_left_server = session
+                .peer
+                .as_ref()
+                .is_some_and(|peer| hosts.contains(&peer.info.id));
+            let browser = session.browser.as_ref().filter(|_| is_left_server);
+            let transfers = browser.map_or(0, |browser| browser.read(cx).left_transfers());
+            if let Some((work, pronoun)) = running_work(transfers, 0) {
+                losses.push(format!(
+                    "{work} still running in {}. {action} stops {pronoun}.",
+                    session.conn_info.display_name()
+                ));
+            }
+        }
+        if losses.is_empty() {
+            self.hide_deleted_hosts(ids, window, cx);
+            return;
+        }
+        let question = Question {
+            title: match ids.len() {
+                1 => "Delete host?".into(),
+                _ => "Delete hosts?".into(),
+            },
+            message: losses.join(" ").into(),
+            preview: None,
+            confirm_label: "Delete".into(),
+            is_danger: true,
+        };
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |window, cx| {
+            this.update(cx, |this, cx| {
+                this.hide_deleted_hosts(ids.clone(), window, cx)
+            })
+            .ok();
+        });
+    }
+
+    /// Hide the hosts at once and delete them when the "Undo" toast goes.
+    /// Their tabs stay open until then.
+    fn hide_deleted_hosts(&mut self, ids: Vec<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(vault) = self.vault_state.read(cx).manager() else {
             return;
         };
@@ -2450,13 +2805,8 @@ impl AppView {
         if !behind.is_empty() {
             message.push_str(&format!(". {} will connect directly", behind.join(", ")));
         }
-        for id in &ids {
-            self.closed_tabs.forget(*id);
-            if let Some(idx) = self.tab_index_for_host(&id.to_string(), cx) {
-                self.close_tab(idx, cx);
-            }
-        }
         hidden_hosts::hide(&ids, cx);
+        self.sync_session_states(cx);
         self.vault_state.update(cx, |_, cx| cx.notify());
         tracing::info!(count = ids.len(), "hosts hidden until the undo toast goes");
 
@@ -2478,10 +2828,16 @@ impl AppView {
                     })
             })
             .autohide(true)
-            .on_close(move |_, cx| {
-                close_this
+            .on_close(move |window, cx| {
+                let unsent = close_this
                     .update(cx, |this, cx| this.delete_hidden_hosts(&close_ids, cx))
-                    .ok();
+                    .unwrap_or_default();
+                // The list of toasts is busy closing this one.
+                window.defer(cx, move |window, cx| {
+                    for files in unsent {
+                        show_unsent_toast(files, window, cx);
+                    }
+                });
             });
         window.push_notification(toast, cx);
     }
@@ -2516,40 +2872,146 @@ impl AppView {
         }
     }
 
-    fn move_hosts_to_group(&mut self, hosts: &[Uuid], group: Option<Uuid>, cx: &mut Context<Self>) {
-        let result = self.vault_state.update(cx, |vs, cx| {
-            let result = vs.manager_mut().map(|vm| {
-                vm.batch(|vm| {
-                    for id in hosts {
-                        let mut entry = vm.get_entry(*id)?;
-                        if entry.group == group {
-                            continue;
-                        }
-                        entry.group = group;
-                        vm.update_entry(entry)?;
-                    }
-                    Ok::<(), crate::vault::VaultError>(())
-                })
-            });
-            cx.notify();
-            result
-        });
-        let error = match result {
-            Some(Ok(Ok(()))) => None,
-            Some(Ok(Err(e)) | Err(e)) => Some(e),
-            None => return,
-        };
-        if let Some(e) = error {
-            tracing::error!(%e, "failed to move hosts to another group");
-            self.set_status(format!("Could not move the hosts: {e}"), cx);
-            return;
+    fn change_labels(
+        &mut self,
+        hosts: &[Uuid],
+        change: &LabelChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match change {
+            LabelChange::Group(group) => self.move_hosts_to_group(hosts, *group, cx),
+            LabelChange::NewGroup => self.ask_new_group(hosts.to_vec(), window, cx),
+            LabelChange::Tag(tag) => self.add_tag_to_hosts(hosts, tag, cx),
+            LabelChange::NewTag => self.ask_new_tag(hosts.to_vec(), window, cx),
         }
-        tracing::info!(count = hosts.len(), "hosts moved to another group");
+    }
+
+    fn move_hosts_to_group(&mut self, hosts: &[Uuid], group: Option<Uuid>, cx: &mut Context<Self>) {
+        let result = self.edit_vault(cx, |vault| host_labels::move_to_group(vault, hosts, group));
+        if let Err(e) = result {
+            self.set_error(format!("Could not move the hosts: {e}"), cx);
+        }
+    }
+
+    fn add_tag_to_hosts(&mut self, hosts: &[Uuid], tag: &str, cx: &mut Context<Self>) {
+        let result = self.edit_vault(cx, |vault| host_labels::add_tag(vault, hosts, tag));
+        if let Err(e) = result {
+            self.set_error(format!("Could not add the tag: {e}"), cx);
+        }
+    }
+
+    /// A change to the groups or tags in the vault. The error is logged here.
+    fn edit_vault(
+        &mut self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut VaultManager) -> Result<(), VaultError>,
+    ) -> Result<(), String> {
+        self.vault_state
+            .update(cx, |vault_state, cx| {
+                let result = vault_state.manager_mut().map(edit);
+                cx.notify();
+                result
+            })
+            .ok_or("the vault is locked")?
+            .inspect_err(|e| tracing::error!(%e, "failed to change groups or tags"))
+            .map_err(|e| e.to_string())
+    }
+
+    fn ask_new_group(&mut self, hosts: Vec<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        let request = NameRequest {
+            title: "New group",
+            initial: String::new(),
+            placeholder: "Type a name, a/b nests",
+            confirm_label: "Move",
+        };
+        let this = cx.entity();
+        name_dialog::ask(request, window, cx, move |path, _, cx| {
+            this.update(cx, |this, cx| {
+                this.edit_vault(cx, |vault| {
+                    host_labels::move_to_new_group(vault, &hosts, path)
+                })
+                .map_err(|e| format!("Could not move the hosts: {e}"))?;
+                this.servers_view
+                    .update(cx, |view, cx| view.deselect(&hosts, cx));
+                Ok(())
+            })
+        });
+    }
+
+    fn ask_new_tag(&mut self, hosts: Vec<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
+        let request = NameRequest {
+            title: "New tag",
+            initial: String::new(),
+            placeholder: "Tag name",
+            confirm_label: "Add",
+        };
+        let this = cx.entity();
+        name_dialog::ask(request, window, cx, move |tag, _, cx| {
+            this.update(cx, |this, cx| {
+                this.edit_vault(cx, |vault| host_labels::add_tag(vault, &hosts, tag))
+                    .map_err(|e| format!("Could not add the tag: {e}"))?;
+                this.servers_view
+                    .update(cx, |view, cx| view.deselect(&hosts, cx));
+                Ok(())
+            })
+        });
+    }
+
+    fn ask_group_name(&mut self, group: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        let vault_state = self.vault_state.read(cx);
+        let Some(name) = vault_state.manager().and_then(|vm| vm.group_name(group)) else {
+            return;
+        };
+        let request = NameRequest {
+            title: "Rename group",
+            initial: name,
+            placeholder: "Group name",
+            confirm_label: "Save",
+        };
+        let this = cx.entity();
+        name_dialog::ask(request, window, cx, move |name, _, cx| {
+            this.update(cx, |this, cx| {
+                this.rename_group(group, name, cx)
+                    .map_err(|e| format!("Could not rename the group: {e}"))
+            })
+        });
+    }
+
+    /// A list filtered by the group, or by one inside it, stays filtered.
+    fn rename_group(
+        &mut self,
+        group: Uuid,
+        name: &str,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let group_paths = |this: &Self, cx: &App| {
+            let vault = this.vault_state.read(cx).manager();
+            vault.map(|vm| vm.list_group_paths()).unwrap_or_default()
+        };
+        let paths_before = group_paths(self, cx);
+        self.edit_vault(cx, |vault| vault.rename_group(group, name))?;
+        let HostScope::Group(shown) = self.servers_view.read(cx).scope().clone() else {
+            return Ok(());
+        };
+        let shown_id = paths_before.iter().find(|(_, path)| *path == shown);
+        let renamed = group_paths(self, cx)
+            .into_iter()
+            .find(|(id, _)| shown_id.is_some_and(|(shown_id, _)| shown_id == id));
+        if let Some((_, path)) = renamed {
+            let scope = HostScope::Group(path);
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.set_scope(scope.clone(), cx));
+            self.servers_view
+                .update(cx, |view, cx| view.set_scope(scope, cx));
+        }
+        Ok(())
     }
 
     fn undo_delete_hosts(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
         let restored = hidden_hosts::unhide(ids, cx);
         tracing::info!(count = restored.len(), "host delete undone");
+        self.sync_session_states(cx);
         self.vault_state.update(cx, |_, cx| cx.notify());
         // The toast closes after the click and must find nothing left to delete.
         if let Some(window) = cx.active_window() {
@@ -2568,34 +3030,41 @@ impl AppView {
     }
 
     /// Delete those of `ids` that are still hidden. Called when the toast
-    /// goes, on lock and on quit.
-    fn delete_hidden_hosts(&mut self, ids: &[Uuid], cx: &mut Context<Self>) {
+    /// goes, on lock and on quit. Returns the edited files that only this
+    /// computer has now.
+    fn delete_hidden_hosts(&mut self, ids: &[Uuid], cx: &mut Context<Self>) -> Vec<UnsentFiles> {
         let ids = hidden_hosts::unhide(ids, cx);
+        let mut unsent = Vec::new();
         if ids.is_empty() {
-            return;
-        }
-        for id in &ids {
-            self.drop_peer_for(&id.to_string(), cx);
+            return unsent;
         }
         let result = self.vault_state.update(cx, |vs, cx| {
             let result = vs.manager_mut().map(|vm| {
                 vm.batch(|vm| {
                     ids.iter()
-                        .map(|id| vm.delete_entry(*id))
+                        // An open tab follows its host to a new id, see `follow_renamed_hosts`.
+                        .map(|id| (*id, vm.current_id(*id), vm.delete_entry(*id)))
                         .collect::<Vec<_>>()
                 })
             });
             cx.notify();
             result
         });
-        let errors: Vec<String> = match result {
-            Some(Ok(results)) => results
-                .into_iter()
-                .filter_map(|r| r.err().map(|e| e.to_string()))
-                .collect(),
-            Some(Err(e)) => vec![e.to_string()],
-            None => vec!["the vault is locked".to_string()],
-        };
+        let mut errors = Vec::new();
+        match result {
+            Some(Ok(results)) => {
+                for (id, current_id, result) in results {
+                    match result {
+                        Ok(()) => unsent.extend(self.close_deleted_host(id, current_id, cx)),
+                        Err(e) => errors.push(e.to_string()),
+                    }
+                }
+            }
+            Some(Err(e)) => errors.push(e.to_string()),
+            None => errors.push("the vault is locked".to_string()),
+        }
+        // A host that could not be deleted is listed again.
+        self.sync_session_states(cx);
         for id in &ids {
             if Preferences::is_pinned(*id, cx) {
                 Preferences::set_pinned(*id, false, cx);
@@ -2603,10 +3072,27 @@ impl AppView {
         }
         if let Some(e) = errors.first() {
             tracing::error!(%e, "failed to delete hosts");
-            self.set_status(format!("Could not delete the host: {e}"), cx);
-            return;
+            self.set_error(format!("Could not delete the host: {e}"), cx);
+            return unsent;
         }
         tracing::info!(count = ids.len(), "hosts deleted");
+        unsent
+    }
+
+    fn close_deleted_host(
+        &mut self,
+        id: Uuid,
+        current_id: Uuid,
+        cx: &mut Context<Self>,
+    ) -> Option<UnsentFiles> {
+        self.drop_peer_for(&id.to_string(), cx);
+        self.closed_tabs.forget(id);
+        self.closed_tabs.forget(current_id);
+        let idx = self.tab_index_for_host(&current_id.to_string(), cx)?;
+        // Closing the tab forgets which files were open.
+        let unsent = self.tabs.get(idx)?.read(cx).unsent_files(cx);
+        self.close_tab(idx, cx);
+        unsent
     }
 
     /// Opens the import dialog by itself for a vault just made, if this
@@ -2676,7 +3162,11 @@ impl AppView {
                             plural(*jumps_skipped, "ProxyJump")
                         ));
                     }
-                    this.set_status(msg, cx);
+                    if save_error.is_some() || *keys_failed > 0 || *jumps_skipped > 0 {
+                        this.set_error(msg, cx);
+                    } else {
+                        this.set_status(msg, cx);
+                    }
                 }
                 ImportViewEvent::Cancelled => {
                     window.close_dialog(cx);
@@ -2710,11 +3200,17 @@ impl AppView {
             .vault_state
             .read(cx)
             .manager()
-            .and_then(|vm| vm.get_entry(id).ok());
-        let Some(entry) = entry else { return };
+            .and_then(|vm| Some((vm.get_entry(id).ok()?, vm.is_team_record(id))));
+        let Some((entry, is_team)) = entry else {
+            return;
+        };
 
         let mut copy = entry.clone();
         copy.id = Uuid::new_v4();
+        // The copy is personal, where these options would run on this computer.
+        if is_team {
+            copy.drop_team_options();
+        }
         // A host without a name is shown by its address, so its copy is too.
         let name = if entry.label.is_empty() {
             &entry.host
@@ -2841,7 +3337,32 @@ impl AppView {
         });
     }
 
+    /// Run `action`, which drops the open host form, after a question when
+    /// that form has unsaved changes.
+    fn leave_form_for(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let has_changes = self.servers_view.read(cx).has_unsaved_form(cx);
+        confirm_dialog::ask_to_discard(
+            self,
+            has_changes,
+            "The host form has changes that are not saved. They will be lost.",
+            window,
+            cx,
+            action,
+        );
+    }
+
     fn show_edit_form(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_form_for(window, cx, move |this, window, cx| {
+            this.open_edit_form(id, window, cx)
+        });
+    }
+
+    fn open_edit_form(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let entry = self
             .vault_state
             .read(cx)
@@ -2856,7 +3377,9 @@ impl AppView {
     }
 
     fn show_server_form(&mut self, mode: FormMode, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_server_form_with_entry(mode, None, window, cx);
+        self.leave_form_for(window, cx, move |this, window, cx| {
+            this.show_server_form_with_entry(mode, None, window, cx)
+        });
     }
 
     fn show_server_form_with_entry(
@@ -2886,25 +3409,9 @@ impl AppView {
                             if is_add {
                                 vm.add_entry(entry.clone())
                             } else {
-                                // The form does not know the detected OS,
-                                // recency or trusted host key; they come from
-                                // the stored entry. The trusted key is kept only
-                                // for the same host:port: a different address is
-                                // a different server and must be confirmed again.
                                 let mut entry = entry.clone();
                                 if let Ok(stored) = vm.get_entry(id) {
-                                    entry.os = stored.os;
-                                    entry.last_opened_at = stored.last_opened_at;
-                                    // The last shown SFTP folders come from the
-                                    // session, not from the form.
-                                    entry.last_local_dir = stored.last_local_dir;
-                                    entry.last_remote_dir = stored.last_remote_dir;
-                                    // Proxy routing is set in Settings, not in
-                                    // the server form.
-                                    entry.proxy = stored.proxy;
-                                    if stored.host == entry.host && stored.port == entry.port {
-                                        entry.host_key_fingerprint = stored.host_key_fingerprint;
-                                    }
+                                    keep_stored_fields(&mut entry, stored, vm.is_team_record(id));
                                 }
                                 vm.update_entry(entry)
                             }
@@ -2938,13 +3445,13 @@ impl AppView {
                         this.open_server_by_id(id, window, cx);
                     } else if is_add {
                         this.servers_view
-                            .update(cx, |view, cx| view.select_host(id, cx));
+                            .update(cx, |view, cx| view.select_host(id, window, cx));
                     }
                 }
-                FormEvent::Cancelled => {
+                FormEvent::Cancelled => this.leave_form_for(window, cx, |this, window, cx| {
                     this.key_share_asked = None;
                     this.close_server_form(window, cx);
-                }
+                }),
                 // The form stays open, so the user's edits survive.
                 FormEvent::ExportKeyToHost { host, key } => {
                     this.add_key_to_host(*host, *key, window, cx)
@@ -3009,6 +3516,21 @@ impl AppView {
             return;
         }
         self.open_extra_terminal(cx);
+    }
+
+    /// A shortcut for the terminals of the tab in front.
+    fn shortcut_in_session(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        run: impl FnOnce(&mut ServerSession, &mut Window, &mut Context<ServerSession>),
+    ) {
+        if self.is_overlay_open(window, cx) {
+            return;
+        }
+        if let Some(session) = self.tabs.get(self.active_tab).cloned() {
+            session.update(cx, |session, cx| run(session, window, cx));
+        }
     }
 
     fn shortcut_toggle_sftp_pane(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3108,7 +3630,8 @@ impl AppView {
         }
     }
 
-    /// The tabs as the sidebar lists them, top to bottom.
+    /// The tabs as the sidebar lists them, top to bottom. The tab of a host
+    /// just deleted is not among them.
     fn tab_order(&self, cx: &App) -> Vec<usize> {
         let ids: Vec<String> = self
             .tabs
@@ -3116,7 +3639,9 @@ impl AppView {
             .map(|tab| tab.read(cx).server_id.clone())
             .collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        crate::ui::sidebar::tab_order(&ids, &Preferences::pinned_hosts(cx))
+        let mut order = crate::ui::sidebar::tab_order(&ids, &Preferences::pinned_hosts(cx));
+        order.retain(|ix| !is_host_hidden(ids[*ix], cx));
+        order
     }
 
     /// The top of the sidebar: room for the traffic lights, the sidebar
@@ -3201,6 +3726,63 @@ impl AppView {
             )
     }
 
+    /// The message of the last action, over the bottom of the working area: a
+    /// result for a few seconds, a failure until it is closed.
+    fn render_status_toast(
+        &self,
+        is_form_shown: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if self.status.is_empty() {
+            return None;
+        }
+        let toast = crate::ui::float_chrome(h_flex())
+            .max_w(rems_from_px(480.))
+            .text_size(rems_from_px(13.))
+            .text_color(cx.theme().foreground);
+        let toast = if self.is_status_error {
+            toast
+                // Wrapped text needs a set width, not only a maximum.
+                .w_full()
+                .occlude()
+                .pl(rems_from_px(12.))
+                .pr(rems_from_px(4.))
+                .py(rems_from_px(4.))
+                .gap(rems_from_px(8.))
+                .items_center()
+                .child(
+                    Icon::new(IconName::TriangleAlert)
+                        .size(rems_from_px(14.))
+                        .flex_none()
+                        .text_color(cx.theme().danger),
+                )
+                .child(div().flex_1().min_w_0().child(self.status.clone()))
+                .child(
+                    controls::icon_button("status-close", Icon::new(IconName::Close), false, cx)
+                        .on_click(cx.listener(|this, _, _, cx| this.set_status(String::new(), cx))),
+                )
+        } else {
+            toast
+                .px(rems_from_px(12.))
+                .py(rems_from_px(7.))
+                .child(div().min_w_0().truncate().child(self.status.clone()))
+        };
+        // The host form has its buttons in the bottom 56px.
+        let bottom = if is_form_shown { 72. } else { 16. };
+        Some(
+            div()
+                .absolute()
+                .left_0()
+                .right_0()
+                .bottom(rems_from_px(bottom))
+                .px(rems_from_px(16.))
+                .flex()
+                .justify_center()
+                .child(toast)
+                .into_any_element(),
+        )
+    }
+
     fn render_active_tab(&self) -> AnyElement {
         match self.tabs.get(self.active_tab) {
             Some(session) => session.clone().into_any_element(),
@@ -3272,27 +3854,9 @@ impl Render for AppView {
             None => self.render_active_tab(),
         };
 
-        // A short message from the last action floats over the bottom of the
-        // working area for a few seconds.
-        let toast = (!self.status.is_empty()).then(|| {
-            div()
-                .absolute()
-                .left_0()
-                .right_0()
-                .bottom(rems_from_px(16.))
-                .flex()
-                .justify_center()
-                .child(
-                    crate::ui::float_chrome(div())
-                        .max_w(rems_from_px(480.))
-                        .px(rems_from_px(12.))
-                        .py(rems_from_px(7.))
-                        .truncate()
-                        .text_size(rems_from_px(13.))
-                        .text_color(cx.theme().foreground)
-                        .child(self.status.clone()),
-                )
-        });
+        let is_form_shown =
+            is_hosts_screen && !is_settings_screen && self.servers_view.read(cx).is_form_open();
+        let toast = self.render_status_toast(is_form_shown, cx);
 
         // Each pane paints its own fill once: the hosts view and a session
         // their own panes, Settings the list's fill under the title row.
@@ -3353,8 +3917,7 @@ impl Render for AppView {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenLocalTerminal, window, cx| {
-                this.drop_settings(cx);
-                this.open_local_terminal(window, cx);
+                this.leave_settings_for(window, cx, Self::open_local_terminal);
             }))
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
                 this.shortcut_new_terminal(window, cx)
@@ -3400,6 +3963,20 @@ impl Render for AppView {
             .on_action(
                 cx.listener(|this, _: &PrevTab, window, cx| this.shortcut_prev_tab(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &NextTerminalTab, window, cx| {
+                this.shortcut_in_session(window, cx, |session, _, cx| session.step_terminal(1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PrevTerminalTab, window, cx| {
+                this.shortcut_in_session(window, cx, |session, _, cx| session.step_terminal(-1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &CloseTerminalTab, window, cx| {
+                this.shortcut_in_session(window, cx, |session, window, cx| {
+                    session.close_active_terminal(window, cx)
+                })
+            }))
+            .on_action(cx.listener(|this, _: &FocusOtherPane, window, cx| {
+                this.shortcut_in_session(window, cx, |session, _, cx| session.focus_other_pane(cx))
+            }))
             .on_action(cx.listener(|this, _: &ActivateTab1, window, cx| {
                 this.shortcut_activate_tab(0, window, cx)
             }))
@@ -3433,7 +4010,7 @@ impl Render for AppView {
                 }
                 // The sidebar starts at the row's left edge.
                 let width = (event.event.position.x - event.bounds.left()).min(
-                    event.bounds.size.width - px(MIN_CARD_WIDTH + 8.) * crate::theme::ui_scale(cx),
+                    event.bounds.size.width - px(MIN_CARD_WIDTH + 8.) * crate::theme::rem_scale(cx),
                 );
                 ResizeEdge::Sidebar.set_width(f32::from(width), cx);
                 cx.notify();
@@ -3490,6 +4067,24 @@ fn quick_connect_entry(
         proxy_command: None,
         created_at: now,
         updated_at: now,
+    }
+}
+
+/// The form does not know the detected OS, recency, the last shown SFTP folders
+/// or the trusted host key; they come from the stored entry.
+fn keep_stored_fields(entry: &mut ServerEntry, stored: ServerEntry, is_team_host: bool) {
+    // A different address is a different server and must be confirmed again.
+    if stored.host == entry.host && stored.port == entry.port {
+        entry.host_key_fingerprint = stored.host_key_fingerprint;
+    }
+    entry.os = stored.os;
+    entry.last_opened_at = stored.last_opened_at;
+    entry.last_local_dir = stored.last_local_dir;
+    entry.last_remote_dir = stored.last_remote_dir;
+    // The host may have become shared while the form was open: a proxy of this
+    // vault must not go to the team.
+    if is_team_host {
+        entry.proxy = stored.proxy;
     }
 }
 
@@ -3557,6 +4152,10 @@ fn next_tab_index(active: usize, tab_count: usize) -> Option<usize> {
     Some((active + 1) % tab_count)
 }
 
+fn is_host_hidden(server_id: &str, cx: &App) -> bool {
+    Uuid::parse_str(server_id).is_ok_and(|id| hidden_hosts::is_hidden(id, cx))
+}
+
 /// Where `tab` sits in `order`; past the end for the home view, which has no tab.
 fn position_in(order: &[usize], tab: usize) -> usize {
     order
@@ -3594,6 +4193,63 @@ fn answer_conflict(
     }
     if let Some(browser) = session.read(cx).browser.clone() {
         browser.update(cx, |browser, cx| answer(browser, local.to_path_buf(), cx));
+    }
+}
+
+type ReopenAnswer = Box<dyn FnOnce(&mut SftpBrowser, PathBuf, &mut Context<SftpBrowser>)>;
+
+/// What is lost or left behind when `session` closes, one sentence each.
+/// `action` is what closes it, as in "Closing the tab".
+fn session_losses(session: &ServerSession, action: &str, cx: &App) -> Vec<String> {
+    let name = session.conn_info.display_name();
+    let work = running_work(session.transfers.len(), session.full_screen_count(cx));
+    let mut losses: Vec<String> = work
+        .map(|(work, pronoun)| format!("{work} still running in {name}. {action} stops {pronoun}."))
+        .into_iter()
+        .collect();
+    losses.extend(unsent_note(session.unsent_edits(cx), name));
+    losses
+}
+
+fn unsent_note(count: usize, host: &str) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some(format!(
+            "1 edited file was not uploaded to {host}. It stays on this computer."
+        )),
+        _ => Some(format!(
+            "{count} edited files were not uploaded to {host}. They stay on this computer."
+        )),
+    }
+}
+
+/// Stays until closed: with the host gone, nothing else leads to these files.
+fn show_unsent_toast(files: UnsentFiles, window: &mut Window, cx: &mut App) {
+    let (message, label) = unsent_toast_text(files.count, &files.host);
+    let toast = Notification::warning(message)
+        .autohide(false)
+        .action(move |_, _, _| {
+            let path = files.path.clone();
+            Button::new("show-unsent")
+                .small()
+                .ghost()
+                .child(label)
+                .on_click(move |_, _, cx| cx.reveal_path(&path))
+        });
+    window.push_notification(toast, cx);
+}
+
+/// The message and the button of the toast.
+fn unsent_toast_text(count: usize, host: &str) -> (String, &'static str) {
+    match count {
+        1 => (
+            format!("1 edited file from {host} was not uploaded"),
+            "Show file",
+        ),
+        _ => (
+            format!("{count} edited files from {host} were not uploaded"),
+            "Show files",
+        ),
     }
 }
 
@@ -3648,6 +4304,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unsent_toast_counts_the_files_of_the_deleted_host() {
+        assert_eq!(
+            unsent_toast_text(1, "web"),
+            (
+                "1 edited file from web was not uploaded".to_string(),
+                "Show file"
+            )
+        );
+        assert_eq!(
+            unsent_toast_text(3, "web"),
+            (
+                "3 edited files from web were not uploaded".to_string(),
+                "Show files"
+            )
+        );
+    }
+
+    #[test]
     fn transfer_notification_title_names_the_kind_and_the_end() {
         assert_eq!(
             transfer_notification_title(TransferKind::Copy, false),
@@ -3664,6 +4338,41 @@ mod tests {
         assert_eq!(
             transfer_notification_title(TransferKind::Download, false),
             "Download finished"
+        );
+    }
+
+    #[test]
+    fn an_edit_saves_the_proxy_but_never_into_a_team_host() {
+        use crate::vault::ProxyChoice;
+        let mut stored = quick_connect_entry("root".into(), "web".into(), 22, None);
+        stored.host_key_fingerprint = Some("SHA256:abc".into());
+        stored.proxy = ProxyChoice::Direct;
+        let mut edited = stored.clone();
+        edited.host_key_fingerprint = None;
+        edited.proxy = ProxyChoice::Use(Uuid::new_v4());
+
+        let mut own = edited.clone();
+        keep_stored_fields(&mut own, stored.clone(), false);
+        assert_eq!(own.proxy, edited.proxy);
+        assert_eq!(own.host_key_fingerprint, stored.host_key_fingerprint);
+
+        let mut moved = edited.clone();
+        moved.port = 2222;
+        keep_stored_fields(&mut moved, stored.clone(), true);
+        assert_eq!(moved.proxy, ProxyChoice::Direct);
+        assert_eq!(moved.host_key_fingerprint, None);
+    }
+
+    #[test]
+    fn unsent_note_counts_one_file_and_many() {
+        assert_eq!(unsent_note(0, "web-prod"), None);
+        assert_eq!(
+            unsent_note(1, "web-prod").as_deref(),
+            Some("1 edited file was not uploaded to web-prod. It stays on this computer.")
+        );
+        assert_eq!(
+            unsent_note(3, "web-prod").as_deref(),
+            Some("3 edited files were not uploaded to web-prod. They stay on this computer.")
         );
     }
 

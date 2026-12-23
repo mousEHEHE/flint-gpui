@@ -7,13 +7,17 @@
 mod files;
 
 pub use files::{
-    export_current_theme, open_themes_folder, ThemeLibrary, DEFAULT_DARK, DEFAULT_LIGHT,
+    current_theme, open_themes_folder, themes_dir, write_new_theme, ThemeLibrary, DEFAULT_DARK,
+    DEFAULT_LIGHT,
 };
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
-use gpui::{px, App, Hsla, SharedString, Window, WindowAppearance, WindowBackgroundAppearance};
+use gpui::{
+    px, size, App, Hsla, Pixels, SharedString, Size, Window, WindowAppearance,
+    WindowBackgroundAppearance,
+};
 use gpui_component::theme::{Theme, ThemeMode, ThemeTokens};
 
 use crate::preferences::{Pane, Preferences, ThemePreference, MAX_PANE_TRANSPARENCY};
@@ -664,6 +668,15 @@ pub fn auto_ui_scale(display_width: f32) -> f32 {
     }
 }
 
+/// The window grows with the interface, but never past the free screen area:
+/// a laptop at 150% has fewer points than the design size.
+pub fn start_window_size(screen: Size<Pixels>, scale: f32) -> Size<Pixels> {
+    size(
+        px(1100. * scale).round().min(screen.width * 0.95),
+        px(700. * scale).round().min(screen.height * 0.95),
+    )
+}
+
 pub fn ui_scale(cx: &App) -> f32 {
     Preferences::ui_scale(cx).unwrap_or_else(auto_ui_scale_now)
 }
@@ -713,6 +726,12 @@ pub fn set_ui_scale(scale: Option<f32>, cx: &mut App) {
 /// The window's rem: the font size times the interface scale.
 fn base_rem(cx: &App) -> gpui::Pixels {
     px(Preferences::ui_font_size(cx) * ui_scale(cx))
+}
+
+/// How much larger than the design everything in `rems_from_px` is drawn: the
+/// interface scale and the font size setting together.
+pub fn rem_scale(cx: &App) -> f32 {
+    base_rem(cx) / px(UI_REM_BASE)
 }
 
 pub fn apply_ui_scale(cx: &mut App) {
@@ -836,8 +855,13 @@ pub const DEFAULT_UI_FONT: &str = if cfg!(target_os = "macos") {
     "Inter"
 };
 // Cascadia Code's Regular draws heavy next to the system font on macOS, so data text
-// uses a static light instance of it (wght 320). The terminal keeps the real family.
-pub const DEFAULT_MONO_FONT: &str = "Flint Mono";
+// uses a static light instance of it (wght 320). Elsewhere text draws thinner and
+// that instance is hard to read. The terminal keeps the real family.
+pub const DEFAULT_MONO_FONT: &str = if cfg!(target_os = "macos") {
+    "Flint Mono"
+} else {
+    "Cascadia Code"
+};
 
 static UI_FAMILY: RwLock<SharedString> = RwLock::new(SharedString::new_static(DEFAULT_UI_FONT));
 static MONO_FAMILY: RwLock<SharedString> = RwLock::new(SharedString::new_static(DEFAULT_MONO_FONT));
@@ -928,12 +952,40 @@ pub fn border() -> Hsla {
 
 /// Placeholder text in inputs. No ThemeColor field exists for this.
 pub fn text_placeholder() -> Hsla {
-    active().text_placeholder
+    let palette = active();
+    midway(palette.text_placeholder, palette.text_dim)
 }
 
 /// Tertiary text: addresses, captions, column heads, icons.
 pub fn text_dim() -> Hsla {
-    active().text_dim
+    dim_on_screen(&active())
+}
+
+fn dim_on_screen(palette: &Palette) -> Hsla {
+    midway(palette.text_dim, palette.text_muted)
+}
+
+/// The outline of a text field without focus. Not `border.focused`: in some
+/// themes that is the accent, which marks the focused field.
+pub fn field_border() -> Hsla {
+    field_border_of(&active())
+}
+
+fn field_border_of(palette: &Palette) -> Hsla {
+    dim_on_screen(palette).opacity(0.5)
+}
+
+/// Faint text is small, so it goes halfway to the next stronger colour.
+/// Done on read: an exported theme keeps its own colour.
+fn midway(a: Hsla, b: Hsla) -> Hsla {
+    let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+    gpui::Rgba {
+        r: (a.r + b.r) / 2.,
+        g: (a.g + b.g) / 2.,
+        b: (a.b + b.b) / 2.,
+        a: (a.a + b.a) / 2.,
+    }
+    .into()
 }
 
 /// Secondary muted text: pill labels, section heads.
@@ -1326,7 +1378,7 @@ fn apply_theme(cx: &mut App) {
     t.muted_foreground = p.text_muted;
 
     t.border = p.border;
-    t.input  = p.control_background;
+    t.input  = field_border();
     t.ring   = p.focus_ring;
 
     t.primary            = p.accent;
@@ -1516,6 +1568,19 @@ mod tests {
     }
 
     #[test]
+    fn the_start_window_fits_the_screen() {
+        let start =
+            |width, height| start_window_size(size(px(width), px(height)), auto_ui_scale(width));
+        assert_eq!(start(1512., 900.), size(px(1100.), px(700.)));
+        assert_eq!(start(2560., 1392.), size(px(1320.), px(840.)));
+        // 1920x1080 at 150% and 175%, less the taskbar.
+        for (width, height) in [(1280., 672.), (1097., 569.)] {
+            let fitted = start(width, height);
+            assert!(fitted.width < px(width) && fitted.height < px(height));
+        }
+    }
+
+    #[test]
     fn ui_scale_steps_stop_at_the_ends() {
         assert_eq!(next_ui_scale_step(1.0, true), 1.1);
         assert_eq!(next_ui_scale_step(1.2, true), 1.25);
@@ -1555,10 +1620,14 @@ mod tests {
     }
 
     /// Grounds and roles carry alpha, so both are flattened over the opaque
-    /// list fill first. The design sets tertiary text near 3:1 on purpose.
+    /// list fill first. A theme may set tertiary text near 3:1; it is drawn stronger.
     fn assert_roles_readable(base: Hsla, grounds: &[(&str, Hsla)], roles: &[(&str, Hsla)]) {
         for (role_name, role) in roles {
-            let minimum = if *role_name == "text_dim" { 3.0 } else { 4.5 };
+            let minimum = match *role_name {
+                "text_dim" => 3.0,
+                "text_dim on screen" => 3.7,
+                _ => 4.5,
+            };
             for (ground_name, ground) in grounds {
                 let ground = over(*ground, base);
                 let ratio = contrast(over(*role, ground), ground);
@@ -1579,12 +1648,12 @@ mod tests {
 
     #[test]
     fn palette_switches_and_restores() {
-        assert_eq!(text_dim(), stored(&DARK).text_dim);
+        assert_eq!(text(), stored(&DARK).text);
         assert_eq!(accent(), stored(&DARK).accent);
 
         let before = generation();
         set_mode(ThemeMode::Light);
-        assert_eq!(text_dim(), stored(&LIGHT).text_dim);
+        assert_eq!(text(), stored(&LIGHT).text);
         assert_eq!(accent(), stored(&LIGHT).accent);
         assert!(is_light());
         assert!(generation() > before);
@@ -1596,7 +1665,7 @@ mod tests {
 
         set_mode(ThemeMode::Dark);
         assert!(!is_light());
-        assert_eq!(text_dim(), stored(&DARK).text_dim);
+        assert_eq!(text(), stored(&DARK).text);
         assert_eq!(accent(), stored(&DARK).accent);
     }
 
@@ -1647,6 +1716,7 @@ mod tests {
             ("text", p.text),
             ("text_muted", p.text_muted),
             ("text_dim", p.text_dim),
+            ("text_dim on screen", dim_on_screen(p)),
             ("text_editor", p.text_editor),
             ("accent", p.accent),
             ("success", p.success),
@@ -1714,6 +1784,7 @@ mod tests {
             ("text", p.text),
             ("text_muted", p.text_muted),
             ("text_dim", p.text_dim),
+            ("text_dim on screen", dim_on_screen(p)),
         ];
         assert_roles_readable(p.modal_background, &grounds, &roles);
     }
@@ -1742,6 +1813,44 @@ mod tests {
         ] {
             let ratio = contrast(ink, fill);
             assert!(ratio >= 4.5, "{name} is {ratio:.2}:1 on its fill, below AA");
+        }
+    }
+
+    #[test]
+    fn midway_dim_text_is_readable_on_solid_panes() {
+        // Glass Light's own secondary text is close to 4.5, so its midpoint is under it.
+        for (id, minimum) in [
+            (DEFAULT_DARK, 4.5),
+            ("midnight", 4.5),
+            ("graphite", 4.5),
+            (DEFAULT_LIGHT, 3.9),
+        ] {
+            let mut palette = files::builtin_palette(id);
+            palette.apply_translucency(Translucency::uniform(0.));
+            let dim = dim_on_screen(&palette);
+            for ground in [palette.sidebar_background, palette.list_background] {
+                let ratio = contrast(over(dim, ground), ground);
+                assert!(ratio >= minimum, "{id}: {ratio:.2}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_field_without_focus_has_a_visible_outline() {
+        for id in [
+            DEFAULT_DARK,
+            DEFAULT_LIGHT,
+            "paper",
+            "solarized-light",
+            "phosphor",
+            "high-contrast",
+        ] {
+            let mut palette = files::builtin_palette(id);
+            palette.apply_translucency(Translucency::uniform(0.));
+            for ground in [palette.sidebar_background, palette.list_background] {
+                let ratio = contrast(over(field_border_of(&palette), ground), ground);
+                assert!(ratio >= 1.8, "{id}: {ratio:.2}");
+            }
         }
     }
 

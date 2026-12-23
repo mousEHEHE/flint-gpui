@@ -35,7 +35,6 @@ use crate::ui::keymap;
 #[derive(Clone, Debug)]
 pub enum SyncIndicator {
     Uploading,
-    Downloading,
     Synced { at: SystemTime },
     Conflict,
     Error,
@@ -73,10 +72,15 @@ struct VisibleColumns {
 
 fn visible_columns(width: Pixels) -> VisibleColumns {
     let w: f32 = width.into();
+    // What the name column needs, with everything to the left of it.
+    let name = 2. * (LIST_INSET + ROW_PADDING) + ICON_SIZE + COLUMN_GAP + MIN_NAME_WIDTH;
+    let size = name + COLUMN_GAP + SIZE_WIDTH;
+    let modified = size + COLUMN_GAP + MODIFIED_WIDTH;
+    let perms = modified + COLUMN_GAP + PERMS_WIDTH;
     VisibleColumns {
-        size: w >= 200.,
-        modified: w >= 290.,
-        perms: w >= 420.,
+        size: w >= size,
+        modified: w >= modified,
+        perms: w >= perms,
         history_buttons: w >= 420.,
         extra_buttons: w >= 340.,
     }
@@ -287,7 +291,39 @@ enum PaneDialog {
     },
 }
 
-/// Title and body text of the delete dialog for these entries.
+const TRASH_NAME: &str = if cfg!(windows) {
+    "Recycle Bin"
+} else {
+    "Trash"
+};
+const MOVE_TO_TRASH: &str = if cfg!(windows) {
+    "Move to Recycle Bin"
+} else {
+    "Move to Trash"
+};
+
+/// Title and body text of the delete dialog for entries on this computer.
+fn trash_prompt(entries: &[MenuEntry]) -> (String, String) {
+    match entries {
+        [entry] => {
+            let what = if entry.is_dir {
+                "It and everything inside it"
+            } else {
+                "It"
+            };
+            (
+                format!("Delete \u{201c}{}\u{201d}?", entry.name),
+                format!("{what} will be moved to the {TRASH_NAME}."),
+            )
+        }
+        _ => (
+            format!("Delete {} items?", entries.len()),
+            format!("They will be moved to the {TRASH_NAME}."),
+        ),
+    }
+}
+
+/// Title and body text of the delete dialog for entries on a server.
 fn delete_prompt(entries: &[MenuEntry]) -> (String, String) {
     let folder_count = entries.iter().filter(|e| e.is_dir).count();
     if let [entry] = entries {
@@ -526,6 +562,8 @@ const SPIN_CYCLE: Duration = Duration::from_millis(800);
 const LIST_INSET: f32 = 8.;
 /// Space inside a row before its icon and after its last column.
 const ROW_PADDING: f32 = 12.;
+/// A metadata column shows only when the name keeps this much.
+const MIN_NAME_WIDTH: f32 = 140.;
 const SIZE_WIDTH: f32 = 64.;
 const MODIFIED_WIDTH: f32 = 84.;
 const PERMS_WIDTH: f32 = 84.;
@@ -579,6 +617,8 @@ pub struct FilePane {
     /// fit. Updated by a canvas probe at prepaint. Starts wide so the first
     /// frame shows everything.
     list_width: Pixels,
+    /// The room for the path in the header, from the same kind of probe.
+    path_width: Pixels,
     /// Quick-filter substring. Empty means no filter. Set via the filter field.
     filter: String,
     /// Indices into `entries` of the rows shown, see `update_visible`. Kept
@@ -660,6 +700,7 @@ impl FilePane {
             is_refocus_pending: false,
             dialog: None,
             list_width: px(600.),
+            path_width: px(400.),
             filter: String::new(),
             visible: Rc::from([]),
             filter_input: None,
@@ -813,7 +854,7 @@ impl FilePane {
             .size
             .height;
         let row_height = px(crate::theme::row_height_compact() + crate::theme::row_gap())
-            * crate::theme::ui_scale(cx);
+            * crate::theme::rem_scale(cx);
         ((height / row_height) as i32 - 1).max(1)
     }
 
@@ -1602,7 +1643,11 @@ impl FilePane {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let (title, question) = delete_prompt(entries);
+        let (title, question) = if self.kind.is_remote() {
+            delete_prompt(entries)
+        } else {
+            trash_prompt(entries)
+        };
         let detail = delete_detail(entries);
         let items = entries
             .iter()
@@ -2154,7 +2199,7 @@ impl FilePane {
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(rems_from_px(12.))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
                                 .child(format!("in {}", self.path)),
@@ -2170,7 +2215,7 @@ impl FilePane {
                         .gap_2()
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(rems_from_px(12.))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
                                 .child(format!("in {}", self.path)),
@@ -2197,13 +2242,17 @@ impl FilePane {
                         )
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(rems_from_px(12.))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
                                 .child(detail.clone()),
                         )
                         .into_any_element(),
-                    "Delete",
+                    if self.kind.is_remote() {
+                        "Delete"
+                    } else {
+                        MOVE_TO_TRASH
+                    },
                     true,
                 ),
                 PaneDialog::Chmod {
@@ -2222,7 +2271,7 @@ impl FilePane {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(rems_from_px(12.))
                                     .text_color(theme.muted_foreground)
                                     .child("Octal mode (e.g. 644, 755):"),
                             )
@@ -2230,7 +2279,7 @@ impl FilePane {
                             .child(
                                 div()
                                     .font_family(crate::theme::mono_font())
-                                    .text_xs()
+                                    .text_size(rems_from_px(12.))
                                     .text_color(theme.muted_foreground)
                                     .child(preview),
                             )
@@ -2330,7 +2379,13 @@ impl FilePane {
 impl FilePane {
     /// The path as folders to click: each one opens that folder.
     fn render_breadcrumbs(&self, path: &str, cx: &mut Context<Self>) -> gpui::Div {
-        let crumbs = breadcrumbs(path);
+        let mut crumbs = breadcrumbs(path);
+        let first = first_shown_crumb(&crumbs, self.path_width / px(1.));
+        if first > 0 {
+            // One "…" for the folders that do not fit; it opens the nearest of them.
+            crumbs.drain(..first - 1);
+            crumbs[0].0 = "\u{2026}".to_string();
+        }
         let separator = if path.contains('\\') && !path.contains('/') {
             "\\"
         } else {
@@ -2382,6 +2437,28 @@ impl FilePane {
         }
         row
     }
+}
+
+/// The first crumb to draw in `width`, so the current folder is always in view.
+/// Goes by the width of a monospace character at the crumbs' size.
+fn first_shown_crumb(crumbs: &[(String, String)], width: f32) -> usize {
+    const CHAR: f32 = 7.2;
+    const PADDING: f32 = 8.;
+    let crumb_width = |label: &str| label.chars().count() as f32 * CHAR + PADDING + CHAR;
+    let total: f32 = crumbs.iter().map(|(label, _)| crumb_width(label)).sum();
+    if total <= width {
+        return 0;
+    }
+    let mut left = width - crumb_width("\u{2026}");
+    let mut first = crumbs.len().saturating_sub(1);
+    for (ix, (label, _)) in crumbs.iter().enumerate().rev() {
+        left -= crumb_width(label);
+        if left < 0. {
+            break;
+        }
+        first = ix;
+    }
+    first
 }
 
 /// `(label, folder)` for each folder from the root down to `path`.
@@ -2440,9 +2517,13 @@ impl Render for FilePane {
             has_focus,
             pick_source,
             cx,
-        );
+        )
+        // In a narrow pane the path needs the room more than the name does.
+        .max_w(rems_from_px((self.list_width / px(1.) * 0.35).min(180.)));
 
         let is_editing = self.is_editing_path;
+        // A narrow pane gives the whole header to the path being typed.
+        let is_path_alone = is_editing && self.list_width < px(400.);
         let path_input = self.path_input.clone();
         let path_disp = self.path.clone();
 
@@ -2455,15 +2536,39 @@ impl Render for FilePane {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(Input::new(input).xsmall())
+                    // Same text as the crumbs it replaces.
+                    .child(
+                        Input::new(input)
+                            .xsmall()
+                            .font_family(crate::theme::mono_font())
+                            .text_size(rems_from_px(12.)),
+                    )
                     .into_any_element()
             } else {
                 div().flex_1().into_any_element()
             }
         } else {
             // A click past the crumbs, or on the current folder, edits the path.
+            let view = cx.entity();
             div()
                 .id("path-display")
+                .relative()
+                .child(
+                    canvas(
+                        move |bounds: Bounds<Pixels>, _, app| {
+                            let width = bounds.size.width / crate::theme::rem_scale(app);
+                            view.update(app, |this, cx| {
+                                if this.path_width != width {
+                                    this.path_width = width;
+                                    cx.notify();
+                                }
+                            });
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
                 .flex_1()
                 .min_w_0()
                 .h(rems_from_px(24.))
@@ -2485,7 +2590,7 @@ impl Render for FilePane {
                 div()
                     .w(rems_from_px(150.))
                     .flex_shrink_0()
-                    .child(Input::new(input).xsmall())
+                    .child(Input::new(input).xsmall().text_size(rems_from_px(13.)))
             });
 
         // A canvas that only reports the pane width at prepaint, so the next
@@ -2495,7 +2600,7 @@ impl Render for FilePane {
             canvas(
                 move |bounds: Bounds<Pixels>, _, app| {
                     // Column breakpoints are in 100% units.
-                    let w = bounds.size.width / crate::theme::ui_scale(app);
+                    let w = bounds.size.width / crate::theme::rem_scale(app);
                     view.update(app, |this, cx| {
                         let was = visible_columns(this.list_width);
                         this.list_width = w;
@@ -2532,7 +2637,7 @@ impl Render for FilePane {
                     .pr(rems_from_px(10.))
                     .gap(rems_from_px(2.))
                     .items_center()
-                    .child(pill)
+                    .children((!is_path_alone).then_some(pill))
                     .child(path_area)
                     .children(filter_field)
                     .children(cols.history_buttons.then(|| {
@@ -2553,7 +2658,7 @@ impl Render for FilePane {
                             .tooltip(keymap::with_label("Forward", "files.forward", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
                     }))
-                    .child(
+                    .children((!is_path_alone).then(|| {
                         Button::new("filter")
                             .ghost()
                             .icon(IconName::Search)
@@ -2562,8 +2667,8 @@ impl Render for FilePane {
                             .tooltip("Filter files")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)),
-                            ),
-                    )
+                            )
+                    }))
                     .children(cols.extra_buttons.then(|| {
                         Button::new("show-hidden")
                             .ghost()
@@ -2587,15 +2692,15 @@ impl Render for FilePane {
                                 this.open_new_folder_dialog(window, cx)
                             }))
                     }))
-                    .child(
+                    .children((!is_path_alone).then(|| {
                         Button::new("go-up")
                             .ghost()
                             .icon(Icon::empty().path("icons/arrow-up.svg"))
                             .small()
                             .tooltip("Parent folder")
-                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx))),
-                    )
-                    .child(
+                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
+                    }))
+                    .children((!is_path_alone).then(|| {
                         Button::new("refresh")
                             .ghost()
                             .icon(Icon::empty().path("icons/rotate-cw.svg"))
@@ -2603,8 +2708,8 @@ impl Render for FilePane {
                             .loading(self.is_animating)
                             .small()
                             .tooltip("Refresh")
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx))),
-                    ),
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    })),
             )
             .child(
                 h_flex()
@@ -2664,7 +2769,7 @@ impl Render for FilePane {
                     .child(
                         div()
                             .max_w_full()
-                            .text_xs()
+                            .text_size(rems_from_px(12.))
                             .text_color(muted_fg)
                             .child(error.path.clone()),
                     )
@@ -2829,7 +2934,7 @@ pub fn source_pill(
     has_focus: bool,
     on_click: Option<SourcePillClick>,
     cx: &App,
-) -> impl IntoElement + use<> {
+) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let fg = theme.foreground;
     let muted_fg = theme.muted_foreground;
@@ -3078,13 +3183,12 @@ fn entry_row(
     let sync_elem: Option<gpui::AnyElement> = sync.map(|state| {
         let (label, color) = match state {
             SyncIndicator::Uploading => ("syncing".to_string(), None),
-            SyncIndicator::Downloading => ("reloading".to_string(), None),
             SyncIndicator::Synced { at } => (format!("synced {}", fmt_sync_time(at)), None),
             SyncIndicator::Conflict => ("conflict".to_string(), Some(crate::theme::conflict())),
             SyncIndicator::Error => ("sync failed".to_string(), Some(danger)),
         };
         div()
-            .text_xs()
+            .text_size(rems_from_px(12.))
             .text_color(muted_fg)
             .when_some(color, |el, c| el.text_color(c))
             .flex_shrink_0()
@@ -3124,6 +3228,8 @@ fn entry_row(
             (Some(input), _) => div()
                 .flex_1()
                 .min_w_0()
+                // The field's border and padding, so the text stays where the name was.
+                .ml(px(-5.))
                 // The row under it would take the click and the keys.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(Input::new(input).xsmall().text_size(rems_from_px(13.)))
@@ -3425,6 +3531,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn columns_leave_room_for_the_name() {
+        // One pane beside the server panel at 125%, then two panes at 100%.
+        let narrow = visible_columns(px(290.));
+        assert!(narrow.size && !narrow.modified && !narrow.perms);
+        let half = visible_columns(px(427.));
+        assert!(half.size && half.modified && !half.perms);
+        assert!(visible_columns(px(600.)).perms);
+    }
+
+    #[test]
     fn parent_dir_handles_remote_and_local_paths() {
         assert_eq!(parent_dir("/srv/app/file.txt"), "/srv/app");
         assert_eq!(parent_dir("/file.txt"), "/");
@@ -3630,6 +3746,22 @@ mod tests {
     }
 
     #[test]
+    fn a_local_delete_is_announced_as_a_move_to_the_trash() {
+        let (title, question) = trash_prompt(&[menu_entry("a.txt", false, None)]);
+        assert_eq!(title, "Delete \u{201c}a.txt\u{201d}?");
+        assert_eq!(question, format!("It will be moved to the {TRASH_NAME}."));
+
+        let folder = menu_entry("logs", true, None);
+        assert!(trash_prompt(std::slice::from_ref(&folder))
+            .1
+            .contains("everything inside it"));
+
+        let (title, question) = trash_prompt(&[folder, menu_entry("a.txt", false, None)]);
+        assert_eq!(title, "Delete 2 items?");
+        assert_eq!(question, format!("They will be moved to the {TRASH_NAME}."));
+    }
+
+    #[test]
     fn chmod_starts_with_the_mode_all_entries_share() {
         let same = [
             menu_entry("a", false, Some(0o100644)),
@@ -3786,6 +3918,15 @@ mod tests {
         v.sort_by(|a, b| cmp_entries(a, b, SortKey::Size, SortDir::Desc));
         let names: Vec<&str> = v.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["dir", "big", "small"]);
+    }
+
+    #[test]
+    fn a_long_path_keeps_its_last_folders() {
+        let crumbs = breadcrumbs("/srv/www/application/releases/current");
+        assert_eq!(first_shown_crumb(&crumbs, 600.), 0);
+        assert_eq!(crumbs[first_shown_crumb(&crumbs, 200.)].0, "releases");
+        assert_eq!(first_shown_crumb(&crumbs, 10.), crumbs.len() - 1);
+        assert_eq!(first_shown_crumb(&breadcrumbs("/"), 10.), 0);
     }
 
     #[test]

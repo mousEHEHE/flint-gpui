@@ -3,17 +3,18 @@ use std::time::{Duration, Instant};
 
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
-use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
+use crate::ui::context_menu::{ContextMenu, ContextMenuItem, PopoverMenu};
+use crate::ui::controls::TabStop as _;
 use crate::ui::{rems_from_px, scaled_px};
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, Anchor, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, SharedString,
-    Stateful, Window,
+    EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Stateful, Window,
 };
 use gpui_component::{
     h_flex,
-    input::{Input, InputState},
+    input::{Escape, Input, InputState},
     spinner::Spinner,
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
@@ -21,6 +22,7 @@ use gpui_component::{
 use uuid::Uuid;
 
 use crate::ui::host_icon::host_icon;
+use crate::ui::host_labels::{self, LabelChange, PickHandler};
 use crate::ui::host_sharing;
 use crate::ui::import_view::{is_termius_found, TermiusOnDisk};
 use crate::ui::keymap;
@@ -58,6 +60,9 @@ const ROW_TILE: f32 = 22.;
 /// The row's columns, from the design. Name and address give way first.
 const NAME_WIDTH: f32 = 200.;
 const ADDRESS_WIDTH: f32 = 224.;
+/// A wide window lets both columns grow this far before the rest goes empty.
+const MAX_NAME_WIDTH: f32 = 300.;
+const MAX_ADDRESS_WIDTH: f32 = 340.;
 const END_WIDTH: f32 = 88.;
 /// A row's own left padding; group labels start there too.
 const ROW_INSET: f32 = 12.;
@@ -70,25 +75,44 @@ fn ssh_config_offer(host_count: usize) -> Option<String> {
     }
 }
 
-/// A quiet button of the empty host list.
+/// A button of the empty host list; the main one is filled.
 fn empty_state_button(
     id: &'static str,
     label: &'static str,
+    is_primary: bool,
     event: fn() -> ServersViewEvent,
     cx: &mut Context<ServersView>,
-) -> impl IntoElement {
+) -> Stateful<Div> {
+    let theme = cx.theme();
+    let (fill, hover, active, ink) = if is_primary {
+        (
+            theme.button_primary,
+            theme.button_primary_hover,
+            theme.button_primary_active,
+            theme.button_primary_foreground,
+        )
+    } else {
+        (
+            flint_theme::element(),
+            flint_theme::element_hover(),
+            flint_theme::element_active(),
+            theme.foreground,
+        )
+    };
     h_flex()
         .id(id)
+        .tab_button()
         .h(rems_from_px(28.))
         .px(rems_from_px(12.))
         .items_center()
         .rounded(rems_from_px(flint_theme::row_radius()))
-        .bg(flint_theme::element())
+        .bg(fill)
         .text_size(rems_from_px(13.))
-        .text_color(cx.theme().foreground)
+        .when(is_primary, |el| el.font_weight(gpui::FontWeight::MEDIUM))
+        .text_color(ink)
         .cursor_pointer()
-        .hover(|s| s.bg(flint_theme::element_hover()))
-        .active(|s| s.bg(flint_theme::element_active()))
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(active))
         .on_click(cx.listener(move |_, _, _, cx| cx.emit(event())))
         .child(label)
 }
@@ -122,10 +146,11 @@ pub enum ServersViewEvent {
     ConnectInNewTab(Uuid),
     /// Show the host's files beside the session in front.
     OpenInSplit(Uuid),
-    MoveToGroup {
+    ChangeLabels {
         hosts: Vec<Uuid>,
-        group: Option<Uuid>,
+        change: LabelChange,
     },
+    RenameGroupRequested(Uuid),
 }
 
 /// Hosts dragged onto a folder heading.
@@ -174,13 +199,21 @@ fn host_range(order: &[Uuid], anchor: Uuid, to: Uuid) -> Vec<Uuid> {
     }
 }
 
+/// A host the filters hide must not be deleted or moved with the ones on screen.
+fn keep_visible(selected: &mut Vec<Uuid>, visible: &[Uuid]) {
+    selected.retain(|id| visible.contains(id));
+}
+
 pub struct ServersView {
     focus_handle: FocusHandle,
     vault_state: Entity<VaultState>,
     /// Picked with the keys or Cmd/Shift+click. The last one is where the
     /// arrow keys move from.
     selected: Vec<Uuid>,
-    is_selection_menu_open: bool,
+    /// Which menu of the selection bar is open, by its id.
+    open_selection_menu: Option<&'static str>,
+    /// The group whose heading was right-clicked, and where.
+    group_menu_at: Option<(Uuid, Point<Pixels>)>,
     search_input: Entity<InputState>,
     search: String,
     /// The toolbar shows the search field instead of its button.
@@ -230,6 +263,9 @@ impl ServersView {
                         this.search = input_entity.read(cx).value().to_string();
                         cx.notify();
                     }
+                    gpui_component::input::InputEvent::PressEnter { .. } => {
+                        this.open_first_match(cx)
+                    }
                     // An empty field folds back into its button.
                     gpui_component::input::InputEvent::Blur if this.search.is_empty() => {
                         this.is_search_open = false;
@@ -273,10 +309,11 @@ impl ServersView {
         .detach();
 
         Self {
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             vault_state,
             selected: Vec::new(),
-            is_selection_menu_open: false,
+            open_selection_menu: None,
+            group_menu_at: None,
             search_input,
             search: String::new(),
             is_search_open: false,
@@ -320,7 +357,26 @@ impl ServersView {
         }
     }
 
-    pub fn select_host(&mut self, id: Uuid, cx: &mut Context<Self>) {
+    pub fn is_form_open(&self) -> bool {
+        self.form.is_some()
+    }
+
+    pub fn has_unsaved_form(&self, cx: &App) -> bool {
+        self.form
+            .as_ref()
+            .is_some_and(|form| form.read(cx).has_changes(cx))
+    }
+
+    /// Select a host just saved. Filters that would hide it are dropped.
+    pub fn select_host(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.host_order(cx).contains(&id) {
+            self.search.clear();
+            self.search_input
+                .update(cx, |input, cx| input.set_value("", window, cx));
+            self.is_search_open = false;
+            self.tag_filter.clear();
+            self.pick_scope(HostScope::All, cx);
+        }
         self.selected = vec![id];
         cx.notify();
     }
@@ -329,6 +385,32 @@ impl ServersView {
         self.is_search_open = true;
         self.search_input
             .update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
+    /// Enter in the search field.
+    fn open_first_match(&mut self, cx: &mut Context<Self>) {
+        if self.search.trim().is_empty() {
+            return;
+        }
+        let first = self
+            .visible_entries(self.all_entries(cx))
+            .into_iter()
+            .next();
+        if let Some(entry) = first {
+            cx.emit(ServersViewEvent::OpenServer(entry));
+        }
+    }
+
+    /// Escape in the search field: clear the query, then go back to the list.
+    fn leave_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.search.is_empty() {
+            window.focus(&self.focus_handle, cx);
+            return;
+        }
+        self.search.clear();
+        self.search_input
+            .update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
@@ -352,6 +434,17 @@ impl ServersView {
     fn close_menus(&mut self) {
         self.open_menu_for = None;
         self.is_inspector_menu_open = false;
+        self.open_selection_menu = None;
+        self.group_menu_at = None;
+    }
+
+    pub fn deselect(&mut self, hosts: &[Uuid], cx: &mut Context<Self>) {
+        self.selected.retain(|id| !hosts.contains(id));
+        cx.notify();
+    }
+
+    pub fn scope(&self) -> &HostScope {
+        &self.scope
     }
 
     fn copy_ssh_command(&self, id: Uuid, cx: &mut Context<Self>) {
@@ -370,7 +463,7 @@ impl ServersView {
     }
 
     /// The hosts the filters and the search leave, in the order they show:
-    /// folders by name, then the ungrouped ones.
+    /// folders by name, then the ungrouped ones, each sorted by host name.
     fn visible_entries(&self, entries: Vec<ServerEntrySummary>) -> Vec<ServerEntrySummary> {
         let search = self.search.trim().to_lowercase();
         let mut visible: Vec<ServerEntrySummary> = entries
@@ -382,8 +475,12 @@ impl ServersView {
             .filter(|e| self.tag_filter.iter().all(|t| e.tag_names.contains(t)))
             .filter(|e| crate::ui::command_palette::host_matches(e, &search))
             .collect();
-        visible.sort_by(|a, b| {
-            (a.group_name.is_none(), &a.group_name).cmp(&(b.group_name.is_none(), &b.group_name))
+        visible.sort_by_cached_key(|e| {
+            (
+                e.group_name.is_none(),
+                e.group_name.clone(),
+                natural_key(&host_name(e)),
+            )
         });
         visible
     }
@@ -456,9 +553,10 @@ impl ServersView {
         if !self.focus_handle.is_focused(window) || keystroke.modifiers.modified() {
             return;
         }
+        let order = self.host_order(cx);
+        keep_visible(&mut self.selected, &order);
         match keystroke.key.as_str() {
             "up" | "down" => {
-                let order = self.host_order(cx);
                 let next = step_host(
                     &order,
                     self.selected.last().copied(),
@@ -483,6 +581,9 @@ impl ServersView {
     }
 
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
+        // The filters may have changed since the last render.
+        let visible = self.host_order(cx);
+        keep_visible(&mut self.selected, &visible);
         if self.selected.is_empty() {
             return;
         }
@@ -491,47 +592,28 @@ impl ServersView {
         cx.notify();
     }
 
-    /// "Move to group…": every folder, and out of any folder.
-    fn group_menu(
-        &self,
-        id: &'static str,
+    /// What the group and tag menus do for `hosts`.
+    fn label_picker(
         hosts: Vec<Uuid>,
         cx: &mut Context<Self>,
-    ) -> Option<ContextMenuItem> {
-        let groups = self
-            .vault_state
-            .read(cx)
-            .manager()
-            .map(|vm| vm.list_group_paths())
-            .unwrap_or_default();
-        if groups.is_empty() {
-            return None;
-        }
-        let choices = groups
-            .into_iter()
-            .map(|(group, name)| (Some(group), name))
-            .chain(std::iter::once((None, "No group".to_string())));
-        let items = choices
-            .enumerate()
-            .map(|(ix, (group, name))| {
-                let hosts = hosts.clone();
-                ContextMenuItem::new(
-                    (id, ix),
-                    name,
-                    cx.listener(move |this, _, _, cx| {
-                        this.close_menus();
-                        this.is_selection_menu_open = false;
+    ) -> impl Fn(LabelChange) -> PickHandler + Clone {
+        let this = cx.weak_entity();
+        move |change| {
+            let (this, hosts) = (this.clone(), hosts.clone());
+            Box::new(move |_, _, cx| {
+                let (hosts, change) = (hosts.clone(), change.clone());
+                this.update(cx, |this, cx| {
+                    this.close_menus();
+                    // A name dialog can still be cancelled.
+                    if !matches!(change, LabelChange::NewGroup | LabelChange::NewTag) {
                         this.selected.clear();
-                        cx.emit(ServersViewEvent::MoveToGroup {
-                            hosts: hosts.clone(),
-                            group,
-                        });
-                        cx.notify();
-                    }),
-                )
+                    }
+                    cx.emit(ServersViewEvent::ChangeLabels { hosts, change });
+                    cx.notify();
+                })
+                .ok();
             })
-            .collect();
-        Some(ContextMenuItem::new(id, "Move to group\u{2026}", |_, _, _| {}).submenu(items))
+        }
     }
 
     /// Shown while more than one host is picked.
@@ -539,10 +621,10 @@ impl ServersView {
         if self.selected.len() < 2 {
             return None;
         }
-        let is_menu_open = self.is_selection_menu_open;
-        let button = |id: &'static str, label: &'static str| {
+        let button = |id: &'static str, label: SharedString| {
             h_flex()
                 .id(id)
+                .tab_button()
                 .h(rems_from_px(24.))
                 .px(rems_from_px(9.))
                 .items_center()
@@ -555,25 +637,38 @@ impl ServersView {
                 .hover(|s| s.bg(flint_theme::element_hover()))
                 .child(label)
         };
-        let move_trigger = button("selection-move", "Move to group\u{2026}").on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _: &MouseDownEvent, _, cx| {
-                cx.stop_propagation();
-                this.is_selection_menu_open = !this.is_selection_menu_open;
-                cx.notify();
-            }),
-        );
-        let move_menu = self
-            .group_menu("selection-move-menu", self.selected.clone(), cx)
-            .map(|item| {
-                PopoverMenu::new("selection-move-popover", is_menu_open, move_trigger)
+        let pick = Self::label_picker(self.selected.clone(), cx);
+        let menus = [
+            host_labels::group_menu("selection-move", &self.vault_state, cx, pick.clone()),
+            host_labels::tag_menu("selection-tag", &self.vault_state, cx, pick),
+        ];
+        let menus = ["selection-move", "selection-tag"]
+            .into_iter()
+            .zip(menus)
+            .map(|(id, menu)| {
+                let is_open = self.open_selection_menu == Some(id);
+                let trigger = button(id, menu.label)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_selection_menu = (!is_open).then_some(id);
+                            cx.notify();
+                        }),
+                    )
+                    .on_key_press(cx.listener(move |this, _, _, cx| {
+                        this.open_selection_menu = Some(id);
+                        cx.notify();
+                    }));
+                PopoverMenu::new((id, 0usize), is_open, trigger)
                     .anchor(Anchor::TopLeft)
-                    .items(item.submenu)
+                    .items(menu.submenu)
                     .on_dismiss(cx.listener(|this, _, _, cx| {
-                        this.is_selection_menu_open = false;
+                        this.open_selection_menu = None;
                         cx.notify();
                     }))
-            });
+            })
+            .collect::<Vec<_>>();
         let bar = h_flex()
             .w_full()
             .px(rems_from_px(20.))
@@ -586,17 +681,19 @@ impl ServersView {
                     .text_color(cx.theme().muted_foreground)
                     .child(format!("{} selected", self.selected.len())),
             )
-            .children(move_menu)
+            .children(menus)
             .child(
-                button("selection-delete", "Delete")
+                button("selection-delete", "Delete".into())
                     .text_color(cx.theme().danger)
                     .on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))),
             )
             .child(
-                button("selection-clear", "Clear").on_click(cx.listener(|this, _, _, cx| {
-                    this.selected.clear();
-                    cx.notify();
-                })),
+                button("selection-clear", "Clear".into()).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.selected.clear();
+                        cx.notify();
+                    },
+                )),
             );
         Some(bar.into_any_element())
     }
@@ -667,6 +764,13 @@ impl ServersView {
                     cx.notify();
                 }),
             )
+            // A row's own is only for the mouse: the list is one tab stop.
+            .when(in_inspector, |el| {
+                el.tab_button().on_key_press(cx.listener(|this, _, _, cx| {
+                    this.is_inspector_menu_open = true;
+                    cx.notify();
+                }))
+            })
             .child(Icon::new(IconName::Ellipsis).size(rems_from_px(14.)));
 
         let sharing_items: Vec<ContextMenuItem> =
@@ -695,7 +799,10 @@ impl ServersView {
                 }))
             });
 
-        let move_to_group = self.group_menu("row-menu-move", self.hosts_for_row(id), cx);
+        let pick = Self::label_picker(self.hosts_for_row(id), cx);
+        let move_to_group =
+            host_labels::group_menu("row-menu-move", &self.vault_state, cx, pick.clone());
+        let add_tag = host_labels::tag_menu("row-menu-tag", &self.vault_state, cx, pick);
         let delete_hosts = self.hosts_for_row(id);
 
         let menu_id: ElementId = if in_inspector {
@@ -759,7 +866,8 @@ impl ServersView {
                     cx.notify();
                 }),
             ))
-            .items(move_to_group)
+            .item(move_to_group)
+            .item(add_tag)
             .items(export_key)
             .items(sharing_items)
             .item(
@@ -839,6 +947,7 @@ impl ServersView {
             .rounded(rems_from_px(5.))
             .when(!is_spinning, |el| {
                 el.cursor_pointer()
+                    .tab_button()
                     .hover(|s| s.bg(flint_theme::element_hover()))
                     .active(|s| s.bg(flint_theme::element_active()))
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -864,6 +973,29 @@ impl ServersView {
         is_first: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let menu = self
+            .group_menu_at
+            .filter(|(id, _)| Some(*id) == group)
+            .map(|(id, position)| {
+                ContextMenu::new(
+                    "group-menu",
+                    position,
+                    Anchor::TopLeft,
+                    cx.listener(|this, _, _, cx| {
+                        this.group_menu_at = None;
+                        cx.notify();
+                    }),
+                    vec![ContextMenuItem::new(
+                        "group-menu-rename",
+                        "Rename group\u{2026}",
+                        cx.listener(move |this, _, _, cx| {
+                            this.close_menus();
+                            cx.emit(ServersViewEvent::RenameGroupRequested(id));
+                            cx.notify();
+                        }),
+                    )],
+                )
+            });
         h_flex()
             .id(SharedString::from(format!("group-header-{name}")))
             .w_full()
@@ -877,11 +1009,23 @@ impl ServersView {
             .drag_over::<DraggedHosts>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(move |this, dragged: &DraggedHosts, _, cx| {
                 this.selected.clear();
-                cx.emit(ServersViewEvent::MoveToGroup {
+                cx.emit(ServersViewEvent::ChangeLabels {
                     hosts: dragged.0.clone(),
-                    group,
+                    change: LabelChange::Group(group),
                 });
             }))
+            .when_some(group, |el, group| {
+                el.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.stop_propagation();
+                        this.close_menus();
+                        this.group_menu_at = Some((group, event.position));
+                        cx.notify();
+                    }),
+                )
+            })
+            .children(menu)
             .child(
                 div()
                     .text_size(rems_from_px(11.))
@@ -1152,6 +1296,29 @@ fn host_name(entry: &ServerEntrySummary) -> String {
     }
 }
 
+/// Sorts names without case and by number: "web-2" before "web-10".
+pub(crate) fn natural_key(name: &str) -> String {
+    let mut key = String::new();
+    let mut digits = String::new();
+    for c in name.to_lowercase().chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+            continue;
+        }
+        push_padded(&mut key, &mut digits);
+        key.push(c);
+    }
+    push_padded(&mut key, &mut digits);
+    key
+}
+
+fn push_padded(key: &mut String, digits: &mut String) {
+    if !digits.is_empty() {
+        key.push_str(&format!("{digits:0>20}"));
+        digits.clear();
+    }
+}
+
 /// The hairline at a pane's left edge, as wide as the theme's borders.
 pub(crate) fn seam_line() -> Div {
     div()
@@ -1172,7 +1339,10 @@ fn row_name(ix: usize, entry: &ServerEntrySummary, is_selected: bool, cx: &App) 
     };
     h_flex()
         .w(rems_from_px(NAME_WIDTH))
-        .flex_shrink(1.)
+        .flex_grow(1.)
+        .max_w(rems_from_px(MAX_NAME_WIDTH))
+        // Names are short, addresses are not: the name gives way first.
+        .flex_shrink(2.)
         .min_w(rems_from_px(80.))
         .gap(rems_from_px(8.))
         .items_center()
@@ -1208,6 +1378,8 @@ pub(crate) fn online_dot() -> Div {
 fn row_address(entry: &ServerEntrySummary, cx: &App) -> Div {
     address_line(&entry.username, &entry.host, entry.port, cx)
         .w(rems_from_px(ADDRESS_WIDTH))
+        .flex_grow(3.)
+        .max_w(rems_from_px(MAX_ADDRESS_WIDTH))
         .flex_shrink(1.)
 }
 
@@ -1215,6 +1387,9 @@ fn row_address(entry: &ServerEntrySummary, cx: &App) -> Div {
 pub(crate) fn address_line(username: &str, host: &str, port: u16, cx: &App) -> Div {
     let text_dim = flint_theme::text_dim();
     let host = crate::ui::bracket_ipv6(host);
+    // A long user name gives way first, so the host stays readable. Both can
+    // shrink, so the port is never cut.
+    let is_user_long = username.chars().count() > 8;
     h_flex()
         .min_w_0()
         .overflow_hidden()
@@ -1226,12 +1401,21 @@ pub(crate) fn address_line(username: &str, host: &str, port: u16, cx: &App) -> D
         .when(!username.is_empty(), |el| {
             el.child(
                 div()
-                    .flex_none()
+                    .min_w_0()
+                    .flex_shrink(if is_user_long { 100. } else { 1. })
+                    .truncate()
                     .text_color(text_dim)
-                    .child(format!("{username}@")),
+                    .child(username.to_string()),
             )
+            .child(div().flex_none().text_color(text_dim).child("@"))
         })
-        .child(div().min_w_0().truncate().child(host))
+        .child(
+            div()
+                .min_w_0()
+                .flex_shrink(if is_user_long { 1. } else { 100. })
+                .truncate()
+                .child(host),
+        )
         .when(port != 22, |el| {
             el.child(
                 div()
@@ -1354,6 +1538,7 @@ fn quiet_icon_button_with(
     let text = flint_theme::text();
     div()
         .id(id)
+        .tab_button()
         .flex_none()
         .size(rems_from_px(28.))
         .flex()
@@ -1421,11 +1606,11 @@ impl ServersView {
                 .items_center()
                 .rounded(rems_from_px(flint_theme::row_radius()))
                 .bg(flint_theme::field())
-                .border(rems_from_px(flint_theme::border_width()))
+                .border(rems_from_px(flint_theme::border_width().max(1.)))
                 .border_color(if search_focused {
                     flint_theme::accent()
                 } else {
-                    gpui::transparent_black()
+                    flint_theme::field_border()
                 })
                 .child(
                     Icon::new(IconName::Search)
@@ -1490,6 +1675,7 @@ impl ServersView {
             .child(
                 h_flex()
                     .id("add-server-header")
+                    .tab_button()
                     .flex_none()
                     .h(rems_from_px(28.))
                     .pl(rems_from_px(9.))
@@ -1561,6 +1747,7 @@ impl ServersView {
             .child(
                 tab(is_all)
                     .id("filter-all")
+                    .tab_button()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.tag_filter.clear();
                         this.pick_scope(HostScope::All, cx);
@@ -1574,6 +1761,7 @@ impl ServersView {
             tabs = tabs.child(
                 tab(is_on)
                     .id(("filter-group", ix))
+                    .tab_button()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // Again to clear; a folder at a time.
                         let next = if this.scope == scope {
@@ -1592,6 +1780,7 @@ impl ServersView {
             tabs = tabs.child(
                 tab(is_on)
                     .id(("filter-tag", ix))
+                    .tab_button()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if !this.tag_filter.remove(&value) {
                             this.tag_filter.insert(value.clone());
@@ -1616,6 +1805,7 @@ impl ServersView {
         );
         h_flex()
             .id(id)
+            .tab_button()
             .h(rems_from_px(28.))
             .pl(rems_from_px(10.))
             .pr(rems_from_px(12.))
@@ -1651,6 +1841,7 @@ impl ServersView {
         let import_button = empty_state_button(
             "import-hosts-empty",
             import_label,
+            offer.is_some(),
             || ServersViewEvent::ImportRequested,
             cx,
         );
@@ -1658,11 +1849,22 @@ impl ServersView {
             empty_state_button(
                 "import-termius-empty",
                 "Import from Termius",
+                false,
                 || ServersViewEvent::TermiusImportRequested,
                 cx,
             )
         });
-        let add_button = self.add_host_button("add-server-empty", cx);
+        let add_button = if offer.is_some() {
+            empty_state_button(
+                "add-server-empty",
+                "New host",
+                false,
+                || ServersViewEvent::AddServerRequested,
+                cx,
+            )
+        } else {
+            self.add_host_button("add-server-empty", cx)
+        };
         v_flex()
             .flex_1()
             .items_center()
@@ -1820,8 +2022,6 @@ impl Render for ServersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.all_entries(cx);
         let host_count = entries.len();
-        self.selected
-            .retain(|id| entries.iter().any(|entry| entry.id == *id));
 
         // Every group and tag in use, for the filter tabs.
         let mut all_groups: Vec<String> = entries
@@ -1845,6 +2045,8 @@ impl Render for ServersView {
         self.tag_filter.retain(|t| all_tags.contains(t));
         let has_filters = self.scope != HostScope::All || !self.tag_filter.is_empty();
         let filtered = self.visible_entries(entries);
+        let visible: Vec<Uuid> = filtered.iter().map(|entry| entry.id).collect();
+        keep_visible(&mut self.selected, &visible);
 
         let title_row = self.title_row(window, cx);
         let toolbar = self.toolbar(host_count, &all_groups, &all_tags, window, cx);
@@ -1875,6 +2077,7 @@ impl Render for ServersView {
             .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                 this.open_search(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &Escape, window, cx| this.leave_search(window, cx)))
             .child(list_backdrop(Preferences::is_sidebar_shown(cx)))
             .child(title_row)
             .child(toolbar)
@@ -1902,6 +2105,23 @@ mod tests {
         assert_eq!(step_host(&order, Some(a), false), Some(a));
         assert_eq!(step_host(&order, Some(Uuid::new_v4()), false), Some(a));
         assert_eq!(step_host(&[], None, true), None);
+    }
+
+    #[test]
+    fn names_sort_without_case_and_by_number() {
+        let mut names = ["web-10", "Web-2", "db", "web", "web-2b", "Cache 1"];
+        names.sort_by_key(|name| natural_key(name));
+        assert_eq!(names, ["Cache 1", "db", "web", "Web-2", "web-2b", "web-10"]);
+    }
+
+    #[test]
+    fn hosts_hidden_by_a_filter_leave_the_selection() {
+        let [a, b, c] = [(); 3].map(|_| Uuid::new_v4());
+        let mut selected = vec![c, a, b];
+        keep_visible(&mut selected, &[a, c]);
+        assert_eq!(selected, vec![c, a]);
+        keep_visible(&mut selected, &[]);
+        assert!(selected.is_empty());
     }
 
     #[test]

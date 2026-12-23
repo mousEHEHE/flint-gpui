@@ -21,7 +21,10 @@ use gpui_component::{
 use crate::preferences::{Preferences, TerminalPosition};
 use crate::shell::ShellHandle;
 use crate::theme;
+use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
+use crate::ui::controls::TabStop as _;
+use crate::ui::import_view::plural;
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::server_session::{ServerSession, ServerSessionEvent};
@@ -129,6 +132,27 @@ fn split_after_drop(split: SplitPanes, dragged: usize, on_left: bool) -> SplitPa
     })
 }
 
+/// "2 transfers and 1 full-screen program", and "it" or "them" for the rest
+/// of the sentence. `None` when nothing runs.
+pub(crate) fn running_work(transfers: usize, programs: usize) -> Option<(String, &'static str)> {
+    let work = match (transfers, programs) {
+        (0, 0) => return None,
+        (_, 0) => plural(transfers, "transfer"),
+        (0, _) => plural(programs, "full-screen program"),
+        _ => format!(
+            "{} and {}",
+            plural(transfers, "transfer"),
+            plural(programs, "full-screen program")
+        ),
+    };
+    let pronoun = if transfers + programs == 1 {
+        "it"
+    } else {
+        "them"
+    };
+    Some((work, pronoun))
+}
+
 impl ServerSession {
     pub fn active_terminal(&self) -> Option<&Entity<TerminalView>> {
         self.terminals.get(self.active_terminal)
@@ -184,7 +208,7 @@ impl ServerSession {
         cx: &mut Context<Self>,
     ) {
         let Some(browser) = self.browser.clone() else {
-            cx.emit(ServerSessionEvent::StatusChanged(
+            cx.emit(ServerSessionEvent::Failed(
                 "Can't upload: SFTP is not open".to_string(),
             ));
             return;
@@ -295,7 +319,7 @@ impl ServerSession {
     pub(crate) fn edit_in_terminal(&mut self, path: String, cx: &mut Context<Self>) {
         let name = file_name(&path).to_string();
         if !self.can_open_terminal() {
-            cx.emit(ServerSessionEvent::StatusChanged(full_or_offline_status(
+            cx.emit(ServerSessionEvent::Failed(full_or_offline_status(
                 self.terminals.len(),
                 &name,
             )));
@@ -303,7 +327,7 @@ impl ServerSession {
         }
         let command = Preferences::editor_command(cx);
         let Some(input) = crate::shell::editor_input(&command, &path) else {
-            cx.emit(ServerSessionEvent::StatusChanged(format!(
+            cx.emit(ServerSessionEvent::Failed(format!(
                 "Can't open {name} in the terminal: the name or the editor command has a \
                  control character"
             )));
@@ -349,7 +373,7 @@ impl ServerSession {
                 Ok(_) if !session.can_open_terminal() => {
                     session.is_split_pending = false;
                     if let Some((_, path)) = startup {
-                        cx.emit(ServerSessionEvent::StatusChanged(full_or_offline_status(
+                        cx.emit(ServerSessionEvent::Failed(full_or_offline_status(
                             session.terminals.len(),
                             file_name(&path),
                         )));
@@ -384,8 +408,8 @@ impl ServerSession {
                         "could not open an extra terminal",
                     );
                     // The usual cause is the server's MaxSessions limit.
-                    cx.emit(ServerSessionEvent::StatusChanged(format!(
-                        "Error: could not open another terminal ({error}). \
+                    cx.emit(ServerSessionEvent::Failed(format!(
+                        "Could not open another terminal ({error}). \
                          The host may limit sessions per connection."
                     )));
                 }
@@ -409,8 +433,8 @@ impl ServerSession {
             Err(e) => {
                 self.is_split_pending = false;
                 tracing::warn!(%e, "could not open another local terminal");
-                cx.emit(ServerSessionEvent::StatusChanged(format!(
-                    "Error: could not open another terminal ({e})."
+                cx.emit(ServerSessionEvent::Failed(format!(
+                    "Could not open another terminal ({e})."
                 )));
             }
         }
@@ -588,6 +612,35 @@ impl ServerSession {
         cx.notify();
     }
 
+    /// The next tab, or the previous one for -1, past the ends too.
+    pub fn step_terminal(&mut self, step: isize, cx: &mut Context<Self>) {
+        let count = self.terminals.len() as isize;
+        if count > 1 {
+            let next = (self.active_terminal as isize + step).rem_euclid(count);
+            self.activate_terminal(next as usize, cx);
+        }
+    }
+
+    pub fn focus_other_pane(&mut self, cx: &mut Context<Self>) {
+        if let Some((left, right)) = self.split {
+            let is_left = self.active_terminal == left;
+            self.activate_terminal(if is_left { right } else { left }, cx);
+        }
+    }
+
+    pub fn close_active_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tab_or_session(self.active_terminal, window, cx);
+    }
+
+    /// The only terminal goes with its session.
+    fn close_tab_or_session(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if self.terminals.len() > 1 {
+            self.close_terminals_asking(vec![ix], window, cx);
+        } else {
+            cx.emit(ServerSessionEvent::CloseRequested);
+        }
+    }
+
     /// Close one tab. Dropping the view drops the last handle to its shell,
     /// which closes the channel. The last tab cannot be closed.
     fn close_terminal(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -618,6 +671,97 @@ impl ServerSession {
             self.is_terminal_focus_pending = true;
         }
         cx.notify();
+    }
+
+    /// The program is gone already when its shell ended or the connection dropped.
+    fn has_full_screen_program(&self, terminal: &Entity<TerminalView>, cx: &App) -> bool {
+        let terminal = terminal.read(cx);
+        terminal.has_full_screen_program() && (terminal.is_local || self.is_connected())
+    }
+
+    pub(crate) fn full_screen_count(&self, cx: &App) -> usize {
+        self.terminals
+            .iter()
+            .filter(|terminal| self.has_full_screen_program(terminal, cx))
+            .count()
+    }
+
+    /// A reconnect would cut off a running shell or a transfer.
+    pub(crate) fn is_live(&self, cx: &App) -> bool {
+        self.is_connected()
+            && (!self.transfers.is_empty()
+                || self
+                    .terminals
+                    .iter()
+                    .any(|terminal| !terminal.read(cx).has_exited))
+    }
+
+    /// Close tabs the user asked to close, after one question when
+    /// full-screen programs would stop.
+    fn close_terminals_asking(
+        &mut self,
+        indexes: Vec<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // The last tab stays, see `close_terminal`.
+        if self.terminals.len() < 2 {
+            return;
+        }
+        let closing: Vec<_> = indexes
+            .iter()
+            .filter_map(|&ix| self.terminals.get(ix).cloned())
+            .collect();
+        let programs = closing
+            .iter()
+            .filter(|terminal| self.has_full_screen_program(terminal, cx))
+            .count();
+        let Some((work, pronoun)) = running_work(0, programs) else {
+            for terminal in &closing {
+                self.close_terminal_view(terminal, cx);
+            }
+            return;
+        };
+        let (title, message) = match indexes.as_slice() {
+            [ix] => (
+                "Close terminal?",
+                format!(
+                    "{work} still running in {}. Closing the terminal stops {pronoun}.",
+                    self.tab_label(*ix, cx)
+                ),
+            ),
+            _ => (
+                "Close terminals?",
+                format!("{work} still running. Closing the terminals stops {pronoun}."),
+            ),
+        };
+        let question = Question {
+            title: title.into(),
+            message: message.into(),
+            preview: None,
+            confirm_label: "Close".into(),
+            is_danger: true,
+        };
+        let closing: Vec<_> = closing.iter().map(Entity::downgrade).collect();
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                for terminal in closing.iter().filter_map(|terminal| terminal.upgrade()) {
+                    this.close_terminal_view(&terminal, cx);
+                }
+            })
+            .ok();
+        });
+    }
+
+    fn close_terminal_view(&mut self, terminal: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        let ix = self
+            .terminals
+            .iter()
+            .position(|candidate| candidate == terminal);
+        if let Some(ix) = ix {
+            self.close_terminal(ix, cx);
+        }
     }
 
     fn tab_menu_items(&self, ix: usize, cx: &Context<Self>) -> Vec<ContextMenuItem> {
@@ -664,21 +808,17 @@ impl ServerSession {
                 cx.emit(ServerSessionEvent::ReconnectRequested)
             }));
         }
-        items.push(item("tab-close", "Close", |this, ix, _, cx| {
-            if this.terminals.len() > 1 {
-                this.close_terminal(ix, cx);
-            } else {
-                cx.emit(ServerSessionEvent::CloseRequested);
-            }
-        }));
+        // The shortcut closes the tab in front, which may be another one.
+        let close_keys = keymap::label("tabs.close_terminal", cx);
+        let close = item("tab-close", "Close", Self::close_tab_or_session);
+        items.push(close.bound_shortcut(close_keys.filter(|_| ix == self.active_terminal)));
         if count > 1 {
             items.push(item(
                 "tab-close-others",
                 "Close others",
-                |this, ix, _, cx| {
-                    for other in (0..this.terminals.len()).rev().filter(|&other| other != ix) {
-                        this.close_terminal(other, cx);
-                    }
+                |this, ix, window, cx| {
+                    let others = (0..this.terminals.len()).rev().filter(|&other| other != ix);
+                    this.close_terminals_asking(others.collect(), window, cx);
                 },
             ));
         }
@@ -686,10 +826,9 @@ impl ServerSession {
             items.push(item(
                 "tab-close-right",
                 "Close to the right",
-                |this, ix, _, cx| {
-                    for other in (ix + 1..this.terminals.len()).rev() {
-                        this.close_terminal(other, cx);
-                    }
+                |this, ix, window, cx| {
+                    let right = (ix + 1..this.terminals.len()).rev();
+                    this.close_terminals_asking(right.collect(), window, cx);
                 },
             ));
         }
@@ -844,7 +983,8 @@ impl ServerSession {
             )
             .child(
                 crate::ui::servers_view::address_line(&conn.username, &conn.host, conn.port, cx)
-                    .flex_shrink(4.),
+                    // The address gives way first: the name says which server this is.
+                    .flex_shrink(100.),
             )
             .child(
                 h_flex()
@@ -887,7 +1027,7 @@ impl ServerSession {
             .into_any_element()
     }
 
-    fn is_connected(&self) -> bool {
+    pub(crate) fn is_connected(&self) -> bool {
         self.disconnected.is_none() && self.reconnecting.is_none()
     }
 
@@ -1109,7 +1249,9 @@ impl ServerSession {
             )
             .on_mouse_up(
                 MouseButton::Middle,
-                cx.listener(move |this, _, _, cx| this.close_terminal(ix, cx)),
+                cx.listener(move |this, _, window, cx| {
+                    this.close_terminals_asking(vec![ix], window, cx)
+                }),
             )
             .child(self.tab_icon(ix, is_active, cx))
             .map(|el| {
@@ -1161,6 +1303,7 @@ impl ServerSession {
             label: label.clone().into(),
         };
         tab.cursor_pointer()
+            .tab_button()
             .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
             .when_some(
                 self.terminals.get(ix).filter(|_| self.terminals.len() > 1),
@@ -1248,9 +1391,9 @@ impl ServerSession {
             // would activate the tab being closed.
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _, _, cx| {
+                cx.listener(move |this, _, window, cx| {
                     cx.stop_propagation();
-                    this.close_terminal(ix, cx);
+                    this.close_terminals_asking(vec![ix], window, cx);
                 }),
             )
             .child(Icon::empty().path("icons/x.svg").size(rems_from_px(11.)))
@@ -1377,6 +1520,7 @@ impl ServerSession {
             let is_active = position == value;
             div()
                 .id(id)
+                .tab_button()
                 .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
                 .w(rems_from_px(26.))
                 .flex()
@@ -1489,6 +1633,7 @@ fn header_button_base(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
+        .tab_button()
         .flex()
         .items_center()
         .h(rems_from_px(26.))
@@ -1531,6 +1676,20 @@ fn segmented() -> gpui::Div {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_work_counts_transfers_and_programs() {
+        assert_eq!(running_work(0, 0), None);
+        assert_eq!(running_work(1, 0), Some(("1 transfer".to_string(), "it")));
+        assert_eq!(
+            running_work(0, 2),
+            Some(("2 full-screen programs".to_string(), "them"))
+        );
+        assert_eq!(
+            running_work(1, 1),
+            Some(("1 transfer and 1 full-screen program".to_string(), "them"))
+        );
+    }
 
     #[test]
     fn a_reconnect_keeps_local_tabs_and_drops_server_tabs_without_a_shell() {

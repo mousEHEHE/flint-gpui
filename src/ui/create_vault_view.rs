@@ -232,6 +232,7 @@ impl CreateVaultView {
     ) {
         // The button look follows what is typed.
         if matches!(event, InputEvent::Change) {
+            self.error = None;
             cx.notify();
             return;
         }
@@ -498,7 +499,7 @@ impl CreateVaultView {
             ))
             .child(lock_screen::note(
                 "Don't have your recovery phrase? After signing in, make a new one in \
-                 Settings, Vault.",
+                 Settings, Security.",
                 muted,
             ))
             .into_any_element()

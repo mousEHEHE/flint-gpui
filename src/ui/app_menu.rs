@@ -6,9 +6,9 @@ use gpui::{actions, App, Menu, MenuItem, SystemMenuType};
 
 use crate::ui::app_view::{
     CloseTab, DecreaseUiScale, IncreaseUiScale, LockVault, NewConnection, NewTerminal, NextTab,
-    OpenLocalTerminal, PrevTab, Quit, ReopenClosedTab, ResetUiScale, SplitLocalTerminal,
-    SplitTerminal, ToggleCommandPalette, ToggleServerPanel, ToggleSettings, ToggleSftpPane,
-    ToggleSidebar,
+    NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit, ReopenClosedTab,
+    ResetUiScale, SplitLocalTerminal, SplitTerminal, ToggleCommandPalette, ToggleServerPanel,
+    ToggleSettings, ToggleSftpPane, ToggleSidebar,
 };
 use crate::ui::terminal_search::ToggleSearch;
 use crate::ui::terminal_view::{CopySelection, Paste, SelectAll};
@@ -105,6 +105,8 @@ fn menus() -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Next Tab", NextTab),
             MenuItem::action("Previous Tab", PrevTab),
+            MenuItem::action("Next Terminal Tab", NextTerminalTab),
+            MenuItem::action("Previous Terminal Tab", PrevTerminalTab),
         ]),
         Menu::new("Help").items([
             MenuItem::action("Keyboard Shortcuts", ShowShortcuts),

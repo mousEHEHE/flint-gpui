@@ -14,8 +14,8 @@ use zeroize::Zeroizing;
 use crate::connection::Connection;
 use crate::ssh::{AuthError, SftpHandle, SshConnection, SshConnectionEvent, SshRoute};
 use crate::ui::server_session::{
-    failure_message, set_hop_password, AuthPromptState, ConnectFailure, HostKeyPromptState,
-    ServerSession, ServerSessionEvent, CONNECTION_CLOSED,
+    failure_message, is_alive_after_wake, set_hop_password, AuthPromptState, ConnectFailure,
+    HostKeyPromptState, ServerSession, ServerSessionEvent, CONNECTION_CLOSED,
 };
 use crate::ui::sftp_browser::LeftServerCarry;
 
@@ -36,6 +36,9 @@ pub(crate) struct PeerLink {
     /// Why the link is down. `None` while it connects or is up.
     failure: Option<ConnectFailure>,
     was_connected: bool,
+    /// Only while the link is up, for the check after a system wake.
+    connection: Option<SshConnection>,
+    wake_probe: Option<Task<()>>,
     // Apart from the session's own prompts: its reconnect loop clears those.
     pub(crate) host_key_prompt: Option<HostKeyPromptState>,
     pub(crate) auth_prompt: Option<AuthPromptState>,
@@ -81,7 +84,9 @@ async fn drive_peer(conn: SshConnection, this: &WeakEntity<ServerSession>, cx: &
         let handled = match event {
             SshConnectionEvent::Connected => {
                 let opened = open_peer_sftp(&conn).await;
-                let attached = this.update(cx, |session, cx| session.peer_connected(opened, cx));
+                let attached = this.update(cx, |session, cx| {
+                    session.peer_connected(conn.clone(), opened, cx)
+                });
                 // Without SFTP the connection is of no use; returning closes it.
                 if !matches!(attached, Ok(true)) {
                     return;
@@ -163,6 +168,8 @@ impl ServerSession {
             route,
             failure: None,
             was_connected: false,
+            connection: None,
+            wake_probe: None,
             host_key_prompt: None,
             auth_prompt: None,
             _task: task,
@@ -176,6 +183,7 @@ impl ServerSession {
     /// left pane, at its home folder.
     fn peer_connected(
         &mut self,
+        conn: SshConnection,
         opened: Result<(SftpHandle, Option<SftpHandle>, String), String>,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -199,6 +207,7 @@ impl ServerSession {
             return false;
         };
         peer.was_connected = true;
+        peer.connection = Some(conn);
         let info = peer.info.clone();
         tracing::info!(target: "flint::ssh", host = %info.display_name(), "left server ready");
         browser.update(cx, |browser, cx| {
@@ -243,12 +252,38 @@ impl ServerSession {
             reason = %failure.message,
             "left server connection ended",
         );
+        // The last handles to it: dropping them closes the connection.
+        peer.connection = None;
+        peer.wake_probe = None;
         // Nothing is left to answer these prompts.
         peer.host_key_prompt = None;
         peer.auth_prompt = None;
         peer.failure = Some(failure);
         self.show_peer_in_browser(cx);
         cx.notify();
+    }
+
+    /// Like the session's own check: a left server that stays silent after a
+    /// wake is shown as failed, with its Reconnect button. The probe lives in
+    /// the link, so it can never end a newer one.
+    pub(crate) fn probe_peer_after_wake(&mut self, cx: &mut Context<Self>) {
+        let Some(peer) = &mut self.peer else { return };
+        let Some(conn) = peer.connection.clone() else {
+            return;
+        };
+        let host = peer.info.display_name().to_string();
+        peer.wake_probe = Some(cx.spawn(async move |_, cx| {
+            if is_alive_after_wake(&conn, cx).await {
+                return;
+            }
+            tracing::warn!(
+                target: "flint::ssh",
+                host,
+                "system wake: the left server is silent, closing its connection",
+            );
+            // Ends `drive_peer`, which waits on these events.
+            conn.subscribe_events().close();
+        }));
     }
 
     /// Connect to the left server again over the route it was opened with.
@@ -279,7 +314,7 @@ impl ServerSession {
         // session itself is reconnecting.
         let is_showing_files = self.peer.as_ref().is_some_and(PeerLink::is_up);
         if let Some(refusal) = self.left_switch_refusal(cx).filter(|_| is_showing_files) {
-            cx.emit(ServerSessionEvent::StatusChanged(refusal));
+            cx.emit(ServerSessionEvent::Failed(refusal));
             return;
         }
         self.drop_peer(cx);
@@ -404,6 +439,8 @@ mod tests {
                 is_transient: true,
             }),
             was_connected,
+            connection: None,
+            wake_probe: None,
             host_key_prompt: None,
             auth_prompt: None,
             _task: Task::ready(()),

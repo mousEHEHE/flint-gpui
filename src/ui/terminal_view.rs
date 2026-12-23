@@ -113,6 +113,7 @@ pub struct TerminalView {
     /// A shell on this computer, also when it sits in a server's tab.
     pub(crate) is_local: bool,
     pub last_snapshot: Option<TermSnapshot>,
+    pub(crate) has_exited: bool,
     /// Bumped each time `last_snapshot` is replaced; used to invalidate the
     /// cached grid layout in the terminal element.
     pub(crate) snapshot_version: u64,
@@ -231,7 +232,7 @@ impl TerminalView {
     }
 
     pub fn new(shell: ShellHandle, cx: &mut Context<Self>) -> Self {
-        let focus_handle = cx.focus_handle();
+        let focus_handle = cx.focus_handle().tab_stop(true);
         let event_rx = shell.subscribe();
 
         let event_task = cx.spawn(async move |this, cx| {
@@ -278,6 +279,7 @@ impl TerminalView {
             title: None,
             is_local: false,
             last_snapshot: None,
+            has_exited: false,
             snapshot_version: 0,
             cached_grid: None,
             shaped_lines: ShapedLines::default(),
@@ -311,6 +313,15 @@ impl TerminalView {
             seen_bell_count: 0,
             has_unseen_bell: false,
         }
+    }
+
+    /// vim, htop or another program that took over the whole screen.
+    pub(crate) fn has_full_screen_program(&self) -> bool {
+        !self.has_exited
+            && self
+                .last_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.alt_screen)
     }
 
     /// Flash for a bell rung on screen, mark the tab for one rung out of sight.
@@ -704,6 +715,7 @@ impl TerminalView {
             }
             ShellEvent::Exited => {
                 tracing::debug!("remote shell exited");
+                self.has_exited = true;
                 cx.emit(TerminalEvent::Exited);
             }
             ShellEvent::Disconnected => {

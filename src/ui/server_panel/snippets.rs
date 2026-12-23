@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::{note, section_title, ServerPanel, ServerPanelEvent};
 use crate::theme;
+use crate::ui::controls::TabStop as _;
 use crate::ui::rems_from_px;
 use crate::vault::{HostSnippet, Snippet, SnippetBody, VaultError};
 
@@ -361,6 +362,7 @@ fn snippet_row(
             .id(id)
             .flex_none()
             .size(rems_from_px(26.))
+            .tab_button()
             .flex()
             .items_center()
             .justify_center()
@@ -425,8 +427,9 @@ fn snippet_row(
                     "icons/pen-line.svg",
                     "Edit",
                 )
-                .invisible()
-                .group_hover(group.clone(), |s| s.visible())
+                .opacity(0.)
+                .group_hover(group.clone(), |s| s.opacity(1.))
+                .focus_visible(|s| s.opacity(1.).border_1().border_color(theme::focus_ring()))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_snippet_editor(Some((snippet.clone(), is_startup)), window, cx)
                 })),

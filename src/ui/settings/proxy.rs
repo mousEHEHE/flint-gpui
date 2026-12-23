@@ -13,15 +13,30 @@ use crate::vault::{
     ProxyAuth, ProxyChoice, ProxyDefSummary, ProxyKind, ProxyMode, ProxyRouting, ServerEntrySummary,
 };
 
-use super::common::{back_button, field_label, list_title};
+use super::common::{back_button, field_label, list_title, row};
 use super::view::{SettingsMode, SettingsView};
-use crate::ui::controls::{self, group, page_title, row, Choice};
+use crate::ui::controls::{self, group, page_title, Choice, TabStop};
 
 /// Whether the proxy editor is creating a new profile or editing an existing one.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ProxyEditorMode {
     Add,
     Edit(Uuid),
+}
+
+/// The proxy the global rule gives a host. `None` = a direct connection.
+pub(crate) fn rule_proxy<'a>(
+    host: Uuid,
+    routing: &ProxyRouting,
+    proxies: &'a [ProxyDefSummary],
+) -> Option<&'a ProxyDefSummary> {
+    let in_set = routing.server_set.contains(&host);
+    let applies = match routing.mode {
+        ProxyMode::AllExcept => !in_set,
+        ProxyMode::OnlySelected => in_set,
+    };
+    let default = routing.default_proxy.filter(|_| applies)?;
+    proxies.iter().find(|proxy| proxy.id == default)
 }
 
 impl SettingsView {
@@ -39,6 +54,7 @@ impl SettingsView {
         }
         self.proxy_error = None;
         self.mode = SettingsMode::ProxyEditor;
+        self.initial_editor = self.editor_values(cx);
         cx.notify();
     }
 
@@ -80,6 +96,13 @@ impl SettingsView {
         });
         self.proxy_error = None;
         self.mode = SettingsMode::ProxyEditor;
+        self.initial_editor = self.editor_values(cx);
+        cx.notify();
+    }
+
+    fn close_proxy_editor(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.mode = SettingsMode::ProxyList;
+        self.proxy_error = None;
         cx.notify();
     }
 
@@ -276,6 +299,7 @@ impl SettingsView {
             header,
             v_flex().child(profile_rows).children(routing_section),
         )
+        .track_scroll(&self.page_scroll)
     }
 
     fn render_proxy_row(
@@ -407,16 +431,7 @@ impl SettingsView {
         let effective: Option<&ProxyDefSummary> = match choice {
             ProxyChoice::Direct => None,
             ProxyChoice::Use(pid) => proxies.iter().find(|p| p.id == pid),
-            ProxyChoice::Default => {
-                let applies = match routing.mode {
-                    ProxyMode::AllExcept => !in_set,
-                    ProxyMode::OnlySelected => in_set,
-                };
-                routing
-                    .default_proxy
-                    .filter(|_| applies)
-                    .and_then(|pid| proxies.iter().find(|p| p.id == pid))
-            }
+            ProxyChoice::Default => rule_proxy(id, routing, proxies),
         };
         let badge_text = match effective {
             Some(p) => format!("via {}", p.name),
@@ -425,8 +440,9 @@ impl SettingsView {
 
         // The checkbox only matters while the row follows the rule: an
         // override wins over it.
-        let checkbox = controls::checkbox(("srv-chk", ix), in_set, !is_rule).on_click(cx.listener(
-            move |this, _, _, cx| {
+        let checkbox = controls::checkbox(("srv-chk", ix), in_set, !is_rule)
+            .when(is_rule, TabStop::tab_stop_ring)
+            .on_click(cx.listener(move |this, _, _, cx| {
                 if !is_rule {
                     return;
                 }
@@ -440,8 +456,7 @@ impl SettingsView {
                     },
                     cx,
                 )
-            },
-        ));
+            }));
 
         let override_choices = [
             ("Rule", ProxyChoice::Default),
@@ -568,11 +583,7 @@ impl SettingsView {
             );
         let footer = controls::dialog_footer(
             controls::quiet_button("proxy-cancel", "Cancel").on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.mode = SettingsMode::ProxyList;
-                    this.proxy_error = None;
-                    cx.notify();
-                },
+                |this, _, window, cx| this.leave_editor_for(window, cx, Self::close_proxy_editor),
             )),
             controls::primary_button("proxy-save", "Save")
                 .on_click(cx.listener(|this, _, _, cx| this.save_proxy(cx))),
@@ -584,10 +595,8 @@ impl SettingsView {
                 .items_center()
                 .child(back_button(
                     "proxy-back",
-                    cx.listener(|this, _, _, cx| {
-                        this.mode = SettingsMode::ProxyList;
-                        this.proxy_error = None;
-                        cx.notify();
+                    cx.listener(|this, _, window, cx| {
+                        this.leave_editor_for(window, cx, Self::close_proxy_editor)
                     }),
                     cx,
                 ))

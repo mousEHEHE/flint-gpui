@@ -12,6 +12,7 @@ use super::{
 };
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
+use crate::ui::controls::TabStop as _;
 use crate::ui::host_icon::{host_glyph, host_icon};
 use crate::ui::server_form::{FormEvent, ServerFormView};
 use crate::ui::{rems_from_px, window_chrome};
@@ -353,6 +354,7 @@ impl ServersView {
                             .child(
                                 div()
                                     .id("inspector-copy-ssh")
+                                    .tab_button()
                                     .flex_none()
                                     .size(rems_from_px(20.))
                                     .flex()
@@ -397,6 +399,7 @@ impl ServersView {
             .child(
                 h_flex()
                     .id("inspector-open")
+                    .tab_button()
                     .flex_1()
                     .h(rems_from_px(30.))
                     .pl(rems_from_px(10.))
@@ -426,6 +429,7 @@ impl ServersView {
             .child(
                 h_flex()
                     .id("inspector-files")
+                    .tab_button()
                     .flex_none()
                     .w(rems_from_px(88.))
                     .h(rems_from_px(30.))
@@ -477,6 +481,7 @@ impl ServersView {
             let accent = flint_theme::accent();
             div()
                 .id("inspector-group")
+                .tab_button()
                 .min_w_0()
                 .truncate()
                 .text_color(accent)

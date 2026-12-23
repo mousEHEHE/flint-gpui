@@ -1,12 +1,9 @@
-use std::cell::Cell;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, deferred, div, point, px, svg, Anchor, AnyElement, App, Bounds, Context, ElementId,
-    Entity, EventEmitter, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
-    Pixels, Point, SharedString, Window,
+    deferred, div, px, svg, Anchor, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -17,8 +14,10 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
-use crate::ui::context_menu::AnchoredToTrigger;
+use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
+use crate::ui::controls::{OpenDropdown, TabStop as _};
 
 gpui::actions!(server_form, [SaveForm]);
 
@@ -29,9 +28,11 @@ use crate::connection::{is_loopback_bind, ForwardKind};
 use crate::ssh_target::{find_saved_jump_host, parse_host_field, web_link_host, SshTarget};
 use crate::ui::VaultState;
 use crate::vault::{
-    AuthMethod, HostSnippet, PortForward, ServerEntry, ServerEntrySummary, VaultError,
+    AuthMethod, HostSnippet, PortForward, ProxyChoice, ProxyDefSummary, ServerEntry,
+    ServerEntrySummary, VaultError,
 };
 
+#[derive(Clone, Copy)]
 pub enum FormMode {
     Add,
     Edit { id: Uuid, created_at: i64 },
@@ -83,7 +84,26 @@ enum PemSource {
     Paste,
 }
 
+/// What the user can change in the form. No `Debug`: it holds the password.
+#[derive(PartialEq)]
+struct FormValues {
+    texts: Vec<Zeroizing<String>>,
+    auth_mode: AuthMode,
+    key_id: Option<Uuid>,
+    jump_id: Option<Uuid>,
+    startup: Startup,
+    forward_agent: bool,
+    proxy: ProxyChoice,
+    tag_names: Vec<String>,
+    /// As debug text: `PortForward` has no `PartialEq`.
+    forwards: String,
+}
+
 pub struct ServerFormView {
+    /// The values the form opened with.
+    initial: Option<FormValues>,
+    /// The forward editor's fields as it opened.
+    initial_forward: Vec<String>,
     focus_handle: FocusHandle,
     mode: FormMode,
     form_state: FormState,
@@ -100,14 +120,12 @@ pub struct ServerFormView {
 
     vault_state: Entity<VaultState>,
     selected_key_id: Option<Uuid>,
-    key_dropdown_open: bool,
+    open_dropdown: OpenDropdown,
 
     /// Host this one is tunnelled through; `None` = connect directly.
     selected_jump_id: Option<Uuid>,
-    jump_dropdown_open: bool,
 
     startup: Startup,
-    startup_dropdown_open: bool,
     startup_command: Entity<TextareaState>,
     notes_input: Entity<TextareaState>,
     /// The host's own snippet the command edits; `None` makes a new one.
@@ -115,6 +133,7 @@ pub struct ServerFormView {
     /// Carried through, so that a save keeps the ones made in the server panel.
     host_snippets: Vec<HostSnippet>,
     forward_agent: bool,
+    proxy: ProxyChoice,
     proxy_command_input: Entity<InputState>,
     /// The jump host, the startup snippet and the forwards are folded away
     /// unless the host uses one of them.
@@ -203,7 +222,12 @@ impl ServerFormView {
                 String::new(),
                 String::new(),
                 "22".to_string(),
-                String::new(),
+                vault_state
+                    .read(cx)
+                    .manager()
+                    .and_then(|vm| vm.list_entries().ok())
+                    .and_then(|entries| usual_user(&entries))
+                    .unwrap_or_default(),
                 String::new(),
                 AuthMode::Password,
                 None,
@@ -288,7 +312,7 @@ impl ServerFormView {
         });
         let host_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("example.com or user@host:port")
+                .placeholder("host or user@host:port")
                 .default_value(SharedString::from(host))
         });
 
@@ -305,13 +329,13 @@ impl ServerFormView {
         });
         let user_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("root")
+                .placeholder("user")
                 .default_value(SharedString::from(user))
         });
         let pass_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Password")
+                .placeholder("Can be left empty")
                 .default_value(SharedString::from(password))
         });
 
@@ -378,7 +402,7 @@ impl ServerFormView {
         };
         let group_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Pick or type a new one, a/b nests")
+                .placeholder("Pick or type, a/b nests")
                 .default_value(SharedString::from(group_text))
         });
         let tag_input =
@@ -397,7 +421,9 @@ impl ServerFormView {
             .detach();
         }
 
-        Self {
+        let mut this = Self {
+            initial: None,
+            initial_forward: Vec::new(),
             focus_handle: cx.focus_handle(),
             mode,
             form_state: FormState::Main,
@@ -410,24 +436,24 @@ impl ServerFormView {
             pass_input,
             vault_state,
             selected_key_id,
-            key_dropdown_open: false,
+            open_dropdown: OpenDropdown::default(),
             selected_jump_id: prefill.as_ref().and_then(|e| e.jump_host),
-            jump_dropdown_open: false,
             startup,
             startup_command,
             notes_input,
             startup_command_id,
             host_snippets,
             forward_agent: prefill.as_ref().is_some_and(|e| e.forward_agent),
+            proxy: prefill.as_ref().map(|e| e.proxy).unwrap_or_default(),
             proxy_command_input,
             is_advanced_open: prefill.as_ref().is_some_and(|e| {
                 e.jump_host.is_some()
                     || e.startup_snippet.is_some()
                     || !e.forwards.is_empty()
                     || e.forward_agent
+                    || e.proxy != ProxyChoice::Default
                     || e.proxy_command.is_some()
             }),
-            startup_dropdown_open: false,
             group_input,
             tag_names,
             tag_input,
@@ -461,7 +487,73 @@ impl ServerFormView {
             forward_error: None,
             error: None,
             warning: None,
+        };
+        this.initial = Some(this.values(cx));
+        this
+    }
+
+    fn values(&self, cx: &App) -> FormValues {
+        let texts = [
+            &self.name_input,
+            &self.host_input,
+            &self.port_input,
+            &self.user_input,
+            &self.pass_input,
+            &self.proxy_command_input,
+            &self.group_input,
+            &self.tag_input,
+        ]
+        .map(|input| input.read(cx).value())
+        .into_iter()
+        .chain([&self.startup_command, &self.notes_input].map(|area| area.read(cx).value()))
+        .map(|text| Zeroizing::new(text.to_string()))
+        .collect();
+        FormValues {
+            texts,
+            auth_mode: self.auth_mode,
+            // Picked on its own when the mode changes; it counts only in that mode.
+            key_id: self
+                .selected_key_id
+                .filter(|_| self.auth_mode == AuthMode::PrivateKey),
+            jump_id: self.selected_jump_id,
+            startup: self.startup,
+            forward_agent: self.forward_agent,
+            proxy: self.proxy,
+            tag_names: self.tag_names.clone(),
+            forwards: format!("{:?}", self.forwards),
         }
+    }
+
+    /// Whether closing the form would lose something the user entered.
+    pub fn has_changes(&self, cx: &App) -> bool {
+        let is_editor_changed = match self.form_state {
+            FormState::Main => false,
+            FormState::AddingKey => {
+                self.addkey_file_path.is_some()
+                    || !self.addkey_name.read(cx).value().is_empty()
+                    || !self.addkey_paste.read(cx).value().is_empty()
+                    || !self.addkey_passphrase.read(cx).value().is_empty()
+            }
+            FormState::EditingForward => self.forward_values(cx) != self.initial_forward,
+        };
+        is_editor_changed || self.initial.as_ref() != Some(&self.values(cx))
+    }
+
+    fn forward_values(&self, cx: &App) -> Vec<String> {
+        [
+            &self.forward_name,
+            &self.forward_bind_port,
+            &self.forward_target_host,
+            &self.forward_target_port,
+        ]
+        .map(|input| input.read(cx).value().to_string())
+        .into_iter()
+        .chain([
+            format!("{:?}", self.forward_kind),
+            self.forward_bind_public.to_string(),
+            self.forward_auto_start.to_string(),
+        ])
+        .collect()
     }
 
     /// Put the keys in the host field. Called once the dialog is open: the
@@ -512,7 +604,7 @@ impl ServerFormView {
             last_opened_at: None,
             group_name: (!group_path.is_empty()).then_some(group_path),
             tag_names: self.tag_names.clone(),
-            proxy: crate::vault::ProxyChoice::Default,
+            proxy: self.proxy,
             team_name: None,
         })
     }
@@ -578,6 +670,22 @@ impl ServerFormView {
             .manager()?
             .list_jump_candidates(own_id);
         find_saved_jump_host(&candidates, jump)
+    }
+
+    /// With one saved key there is nothing to choose.
+    fn select_only_key(&mut self, cx: &App) {
+        if self.auth_mode != AuthMode::PrivateKey || self.selected_key_id.is_some() {
+            return;
+        }
+        let keys = self
+            .vault_state
+            .read(cx)
+            .manager()
+            .and_then(|vm| vm.list_keys().ok())
+            .unwrap_or_default();
+        if let [only] = keys.as_slice() {
+            self.selected_key_id = Some(only.id);
+        }
     }
 
     fn is_valid(&self, cx: &App) -> bool {
@@ -886,7 +994,7 @@ impl ServerFormView {
                 last_local_dir: None,
                 group,
                 tags,
-                proxy: crate::vault::ProxyChoice::Default,
+                proxy: self.proxy,
                 jump_host: self.selected_jump_id,
                 forwards: self.forwards.clone(),
                 startup_snippet,
@@ -912,8 +1020,7 @@ impl ServerFormView {
                 last_local_dir: None,
                 group,
                 tags,
-                // Carried over from the stored entry on save (see app_view).
-                proxy: crate::vault::ProxyChoice::Default,
+                proxy: self.proxy,
                 jump_host: self.selected_jump_id,
                 forwards: self.forwards.clone(),
                 startup_snippet,
@@ -1130,49 +1237,9 @@ impl Render for ServerFormView {
             FormMode::Add => None,
         };
 
-        // Where the key dropdown lands: a probe over the trigger writes the
-        // field's bottom-left corner here at prepaint, and the panel, which
-        // sits later in the tree, reads it at its own prepaint.
-        let key_anchor: Rc<Cell<Point<Pixels>>> = Rc::new(Cell::new(Point::default()));
-        let key_trigger: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
-
-        let popup = if matches!(self.auth_mode, AuthMode::PrivateKey) && self.key_dropdown_open {
-            let items: Vec<AnyElement> = keys
-                .iter()
-                .enumerate()
-                .map(|(ix, key)| {
-                    let id = key.id;
-                    dropdown_option(
-                        ("key-option", ix).into(),
-                        format!("{} · {}", key.name, key.key_type),
-                        fg,
-                        cx,
-                        move |this, cx| {
-                            this.selected_key_id = Some(id);
-                            this.key_dropdown_open = false;
-                            cx.notify();
-                        },
-                    )
-                })
-                .collect();
-
-            Some(dropdown_panel(
-                "key-dropdown-popup",
-                &key_anchor,
-                &key_trigger,
-                items,
-                cx,
-                |this, cx| {
-                    this.key_dropdown_open = false;
-                    cx.notify();
-                },
-            ))
-        } else {
-            None
-        };
-
-        let (jump_field, jump_popup) = self.render_jump_picker(cx);
-        let (startup_field, startup_popup) = self.render_startup_snippet_picker(cx);
+        let jump_field = self.render_jump_picker(cx);
+        let proxy_field = self.render_proxy_picker(cx);
+        let startup_field = self.render_startup_snippet_picker(cx);
 
         let group_focused = self
             .group_input
@@ -1268,6 +1335,7 @@ impl Render for ServerFormView {
                     .child(
                         div()
                             .id(("tag-remove", ix))
+                            .tab_stop_ring()
                             .size(rems_from_px(18.))
                             .flex()
                             .items_center()
@@ -1395,27 +1463,25 @@ impl Render for ServerFormView {
                     muted_fg
                 };
 
+                let key_choices = keys
+                    .iter()
+                    .map(|key| (key.id, format!("{} · {}", key.name, key.key_type)))
+                    .collect();
+
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(dropdown_trigger(
-                        "key-dropdown-btn",
+                    .child(self.dropdown(
+                        "key-dropdown",
                         display_label,
                         label_color,
-                        &key_anchor,
-                        &key_trigger,
+                        key_choices,
+                        |this, key| this.selected_key_id = Some(key),
                         cx,
-                        move |this, cx| {
-                            if keys_empty {
-                                return;
-                            }
-                            this.key_dropdown_open = !this.key_dropdown_open;
-                            cx.notify();
-                        },
                     ))
                     .when(is_missing, |el| {
                         el.child(
                             div()
-                                .text_xs()
+                                .text_size(rems_from_px(12.))
                                 .text_color(danger)
                                 .child("This host's key was deleted. Pick another one."),
                         )
@@ -1467,7 +1533,7 @@ impl Render for ServerFormView {
             cx,
             |this, mode, cx| {
                 this.auth_mode = mode;
-                this.key_dropdown_open = false;
+                this.select_only_key(cx);
                 cx.notify();
             },
         );
@@ -1557,6 +1623,7 @@ impl Render for ServerFormView {
         let is_advanced_open = self.is_advanced_open;
         let advanced_toggle = h_flex()
             .id("advanced-toggle")
+            .tab_stop_ring()
             .mt(rems_from_px(22.))
             .mx(rems_from_px(-8.))
             .h(rems_from_px(30.))
@@ -1568,8 +1635,6 @@ impl Render for ServerFormView {
             .hover(|s| s.bg(crate::theme::row_hover()))
             .on_click(cx.listener(|this, _: &gpui::ClickEvent, _, cx| {
                 this.is_advanced_open = !this.is_advanced_open;
-                // A panel left open would hang where its field used to be.
-                this.close_dropdowns(cx);
                 cx.notify();
             }))
             .child(
@@ -1607,13 +1672,16 @@ impl Render for ServerFormView {
             .overflow_y_scroll()
             // An open panel stays where its field was and is not clipped by
             // the pane, so it closes rather than float over the header.
-            .on_scroll_wheel(cx.listener(|this, _, _, cx| this.close_dropdowns(cx)))
+            .on_scroll_wheel(cx.listener(|this, _, _, cx| {
+                this.open_dropdown = OpenDropdown::default();
+                cx.notify();
+            }))
             .px(rems_from_px(20.))
             .pt(rems_from_px(6.))
             .pb(rems_from_px(20.))
             .child(address_group)
-            .child(details_group)
             .child(sign_in_group)
+            .child(details_group)
             .child(advanced_toggle)
             .when(is_advanced_open, |el| {
                 el.child(
@@ -1630,6 +1698,7 @@ impl Render for ServerFormView {
                         .when(self.startup == Startup::Command, |el| {
                             el.child(self.render_startup_command(cx))
                         })
+                        .children(proxy_field)
                         .child(self.render_proxy_command(cx))
                         .child(self.render_agent_forwarding(cx))
                         .child(self.render_forwards_section(cx)),
@@ -1658,17 +1727,10 @@ impl Render for ServerFormView {
                     return;
                 }
                 cx.stop_propagation();
-                if this.key_dropdown_open || this.jump_dropdown_open || this.startup_dropdown_open {
-                    this.close_dropdowns(cx);
-                } else {
-                    cx.emit(FormEvent::Cancelled);
-                }
+                cx.emit(FormEvent::Cancelled);
             }))
             .child(fields)
             .child(self.render_footer(is_edit, is_valid, footer_note, cx))
-            .children(popup)
-            .children(jump_popup)
-            .children(startup_popup)
             .into_any_element()
     }
 }
@@ -1712,6 +1774,7 @@ impl ServerFormView {
             .map(|button| {
                 if is_valid {
                     button
+                        .tab_stop_ring()
                         .cursor_pointer()
                         .hover(move |s| s.bg(hover))
                         .active(move |s| s.bg(active))
@@ -1759,13 +1822,68 @@ impl ServerFormView {
 }
 
 impl ServerFormView {
-    fn close_dropdowns(&mut self, cx: &mut Context<Self>) {
-        if self.key_dropdown_open || self.jump_dropdown_open || self.startup_dropdown_open {
-            self.key_dropdown_open = false;
-            self.jump_dropdown_open = false;
-            self.startup_dropdown_open = false;
-            cx.notify();
-        }
+    /// A field that shows the current choice and opens a menu of the others.
+    /// With nothing to choose from it stays closed.
+    fn dropdown<T: Copy + 'static>(
+        &self,
+        id: &'static str,
+        label: String,
+        label_color: Hsla,
+        choices: Vec<(T, String)>,
+        on_pick: fn(&mut Self, T),
+        cx: &Context<Self>,
+    ) -> impl IntoElement {
+        let is_open = self.open_dropdown.is_open(id) && !choices.is_empty();
+        let trigger = div()
+            .id((id, 0usize))
+            .tab_stop_ring()
+            .w_full()
+            .h_8()
+            .flex()
+            .items_center()
+            .px(rems_from_px(10.))
+            .rounded(rems_from_px(7.))
+            .border_1()
+            .border_color(crate::theme::field_border())
+            .bg(crate::theme::field())
+            .cursor_pointer()
+            .hover(|s| s.bg(crate::theme::element_hover()))
+            .text_size(rems_from_px(13.))
+            .text_color(label_color)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.open_dropdown.set_open(id.into(), !is_open);
+                cx.notify();
+            }))
+            .child(
+                h_flex()
+                    .w_full()
+                    .justify_between()
+                    .items_center()
+                    .child(div().min_w_0().truncate().child(label))
+                    .child(
+                        Icon::new(IconName::ChevronDown)
+                            .size(rems_from_px(14.))
+                            .text_color(cx.theme().muted_foreground),
+                    ),
+            );
+        let items = choices.into_iter().enumerate().map(|(ix, (value, label))| {
+            ContextMenuItem::new(
+                (id, ix + 1),
+                label,
+                cx.listener(move |this, _, _, cx| {
+                    this.open_dropdown.set_open(id.into(), false);
+                    on_pick(this, value);
+                    cx.notify();
+                }),
+            )
+        });
+        PopoverMenu::new(id, is_open, trigger)
+            .anchor(Anchor::TopLeft)
+            .items(items)
+            .on_dismiss(cx.listener(move |this, _, _, cx| {
+                this.open_dropdown.set_open(id.into(), false);
+                cx.notify();
+            }))
     }
 
     /// What the folded "Advanced" section holds, in one line.
@@ -1776,8 +1894,15 @@ impl ServerFormView {
             FormMode::Edit { id, .. } => Some(id),
             FormMode::Add => None,
         };
+        // Behind a jump host this host's own proxy is not used.
         let jump = match self.selected_jump_id {
-            None => "Direct connection".to_string(),
+            None => match self.proxy {
+                ProxyChoice::Use(id) if !self.is_team_host(cx) => vault
+                    .and_then(|vm| vm.get_proxy(id).ok())
+                    .map(|proxy| format!("Through proxy {}", proxy.name))
+                    .unwrap_or_else(|| "Through a removed proxy".to_string()),
+                _ => "Direct connection".to_string(),
+            },
             Some(id) => vault
                 .map(|vm| vm.list_jump_candidates(edited_id))
                 .and_then(|candidates| candidates.into_iter().find(|c| c.id == id))
@@ -1844,7 +1969,7 @@ impl ServerFormView {
             ))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(rems_from_px(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(note),
             )
@@ -1883,7 +2008,7 @@ impl ServerFormView {
             )
             .child(
                 div()
-                    .text_xs()
+                    .text_size(rems_from_px(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(note),
             )
@@ -1903,9 +2028,6 @@ impl ServerFormView {
             return Some("The port is a number from 1 to 65535.");
         }
         match self.auth_mode {
-            AuthMode::Password if self.pass_input.read(cx).value().is_empty() => {
-                Some("Enter the password.")
-            }
             AuthMode::PrivateKey if self.selected_key_id.is_none() => {
                 Some("Choose a key or add one.")
             }
@@ -1963,7 +2085,12 @@ impl ServerFormView {
                             .detach();
                         })),
                 )
-                .child(div().text_xs().text_color(muted_fg).child(file_label))
+                .child(
+                    div()
+                        .text_size(rems_from_px(12.))
+                        .text_color(muted_fg)
+                        .child(file_label),
+                )
                 .into_any_element()
         } else {
             Textarea::new(&self.addkey_paste)
@@ -2032,11 +2159,12 @@ impl ServerFormView {
                         .child(Input::new(&self.addkey_passphrase).mask_toggle()),
                 )
             })
-            .children(
-                self.addkey_error
-                    .as_ref()
-                    .map(|msg| div().text_xs().text_color(theme.danger).child(msg.clone())),
-            )
+            .children(self.addkey_error.as_ref().map(|msg| {
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(theme.danger)
+                    .child(msg.clone())
+            }))
             .child(
                 h_flex()
                     .gap_2()
@@ -2072,6 +2200,7 @@ impl ServerFormView {
         self.forward_auto_start = false;
         self.forward_error = None;
         self.fill_forward_fields("", "", "", "", window, cx);
+        self.initial_forward = self.forward_values(cx);
         self.form_state = FormState::EditingForward;
         cx.notify();
     }
@@ -2093,6 +2222,7 @@ impl ServerFormView {
             window,
             cx,
         );
+        self.initial_forward = self.forward_values(cx);
         self.form_state = FormState::EditingForward;
         cx.notify();
     }
@@ -2196,10 +2326,8 @@ impl ServerFormView {
         cx.notify();
     }
 
-    /// The jump-host field and its dropdown. The dropdown comes back on its
-    /// own so the caller can hang it off the form's root, where nothing clips
-    /// it.
-    fn render_jump_picker(&self, cx: &Context<Self>) -> (AnyElement, Option<AnyElement>) {
+    /// The jump-host field and its dropdown.
+    fn render_jump_picker(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
@@ -2241,32 +2369,33 @@ impl ServerFormView {
         // else: the dropdown still carries its "Direct connection" row.
         let can_pick_jump = !jump_candidates.is_empty() || self.selected_jump_id.is_some();
 
-        // Same trigger-probe arrangement as `key_anchor`.
-        let jump_anchor: Rc<Cell<Point<Pixels>>> = Rc::new(Cell::new(Point::default()));
-        let jump_trigger: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+        let choices = if can_pick_jump {
+            std::iter::once((None, "Direct connection".to_string()))
+                .chain(
+                    jump_candidates
+                        .iter()
+                        .map(|candidate| (Some(candidate.id), jump_option_label(candidate))),
+                )
+                .collect()
+        } else {
+            Vec::new()
+        };
 
-        let jump_field = v_flex()
+        v_flex()
             .gap(rems_from_px(6.))
             .child(field_label("Jump host", cx))
-            .child(dropdown_trigger(
-                "jump-dropdown-btn",
+            .child(self.dropdown(
+                "jump-dropdown",
                 jump_label,
                 jump_label_color,
-                &jump_anchor,
-                &jump_trigger,
+                choices,
+                |this, jump| this.selected_jump_id = jump,
                 cx,
-                move |this, cx| {
-                    if !can_pick_jump {
-                        return;
-                    }
-                    this.jump_dropdown_open = !this.jump_dropdown_open;
-                    cx.notify();
-                },
             ))
             .when(is_jump_missing, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .text_size(rems_from_px(12.))
                         .text_color(danger)
                         .child("That jump host was removed. Pick another, or go direct."),
                 )
@@ -2274,66 +2403,85 @@ impl ServerFormView {
             .when(jump_candidates.is_empty() && !is_jump_missing, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .text_size(rems_from_px(12.))
                         .text_color(muted_fg)
                         .child("No other host can be used as a jump host yet."),
                 )
-            });
+            })
+            .into_any_element()
+    }
 
-        let jump_popup = if self.jump_dropdown_open {
-            let direct = dropdown_option(
-                "jump-option-direct".into(),
-                "Direct connection".to_string(),
-                muted_fg,
-                cx,
-                |this, cx| {
-                    this.selected_jump_id = None;
-                    this.jump_dropdown_open = false;
-                    cx.notify();
-                },
-            );
+    /// The proxy field and its dropdown, arranged like the jump picker. `None`
+    /// for a team host, whose record must not get a proxy of this vault, and
+    /// while there is nothing to choose from.
+    fn render_proxy_picker(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        if self.is_team_host(cx) {
+            return None;
+        }
+        let vault = self.vault_state.read(cx).manager()?;
+        let proxies = vault.list_proxies();
+        let is_override_stored = self
+            .initial
+            .as_ref()
+            .is_some_and(|initial| initial.proxy != ProxyChoice::Default);
+        if proxies.is_empty() && !is_override_stored {
+            return None;
+        }
 
-            let items: Vec<AnyElement> = std::iter::once(direct)
-                .chain(jump_candidates.iter().enumerate().map(|(ix, candidate)| {
-                    let id = candidate.id;
-                    dropdown_option(
-                        ("jump-option", ix).into(),
-                        jump_option_label(candidate),
-                        fg,
-                        cx,
-                        move |this, cx| {
-                            this.selected_jump_id = Some(id);
-                            this.jump_dropdown_open = false;
-                            cx.notify();
-                        },
-                    )
-                }))
-                .collect();
-
-            Some(dropdown_panel(
-                "jump-dropdown-popup",
-                &jump_anchor,
-                &jump_trigger,
-                items,
-                cx,
-                |this, cx| {
-                    this.jump_dropdown_open = false;
-                    cx.notify();
-                },
-            ))
+        let theme = cx.theme();
+        let (fg, muted_fg, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
+        // A new host is in no list of the rule yet, like the nil id.
+        let host = match self.mode {
+            FormMode::Edit { id, .. } => id,
+            FormMode::Add => Uuid::nil(),
+        };
+        let by_rule = crate::ui::settings::rule_proxy(host, vault.proxy_routing(), &proxies);
+        let choices = proxy_choices(by_rule, &proxies);
+        let current = choices.iter().find(|(choice, _)| *choice == self.proxy);
+        let is_missing = current.is_none();
+        let label = current.map_or("(missing proxy)".to_string(), |(_, label)| label.clone());
+        let label_color = match self.proxy {
+            _ if is_missing => danger,
+            ProxyChoice::Default => muted_fg,
+            _ => fg,
+        };
+        let (note, note_color) = if is_missing {
+            (
+                "That proxy was removed, so flint connects directly. Pick another.",
+                danger,
+            )
         } else {
-            None
+            (
+                "Used for the connection from this computer. A ProxyCommand below wins over it. \
+                 Behind a jump host, the jump host's own proxy counts.",
+                muted_fg,
+            )
         };
 
-        (jump_field.into_any_element(), jump_popup)
+        let field = v_flex()
+            .gap(rems_from_px(6.))
+            .child(field_label("Proxy", cx))
+            .child(self.dropdown(
+                "proxy-dropdown",
+                label,
+                label_color,
+                choices,
+                |this, choice| this.proxy = choice,
+                cx,
+            ))
+            .child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(note_color)
+                    .child(note),
+            );
+
+        Some(field.into_any_element())
     }
 
     /// The run-on-connect field and its dropdown, arranged like the jump
     /// picker: nothing, a command for this host, or a shared snippet.
-    fn render_startup_snippet_picker(
-        &self,
-        cx: &Context<Self>,
-    ) -> (AnyElement, Option<AnyElement>) {
+    fn render_startup_snippet_picker(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let fg = theme.foreground;
         let muted_fg = theme.muted_foreground;
@@ -2356,28 +2504,33 @@ impl ServerFormView {
             },
         };
 
-        let anchor: Rc<Cell<Point<Pixels>>> = Rc::new(Cell::new(Point::default()));
-        let trigger: Rc<Cell<Bounds<Pixels>>> = Rc::new(Cell::new(Bounds::default()));
+        let choices = [
+            (Startup::None, "None".to_string()),
+            (Startup::Command, COMMAND_OPTION.to_string()),
+        ]
+        .into_iter()
+        .chain(
+            snippets
+                .iter()
+                .map(|snippet| (Startup::Shared(snippet.id), snippet.name.clone())),
+        )
+        .collect();
 
-        let field = v_flex()
+        v_flex()
             .gap(rems_from_px(6.))
             .child(field_label("Run on connect", cx))
-            .child(dropdown_trigger(
-                "startup-dropdown-btn",
+            .child(self.dropdown(
+                "startup-dropdown",
                 label,
                 label_color,
-                &anchor,
-                &trigger,
+                choices,
+                |this, startup| this.startup = startup,
                 cx,
-                move |this, cx| {
-                    this.startup_dropdown_open = !this.startup_dropdown_open;
-                    cx.notify();
-                },
             ))
             .when(is_missing, |el| {
                 el.child(
                     div()
-                        .text_xs()
+                        .text_size(rems_from_px(12.))
                         .text_color(danger)
                         .child("That snippet was deleted. Pick another, or none."),
                 )
@@ -2387,66 +2540,13 @@ impl ServerFormView {
                 |el| {
                     el.child(
                         div()
-                            .text_xs()
+                            .text_size(rems_from_px(12.))
                             .text_color(muted_fg)
                             .child("Sent to the terminal after every connect."),
                     )
                 },
-            );
-
-        let popup = if self.startup_dropdown_open {
-            let pick = |startup: Startup| {
-                move |this: &mut Self, cx: &mut Context<Self>| {
-                    this.startup = startup;
-                    this.startup_dropdown_open = false;
-                    cx.notify();
-                }
-            };
-            let fixed = [
-                dropdown_option(
-                    "startup-option-none".into(),
-                    "None".to_string(),
-                    muted_fg,
-                    cx,
-                    pick(Startup::None),
-                ),
-                dropdown_option(
-                    "startup-option-command".into(),
-                    COMMAND_OPTION.to_string(),
-                    fg,
-                    cx,
-                    pick(Startup::Command),
-                ),
-            ];
-            let items: Vec<AnyElement> = fixed
-                .into_iter()
-                .chain(snippets.iter().enumerate().map(|(ix, snippet)| {
-                    dropdown_option(
-                        ("startup-option", ix).into(),
-                        snippet.name.clone(),
-                        fg,
-                        cx,
-                        pick(Startup::Shared(snippet.id)),
-                    )
-                }))
-                .collect();
-
-            Some(dropdown_panel(
-                "startup-dropdown-popup",
-                &anchor,
-                &trigger,
-                items,
-                cx,
-                |this, cx| {
-                    this.startup_dropdown_open = false;
-                    cx.notify();
-                },
-            ))
-        } else {
-            None
-        };
-
-        (field.into_any_element(), popup)
+            )
+            .into_any_element()
     }
 
     /// The command box under the run-on-connect field.
@@ -2456,7 +2556,7 @@ impl ServerFormView {
             .child(Textarea::new(&self.startup_command).h(rems_from_px(76.)))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(rems_from_px(12.))
                     .text_color(cx.theme().muted_foreground)
                     .child(
                         "Sent to the terminal after every connect. It belongs to this host \
@@ -2706,7 +2806,7 @@ impl ServerFormView {
                     .when(is_public, |el| {
                         el.child(
                             div()
-                                .text_xs()
+                                .text_size(rems_from_px(12.))
                                 .text_color(crate::theme::warning())
                                 .child(public_warning),
                         )
@@ -2747,10 +2847,15 @@ impl ServerFormView {
                 )
             })
             .when(is_dynamic, |el| {
-                el.child(div().text_xs().text_color(muted_fg).child(
-                    "A SOCKS5 proxy has no fixed target: every client picks its own, \
+                el.child(
+                    div()
+                        .text_size(rems_from_px(12.))
+                        .text_color(muted_fg)
+                        .child(
+                            "A SOCKS5 proxy has no fixed target: every client picks its own, \
                              and names are resolved on the host.",
-                ))
+                        ),
+                )
             })
             .child(
                 Checkbox::new("forward-auto-start")
@@ -2761,11 +2866,12 @@ impl ServerFormView {
                         cx.notify();
                     })),
             )
-            .children(
-                self.forward_error
-                    .as_ref()
-                    .map(|msg| div().text_xs().text_color(danger).child(msg.clone())),
-            )
+            .children(self.forward_error.as_ref().map(|msg| {
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(danger)
+                    .child(msg.clone())
+            }))
             .child(
                 h_flex()
                     .gap_2()
@@ -2869,12 +2975,31 @@ fn forward_kind_pill(kind: ForwardKind, cx: &App) -> impl IntoElement {
         .flex()
         .items_center()
         .rounded(rems_from_px(3.))
-        .bg(theme.input)
+        .bg(crate::theme::element())
         .border_1()
         .border_color(theme.title_bar_border)
         .text_size(rems_from_px(10.))
         .text_color(theme.foreground)
         .child(kind.display_label())
+}
+
+/// What the proxy field offers. `by_rule` is what "Default" gives the host now.
+fn proxy_choices(
+    by_rule: Option<&ProxyDefSummary>,
+    proxies: &[ProxyDefSummary],
+) -> Vec<(ProxyChoice, String)> {
+    let by_rule = by_rule.map_or("direct connection", |proxy| proxy.name.as_str());
+    [
+        (ProxyChoice::Default, format!("Default ({by_rule})")),
+        (ProxyChoice::Direct, "Direct connection".to_string()),
+    ]
+    .into_iter()
+    .chain(
+        proxies
+            .iter()
+            .map(|proxy| (ProxyChoice::Use(proxy.id), proxy.name.clone())),
+    )
+    .collect()
 }
 
 /// One row of the jump-host picker. An imported host can carry an empty
@@ -2894,6 +3019,18 @@ fn jump_option_label(candidate: &ServerEntrySummary) -> String {
 /// pasted text). Used for fields that can never contain whitespace.
 fn strip_whitespace(s: &str) -> String {
     s.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// The user name more than half of the saved hosts sign in with.
+fn usual_user(entries: &[ServerEntrySummary]) -> Option<String> {
+    entries
+        .iter()
+        .map(|entry| &entry.username)
+        .find(|user| {
+            let count = entries.iter().filter(|e| e.username == **user).count();
+            !user.is_empty() && count * 2 > entries.len()
+        })
+        .cloned()
 }
 
 fn field_label(text: &'static str, cx: &App) -> impl IntoElement {
@@ -2957,7 +3094,7 @@ fn field_box(is_focused: bool, is_error: bool, cx: &App) -> gpui::Div {
     } else if is_focused {
         crate::theme::accent()
     } else {
-        crate::theme::border()
+        crate::theme::field_border()
     };
     h_flex()
         .min_h(rems_from_px(30.))
@@ -2991,6 +3128,7 @@ fn quiet_button(
         .map(|button| {
             if is_enabled {
                 button
+                    .tab_stop_ring()
                     .cursor_pointer()
                     .hover(move |s| s.bg(crate::theme::element_hover()).text_color(fg))
                     .active(|s| s.bg(crate::theme::element_active()))
@@ -3092,82 +3230,6 @@ pub(crate) fn read_key_file(path: &Path) -> Result<String, String> {
     std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))
 }
 
-/// The button that opens a dropdown: the current value on the left, a caret on
-/// the right, and the probe that tells the panel where to sit.
-fn dropdown_trigger(
-    id: &'static str,
-    label: String,
-    label_color: Hsla,
-    anchor: &Rc<Cell<Point<Pixels>>>,
-    trigger: &Rc<Cell<Bounds<Pixels>>>,
-    cx: &Context<ServerFormView>,
-    on_toggle: impl Fn(&mut ServerFormView, &mut Context<ServerFormView>) + 'static,
-) -> AnyElement {
-    let theme = cx.theme();
-    let muted_fg = theme.muted_foreground;
-
-    div()
-        .id(id)
-        .relative()
-        .w_full()
-        .h_8()
-        .flex()
-        .items_center()
-        .px(rems_from_px(10.))
-        .rounded(rems_from_px(7.))
-        .border_1()
-        .border_color(crate::theme::border())
-        .bg(crate::theme::field())
-        .cursor_pointer()
-        .hover(|s| s.bg(crate::theme::element_hover()))
-        .text_size(rems_from_px(13.))
-        .text_color(label_color)
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(move |this, _: &MouseDownEvent, _, cx| on_toggle(this, cx)),
-        )
-        .child(trigger_probe(anchor.clone(), trigger.clone()))
-        .child(
-            h_flex()
-                .w_full()
-                .justify_between()
-                .items_center()
-                .child(div().min_w_0().truncate().child(label))
-                .child(
-                    Icon::new(IconName::ChevronDown)
-                        .size(rems_from_px(14.))
-                        .text_color(muted_fg),
-                ),
-        )
-        .into_any_element()
-}
-
-/// One row inside a dropdown panel.
-fn dropdown_option(
-    id: ElementId,
-    label: String,
-    color: Hsla,
-    cx: &Context<ServerFormView>,
-    on_pick: impl Fn(&mut ServerFormView, &mut Context<ServerFormView>) + 'static,
-) -> AnyElement {
-    div()
-        .id(id)
-        .h(rems_from_px(30.))
-        .flex()
-        .items_center()
-        .px(rems_from_px(8.))
-        .rounded(rems_from_px(6.))
-        .text_size(rems_from_px(13.))
-        .truncate()
-        .text_color(color)
-        .cursor_pointer()
-        .hover(|s| s.bg(crate::theme::field()))
-        .active(|s| s.bg(crate::theme::element_active()))
-        .on_click(cx.listener(move |this, _, _, cx| on_pick(this, cx)))
-        .child(label)
-        .into_any_element()
-}
-
 /// Where a dropdown panel stacks: with gpui-component's own popups
 /// (`POPUP_PRIORITY`), above dialogs and below tooltips.
 const DROPDOWN_PRIORITY: usize = 100;
@@ -3182,71 +3244,6 @@ fn suggestion_popup(list: gpui::Div) -> impl IntoElement {
         .w_full()
         .pt(rems_from_px(4.))
         .child(deferred(list.occlude()).with_priority(DROPDOWN_PRIORITY))
-}
-
-/// The panel a dropdown opens. It hangs off the form's root, where nothing
-/// clips it, and finds its place from the trigger's probe.
-fn dropdown_panel(
-    id: &'static str,
-    anchor: &Rc<Cell<Point<Pixels>>>,
-    trigger: &Rc<Cell<Bounds<Pixels>>>,
-    items: Vec<AnyElement>,
-    cx: &Context<ServerFormView>,
-    on_close: impl Fn(&mut ServerFormView, &mut Context<ServerFormView>) + 'static,
-) -> AnyElement {
-    let trigger = trigger.clone();
-
-    // Deferred so the panel is not cut off at the dialog's edge. Dialogs are
-    // deferred too, at priority 10 and up, so the panel needs a higher one.
-    let panel = AnchoredToTrigger {
-        anchor: Anchor::TopLeft,
-        anchor_point: anchor.clone(),
-        margin: px(8.),
-        flip_x: None,
-        child: div()
-            .id(id)
-            .occlude()
-            .on_mouse_down_out(cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                // This fires in the capture phase, before the trigger's own
-                // toggle. Letting it close the panel on a trigger click would
-                // just let the toggle reopen it.
-                if trigger.get().contains(&event.position) {
-                    return;
-                }
-                on_close(this, cx);
-            }))
-            .map(crate::ui::float_chrome)
-            .p(rems_from_px(4.))
-            .min_w(rems_from_px(220.))
-            .max_w(rems_from_px(360.))
-            .max_h(rems_from_px(260.))
-            .overflow_y_scroll()
-            .children(items)
-            .into_any_element(),
-    };
-    deferred(panel)
-        .with_priority(DROPDOWN_PRIORITY)
-        .into_any_element()
-}
-
-/// An overlay that reports its host element's bottom-left corner into
-/// `anchor_point` at prepaint, so a dropdown can drop from under the field
-/// instead of from wherever the click landed. `absolute` + `size_full` keeps it
-/// out of layout, so the field's own size is untouched.
-fn trigger_probe(
-    anchor_point: Rc<Cell<Point<Pixels>>>,
-    trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
-) -> impl IntoElement {
-    canvas(
-        move |bounds: Bounds<Pixels>, _, _| {
-            let corner = bounds.corner(Anchor::BottomLeft);
-            anchor_point.set(point(corner.x, corner.y + px(4.)));
-            trigger_bounds.set(bounds);
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_full()
 }
 
 #[cfg(test)]
@@ -3264,6 +3261,113 @@ mod tests {
             target_port: 3000,
             auto_start: false,
         }
+    }
+
+    #[test]
+    fn a_changed_field_makes_the_form_differ_from_how_it_opened() {
+        let values = || FormValues {
+            texts: vec![Zeroizing::new("web-1".to_string())],
+            auth_mode: AuthMode::Agent,
+            key_id: None,
+            jump_id: None,
+            startup: Startup::None,
+            forward_agent: false,
+            proxy: ProxyChoice::Default,
+            tag_names: Vec::new(),
+            forwards: String::new(),
+        };
+        assert!(values() == values());
+        let rerouted = FormValues {
+            proxy: ProxyChoice::Direct,
+            ..values()
+        };
+        assert!(rerouted != values());
+        let renamed = FormValues {
+            texts: vec![Zeroizing::new("web-2".to_string())],
+            ..values()
+        };
+        assert!(renamed != values());
+        let mut rule = forward(ForwardKind::Local, "127.0.0.1", 8080);
+        let before = FormValues {
+            forwards: format!("{:?}", [&rule]),
+            ..values()
+        };
+        rule.auto_start = true;
+        let after = FormValues {
+            forwards: format!("{:?}", [&rule]),
+            ..values()
+        };
+        assert!(before != after);
+    }
+
+    #[test]
+    fn the_default_proxy_choice_names_what_the_rule_gives() {
+        use crate::vault::{ProxyKind, ProxyMode, ProxyRouting};
+        let office = ProxyDefSummary {
+            id: Uuid::new_v4(),
+            name: "Office".into(),
+            kind: ProxyKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: 1080,
+            has_auth: false,
+        };
+        let (listed, other) = (Uuid::new_v4(), Uuid::new_v4());
+        let proxies = [office];
+        let default_label = |host, mode, default_proxy| {
+            let routing = ProxyRouting {
+                default_proxy,
+                mode,
+                server_set: vec![listed],
+            };
+            let by_rule = crate::ui::settings::rule_proxy(host, &routing, &proxies);
+            proxy_choices(by_rule, &proxies)[0].1.clone()
+        };
+        let office = Some(proxies[0].id);
+        let (via, direct) = ("Default (Office)", "Default (direct connection)");
+        assert_eq!(default_label(other, ProxyMode::AllExcept, office), via);
+        assert_eq!(default_label(listed, ProxyMode::AllExcept, office), direct);
+        assert_eq!(
+            default_label(other, ProxyMode::OnlySelected, office),
+            direct
+        );
+        assert_eq!(default_label(listed, ProxyMode::OnlySelected, office), via);
+        assert_eq!(default_label(other, ProxyMode::AllExcept, None), direct);
+
+        // A removed proxy is not among the choices, so the field says so.
+        let removed = ProxyChoice::Use(Uuid::new_v4());
+        assert!(proxy_choices(None, &proxies)
+            .iter()
+            .all(|(choice, _)| *choice != removed));
+    }
+
+    #[test]
+    fn a_new_host_starts_with_the_user_most_hosts_have() {
+        let hosts = |users: &[&str]| -> Vec<ServerEntrySummary> {
+            users
+                .iter()
+                .map(|user| ServerEntrySummary {
+                    id: Uuid::new_v4(),
+                    label: String::new(),
+                    host: "h".to_string(),
+                    port: 22,
+                    username: user.to_string(),
+                    os: None,
+                    last_opened_at: None,
+                    group_name: None,
+                    tag_names: Vec::new(),
+                    proxy: crate::vault::ProxyChoice::Default,
+                    team_name: None,
+                })
+                .collect()
+        };
+        let usual = |users: &[&str]| usual_user(&hosts(users));
+        assert_eq!(
+            usual(&["root", "deploy", "deploy"]).as_deref(),
+            Some("deploy")
+        );
+        assert_eq!(usual(&["root", "deploy"]), None);
+        assert_eq!(usual(&["", "", "root"]), None);
+        assert_eq!(usual(&[]), None);
     }
 
     fn validate(

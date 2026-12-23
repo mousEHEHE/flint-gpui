@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gpui::prelude::*;
-use gpui::{div, App, SharedString, Window};
+use gpui::{div, App, Context, SharedString, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     v_flex, Sizable as _, WindowExt as _,
@@ -18,6 +18,32 @@ pub struct Question {
     pub preview: Option<SharedString>,
     pub confirm_label: SharedString,
     pub is_danger: bool,
+}
+
+/// Run `action`, after a question when it would drop unsaved changes.
+pub fn ask_to_discard<V: 'static>(
+    view: &mut V,
+    has_changes: bool,
+    message: &'static str,
+    window: &mut Window,
+    cx: &mut Context<V>,
+    action: impl Fn(&mut V, &mut Window, &mut Context<V>) + 'static,
+) {
+    if !has_changes {
+        action(view, window, cx);
+        return;
+    }
+    let question = Question {
+        title: "Discard changes?".into(),
+        message: message.into(),
+        preview: None,
+        confirm_label: "Discard".into(),
+        is_danger: true,
+    };
+    let this = cx.weak_entity();
+    ask(question, window, cx, move |window, cx| {
+        this.update(cx, |view, cx| action(view, window, cx)).ok();
+    });
 }
 
 pub fn ask(

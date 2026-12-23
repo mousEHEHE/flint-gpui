@@ -1,6 +1,6 @@
 //! Forwards popover: start and stop the port forwards saved on a server.
 //!
-//! A pill in the terminal header shows how many are up; clicking it opens a
+//! A pill in the terminal header shows how many are up, if any; it opens a
 //! panel listing every forward the host defines, with what it routes and a
 //! Start/Stop button. Forwards are defined in the server form. This panel
 //! only runs them.
@@ -21,7 +21,7 @@ use crate::connection::{is_loopback_bind, ForwardKind};
 use crate::ssh::ForwardState;
 use crate::theme;
 use crate::ui::rems_from_px;
-use crate::ui::server_session::{ForwardRuntime, ServerSession};
+use crate::ui::server_session::{ForwardRuntime, ServerSession, ServerSessionEvent};
 use crate::ui::terminal_tabs::{header_button, SESSION_HEADER_HEIGHT};
 
 const POPOVER_W: f32 = 340.0;
@@ -61,7 +61,8 @@ impl ServerSession {
     }
 
     pub fn render_forward_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if self.forwards.is_empty() {
+        // Without forwards it still shows on a live session, so they can be found.
+        if self.forwards.is_empty() && !self.is_connected() {
             return None;
         }
 
@@ -72,24 +73,24 @@ impl ServerSession {
         } else {
             theme::text_dim()
         };
-        let count = format!("{bound}/{}", self.forwards.len());
+        let count = (!self.forwards.is_empty()).then(|| {
+            div()
+                .text_color(count_color)
+                .child(format!("{bound}/{}", self.forwards.len()))
+        });
 
         Some(
             header_button("forward-chip", cx)
                 .gap(rems_from_px(4.))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_forwards(cx)))
                 .child("Forwards")
-                .child(
-                    div()
-                        .text_color(count_color)
-                        .child(SharedString::from(count)),
-                )
+                .children(count)
                 .into_any_element(),
         )
     }
 
     pub fn render_forwards_popover(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        if !self.forwards_open || self.forwards.is_empty() {
+        if !self.forwards_open || (self.forwards.is_empty() && !self.is_connected()) {
             return None;
         }
 
@@ -115,10 +116,45 @@ impl ServerSession {
                     .max_h(rems_from_px(360.))
                     .overflow_y_scroll()
                     .p(rems_from_px(6.))
-                    .child(v_flex().gap(rems_from_px(theme::row_gap())).children(rows)),
+                    .map(|body| {
+                        if rows.is_empty() {
+                            body.child(self.render_no_forwards(cx))
+                        } else {
+                            body.child(v_flex().gap(rems_from_px(theme::row_gap())).children(rows))
+                        }
+                    }),
             );
 
         Some(popover.into_any_element())
+    }
+
+    fn render_no_forwards(&self, cx: &Context<Self>) -> AnyElement {
+        v_flex()
+            .p(rems_from_px(8.))
+            .gap(rems_from_px(10.))
+            .items_start()
+            .child(
+                div()
+                    .w_full()
+                    .text_size(rems_from_px(12.))
+                    .text_color(theme::muted_gray())
+                    .child(
+                        "A forward opens a port here or on the host through this connection. \
+                         It is saved with the host, under Advanced.",
+                    ),
+            )
+            .child(
+                Button::new("forwards-add")
+                    .small()
+                    .child("Add forward\u{2026}")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.close_forwards(cx);
+                        cx.emit(ServerSessionEvent::EditRequested {
+                            entry_id: this.server_id.clone(),
+                        });
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_forwards_head(&self, cx: &Context<Self>) -> AnyElement {

@@ -1,4 +1,4 @@
-//! The Vault section of Settings: lock the vault now, Touch ID or Windows
+//! The Security section of Settings: lock the vault now, Touch ID or Windows
 //! Hello, remembered unlock, change the
 //! master password or the recovery phrase, and delete the vault.
 
@@ -18,8 +18,9 @@ use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::VaultState;
 
+use super::common::{findable, row};
 use super::teams_pane::{danger_text_button, form_text, labeled};
-use crate::ui::controls::{self, block, description_text, group, row};
+use crate::ui::controls::{self, block, description_text, group};
 use crate::vault::{NewPasswordSlot, VaultError, VaultManager};
 
 #[cfg(target_os = "macos")]
@@ -109,6 +110,8 @@ pub struct VaultPane {
     new_password: Entity<InputState>,
     confirm_password: Entity<InputState>,
     status: ChangeStatus,
+    is_password_form_open: bool,
+    is_phrase_form_open: bool,
     /// The password typed to confirm a new recovery phrase.
     phrase_password: Entity<InputState>,
     phrase_error: Option<String>,
@@ -154,6 +157,8 @@ impl VaultPane {
             new_password: masked_input(window, cx),
             confirm_password: masked_input(window, cx),
             status: ChangeStatus::Idle,
+            is_password_form_open: false,
+            is_phrase_form_open: false,
             phrase_password: cx.new(|cx| InputState::new(window, cx).masked(true)),
             phrase_error: None,
             is_making_phrase: false,
@@ -319,8 +324,8 @@ impl VaultPane {
             },
         )
         .disabled(self.is_saving_touch_id);
-        v_flex()
-            .child(row(
+        let content = v_flex()
+            .child(controls::row(
                 format!("Unlock with {METHOD_NAME}"),
                 Some(TOUCH_ID_CAPTION.into()),
                 toggle,
@@ -329,8 +334,9 @@ impl VaultPane {
                 controls::status_line(message, cx.theme().danger)
                     .px(rems_from_px(14.))
                     .pb(rems_from_px(10.))
-            }))
-            .into_any_element()
+            }));
+        // The search calls it Touch ID on Windows too.
+        findable("Unlock with Touch ID", content).into_any_element()
     }
 
     /// Replace the recovery phrase. The new one takes over the window until
@@ -388,6 +394,7 @@ impl VaultPane {
                     // A new phrase is often made after a leak: start needs the password again.
                     Some(Ok(())) => {
                         crate::touch_id::forget_remembered();
+                        this.is_phrase_form_open = false;
                         None
                     }
                     Some(Err(AccountError::Vault(VaultError::InvalidPassword))) => {
@@ -473,13 +480,13 @@ impl VaultPane {
             .map_err(|e| format!("The vault was not deleted: {e}"))
     }
 
-    fn render_delete(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_delete(&self, cx: &mut Context<Self>) -> gpui::Div {
         let caption = "Deletes every host, key and snippet on this device and closes all \
                        sessions. A synced account keeps its copy. Without sync this cannot be \
                        undone.";
 
         if !self.is_confirming_delete {
-            return row(
+            return controls::row(
                 "Delete vault",
                 Some(caption.into()),
                 danger_text_button("vault-delete", "Delete vault…", cx).on_click(cx.listener(
@@ -521,6 +528,19 @@ impl VaultPane {
             .child(controls::dialog_footer(cancel, delete))
     }
 
+    fn close_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [
+            &self.current_password,
+            &self.new_password,
+            &self.confirm_password,
+        ] {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        self.is_password_form_open = false;
+        self.status = ChangeStatus::Idle;
+        cx.notify();
+    }
+
     /// `None` means the vault was locked before the change could be saved.
     fn show_outcome(
         &mut self,
@@ -535,13 +555,7 @@ impl VaultPane {
         match outcome {
             Some(Ok(())) => {
                 crate::touch_id::forget_remembered();
-                for input in [
-                    &self.current_password,
-                    &self.new_password,
-                    &self.confirm_password,
-                ] {
-                    input.update(cx, |state, cx| state.set_value("", window, cx));
-                }
+                self.close_password_form(window, cx);
                 self.status = ChangeStatus::Changed;
             }
             Some(Err(AccountError::Vault(VaultError::InvalidPassword))) => {
@@ -656,19 +670,22 @@ impl VaultPane {
             lock_rows.push(self.render_touch_id(cx));
         }
         lock_rows.push(
-            wide_row(
+            findable(
                 "Remember unlock",
-                "From your next unlock, flint starts without asking for the password until \
-                 the time runs out. Until then, anyone who can use your account on this \
-                 computer can open your hosts and keys. Locking the vault ends it.",
-                self.render_remember_unlock(cx),
+                wide_row(
+                    "Remember unlock",
+                    "From your next unlock, flint starts without asking for the password until \
+                     the time runs out. Until then, anyone who can use your account on this \
+                     computer can open your hosts and keys. Locking the vault ends it.",
+                    self.render_remember_unlock(cx),
+                ),
             )
             .into_any_element(),
         );
         lock_rows
     }
 
-    fn render_password_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_password(&self, cx: &mut Context<Self>) -> gpui::Div {
         let is_working = matches!(self.status, ChangeStatus::Working);
         let status_line = match &self.status {
             ChangeStatus::Idle | ChangeStatus::Working => None,
@@ -680,6 +697,30 @@ impl VaultPane {
                 Some(controls::status_line(message.clone(), cx.theme().danger))
             }
         };
+        if !self.is_password_form_open {
+            let open = controls::quiet_button("vault-password-open", "Change…").on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.is_password_form_open = true;
+                    this.status = ChangeStatus::Idle;
+                    this.current_password
+                        .update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                }),
+            );
+            return v_flex()
+                .child(controls::row(
+                    "Master password",
+                    Some("Unlocks the vault on this computer".into()),
+                    open,
+                ))
+                .children(status_line.map(|line| {
+                    line.px(rems_from_px(controls::ROW_INSET))
+                        .pb(rems_from_px(10.))
+                }));
+        }
+        let cancel = controls::quiet_button("vault-password-cancel", "Cancel")
+            .disabled(is_working)
+            .on_click(cx.listener(|this, _, window, cx| this.close_password_form(window, cx)));
         let field = |label: &'static str, input: &Entity<InputState>| {
             labeled(label, controls::text_field(input).mask_toggle())
         };
@@ -704,29 +745,48 @@ impl VaultPane {
         .child(field("New password", &self.new_password))
         .child(field("Confirm new password", &self.confirm_password))
         .children(status_line)
-        .child(controls::dialog_footer(div(), change))
+        .child(controls::dialog_footer(cancel, change))
     }
 
-    fn render_phrase_form(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_phrase(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let caption = "Makes a new 24-word phrase. The old one stops working everywhere.";
+        if !self.is_phrase_form_open {
+            let open = controls::quiet_button("vault-phrase-open", "New phrase…").on_click(
+                cx.listener(|this, _, window, cx| {
+                    this.is_phrase_form_open = true;
+                    this.phrase_password
+                        .update(cx, |state, cx| state.focus(window, cx));
+                    cx.notify();
+                }),
+            );
+            return controls::row("Recovery phrase", Some(caption.into()), open);
+        }
+        let cancel = controls::quiet_button("vault-phrase-cancel", "Cancel")
+            .disabled(self.is_making_phrase)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.is_phrase_form_open = false;
+                this.phrase_error = None;
+                this.phrase_password
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                cx.notify();
+            }));
         let make = controls::quiet_button("vault-new-phrase", "Make a new recovery phrase")
             .loading(self.is_making_phrase)
             .disabled(self.is_making_phrase)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.make_new_phrase(window, cx);
             }));
-        block(form_text(
-            "Makes a new 24-word phrase. The old one stops working everywhere.",
-        ))
-        .child(labeled(
-            "Master password",
-            controls::text_field(&self.phrase_password).mask_toggle(),
-        ))
-        .children(
-            self.phrase_error
-                .clone()
-                .map(|message| controls::status_line(message, cx.theme().danger)),
-        )
-        .child(controls::dialog_footer(div(), make))
+        block(form_text(caption))
+            .child(labeled(
+                "Master password",
+                controls::text_field(&self.phrase_password).mask_toggle(),
+            ))
+            .children(
+                self.phrase_error
+                    .clone()
+                    .map(|message| controls::status_line(message, cx.theme().danger)),
+            )
+            .child(controls::dialog_footer(cancel, make))
     }
 }
 
@@ -762,16 +822,15 @@ impl Render for VaultPane {
         v_flex()
             .child(group("Lock", self.render_lock_rows(cx)))
             .child(group(
-                "Master password",
-                vec![self.render_password_form(cx).into_any_element()],
-            ))
-            .child(group(
-                "Recovery phrase",
-                vec![self.render_phrase_form(cx).into_any_element()],
+                "Password and recovery",
+                vec![
+                    findable("Master password", self.render_password(cx)).into_any_element(),
+                    findable("Recovery phrase", self.render_phrase(cx)).into_any_element(),
+                ],
             ))
             .child(group(
                 "Delete vault",
-                vec![self.render_delete(cx).into_any_element()],
+                vec![findable("Delete vault", self.render_delete(cx)).into_any_element()],
             ))
     }
 }

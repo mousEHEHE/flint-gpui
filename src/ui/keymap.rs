@@ -14,10 +14,11 @@ use gpui::{
 use crate::preferences::Preferences;
 use crate::ui::app_view::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
-    ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, DecreaseUiScale, IncreaseUiScale,
-    LockVault, NewConnection, NewTerminal, NextTab, OpenLocalTerminal, PrevTab, Quit,
-    ReopenClosedTab, ResetUiScale, SplitLocalTerminal, SplitTerminal, ToggleCommandPalette,
-    ToggleFilesFocus, ToggleServerPanel, ToggleSettings, ToggleSftpPane, ToggleSidebar,
+    ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, CloseTerminalTab, DecreaseUiScale,
+    FocusOtherPane, IncreaseUiScale, LockVault, NewConnection, NewTerminal, NextTab,
+    NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit, ReopenClosedTab,
+    ResetUiScale, SplitLocalTerminal, SplitTerminal, ToggleCommandPalette, ToggleFilesFocus,
+    ToggleServerPanel, ToggleSettings, ToggleSftpPane, ToggleSidebar,
 };
 use crate::ui::file_pane_keys::{PaneCommand, KEY_CONTEXT as FILE_PANE};
 use crate::ui::keyboard_layout::{chord_variants, unshifted_us_key, us_layout_key};
@@ -219,6 +220,11 @@ pub const COMMANDS: &[Command] = &[
     global("tabs.tab_7", "Go to tab 7", Tabs, "cmd-7", "ctrl-7", action::<ActivateTab7>),
     global("tabs.tab_8", "Go to tab 8", Tabs, "cmd-8", "ctrl-8", action::<ActivateTab8>),
     global("tabs.tab_9", "Go to tab 9", Tabs, "cmd-9", "ctrl-9", action::<ActivateTab9>),
+    // Off macOS Ctrl+Tab is taken by the session tabs, and vim has Ctrl+PageDown.
+    global("tabs.next_terminal", "Next terminal tab", Tabs, "ctrl-tab", "ctrl-shift-pagedown", action::<NextTerminalTab>),
+    global("tabs.prev_terminal", "Previous terminal tab", Tabs, "ctrl-shift-tab", "ctrl-shift-pageup", action::<PrevTerminalTab>),
+    global("tabs.close_terminal", "Close terminal tab", Tabs, "cmd-shift-w", "ctrl-alt-shift-w", action::<CloseTerminalTab>),
+    global("tabs.other_pane", "Focus other half of split", Tabs, "cmd-alt-right cmd-alt-left", "ctrl-shift-o", action::<FocusOtherPane>),
     terminal("terminal.copy", "Copy", "cmd-c", "ctrl-shift-c", action::<CopySelection>),
     terminal("terminal.paste", "Paste", "cmd-v", "ctrl-shift-v", action::<Paste>),
     terminal("terminal.select_all", "Select all", "cmd-a", "ctrl-shift-a", action::<SelectAll>),

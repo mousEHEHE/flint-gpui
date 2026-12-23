@@ -5,8 +5,8 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, ElementId, Entity, Focusable as _, SharedString,
-    Stateful, Window,
+    div, px, AnyElement, App, Context, Div, ElementId, Entity, Focusable as _, MouseButton,
+    SharedString, Stateful, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -31,6 +31,40 @@ pub(crate) const ROW_INSET: f32 = 16.;
 pub(crate) const CONTROL_WIDTH: f32 = 220.;
 /// The `group` name of a list row, for the actions shown on hover.
 pub(crate) const LIST_ROW_GROUP: &str = "list-row";
+
+/// Makes a hand-made button reachable with Tab. While it has the focus, gpui
+/// turns Enter and Space into its `on_click`.
+pub(crate) trait TabStop: Sized {
+    fn tab_stop_ring(self) -> Self;
+
+    /// The same, but a mouse press leaves the focus where it is: typing goes on
+    /// in the terminal after a click.
+    fn tab_button(self) -> Self;
+
+    /// For a button that acts on mouse-down, so has no `on_click` to press.
+    fn on_key_press(self, on_press: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self;
+}
+
+impl TabStop for Stateful<Div> {
+    fn tab_stop_ring(self) -> Self {
+        self.focusable()
+            .tab_stop(true)
+            .focus_visible(|s| s.border_1().border_color(flint_theme::focus_ring()))
+    }
+
+    fn tab_button(self) -> Self {
+        self.tab_stop_ring()
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    }
+
+    fn on_key_press(self, on_press: impl Fn(&(), &mut Window, &mut App) + 'static) -> Self {
+        self.on_click(move |event, window, cx| {
+            if event.is_keyboard() {
+                on_press(&(), window, cx);
+            }
+        })
+    }
+}
 
 /// A page in one column: scrolls as a whole, title included.
 pub(crate) fn page(
@@ -401,7 +435,7 @@ pub(crate) fn text_field(input: &Entity<InputState>) -> Input {
         .bg(flint_theme::field())
         // Inside a group body the fill alone is too faint to read as a field.
         .border_1()
-        .border_color(flint_theme::border())
+        .border_color(flint_theme::field_border())
 }
 
 /// The filter box of a page's title row. The library input ignores a set
@@ -418,7 +452,7 @@ pub(crate) fn filter_field(input: &Entity<InputState>, window: &Window, cx: &App
         .border_color(if is_focused {
             flint_theme::accent()
         } else {
-            flint_theme::border()
+            flint_theme::field_border()
         })
         .bg(flint_theme::field())
         .child(
@@ -493,14 +527,19 @@ pub(crate) fn list_row(
         })
 }
 
-/// The icon buttons at the end of a list row: shown on hover or selection.
-pub(crate) fn row_actions(is_selected: bool) -> Div {
+/// The icon buttons at the end of a list row: shown on hover or selection,
+/// and while Tab is on one of them.
+pub(crate) fn row_actions(is_selected: bool) -> Stateful<Div> {
     h_flex()
+        .id("row-actions")
+        .focusable()
         .flex_none()
         .gap(rems_from_px(2.))
         .items_center()
         .when(!is_selected, |el| {
-            el.invisible().group_hover(LIST_ROW_GROUP, |s| s.visible())
+            el.opacity(0.)
+                .group_hover(LIST_ROW_GROUP, |s| s.opacity(1.))
+                .in_focus(|s| s.opacity(1.))
         })
 }
 
@@ -627,6 +666,18 @@ pub(crate) fn dropdown_trigger(
         )
 }
 
+/// Gives the library's searchable select the look of [`dropdown_trigger`].
+pub(crate) fn styled_as_dropdown<T: Styled>(select: T) -> T {
+    select
+        .h(rems_from_px(26.))
+        .pl(rems_from_px(10.))
+        .pr(rems_from_px(6.))
+        .rounded(rems_from_px(flint_theme::control_radius()))
+        .bg(flint_theme::element())
+        .border_color(flint_theme::border())
+        .text_size(rems_from_px(12.5))
+}
+
 /// One entry of a dropdown: its label, whether it is the current one, and
 /// what picking it does.
 pub(crate) struct Choice {
@@ -705,7 +756,11 @@ pub(crate) struct OpenDropdown {
 }
 
 impl OpenDropdown {
-    fn set_open(&mut self, id: SharedString, is_opening: bool) {
+    pub fn is_open(&self, id: &str) -> bool {
+        self.id.as_deref() == Some(id)
+    }
+
+    pub fn set_open(&mut self, id: SharedString, is_opening: bool) {
         // The click that dismissed the menu lands on its trigger next;
         // it must not open the menu again.
         let was_just_dismissed = self
@@ -731,7 +786,7 @@ pub(crate) fn view_dropdown<V: 'static>(
     cx: &Context<V>,
 ) -> AnyElement {
     let id: SharedString = id.into();
-    let is_open = open.id.as_ref() == Some(&id);
+    let is_open = open.is_open(&id);
     let view = cx.entity().downgrade();
     let key = id.clone();
     dropdown(id, is_open, choices, move |is_opening, _, cx| {

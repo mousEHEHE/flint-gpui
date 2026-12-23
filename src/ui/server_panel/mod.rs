@@ -27,6 +27,7 @@ use crate::server_stats::{self, Sample, SystemInfo};
 use crate::ssh::SshConnection;
 use crate::theme;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
+use crate::ui::controls::TabStop as _;
 use crate::ui::rems_from_px;
 use crate::ui::server_session::{run_command, ServerSession};
 use crate::ui::VaultState;
@@ -328,6 +329,7 @@ impl ServerPanel {
             div()
                 .id(id)
                 .flex_1()
+                .tab_button()
                 .h(rems_from_px(22.))
                 .flex()
                 .items_center()
@@ -473,6 +475,7 @@ fn info_row(
     let copied = value.clone();
     h_flex()
         .id(("server-info", ix))
+        .tab_button()
         .gap(rems_from_px(12.))
         .px(rems_from_px(6.))
         .mx(rems_from_px(-6.))

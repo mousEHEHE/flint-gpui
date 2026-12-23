@@ -12,13 +12,16 @@ use crate::ui::sftp_browser::SftpBrowser;
 pub enum SyncState {
     Idle,
     Uploading,
-    /// The server's version is being fetched over the local copy.
-    Downloading,
-    Synced {
-        at: SystemTime,
-    },
+    Synced { at: SystemTime },
     Conflict,
     Error,
+}
+
+impl SyncState {
+    /// A sync is running or waits for the user's answer.
+    pub fn is_unfinished(&self) -> bool {
+        matches!(self, Self::Uploading | Self::Conflict)
+    }
 }
 
 pub struct FileEditSession {
@@ -27,8 +30,9 @@ pub struct FileEditSession {
     /// before each upload to detect server-side edits (conflicts).
     /// Updated after every successful upload or reload.
     pub original_remote_mtime: Option<u32>,
-    /// Local mtime at last successful upload. Used during disconnect to decide
-    /// whether to preserve (has unsaved changes) or delete (fully synced) the cache file.
+    /// Local mtime when the file last matched the server. Used during disconnect to
+    /// decide whether to preserve (has unsaved changes) or delete (fully synced) the
+    /// cache file. `None` for a copy the user kept although it differs.
     pub last_synced_local_mtime: Option<SystemTime>,
     pub sync_state: SyncState,
     /// Set when on_file_changed fires while an upload is already in progress.

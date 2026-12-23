@@ -16,7 +16,7 @@ use crate::vault::{SshKey, SshKeySummary, VaultError};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
-use crate::ui::controls::{self, group, page_title, row};
+use crate::ui::controls::{self, group, page_title, row, TabStop as _};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum PemSource {
@@ -396,6 +396,7 @@ impl SettingsView {
         };
         let meta = format!("{usage} \u{b7} added {}", fmt_relative(key.created_at));
         controls::list_row(("key-row", ix), ix == 0, ix + 1 == count, false)
+            .tab_stop_ring()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected_key_id = Some(id);

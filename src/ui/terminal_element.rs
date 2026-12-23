@@ -12,6 +12,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::preferences::{Preferences, TerminalCursorShape, TerminalFont};
+use crate::shell::SnapshotColor;
 use crate::shell::{AppCursorShape, GridPoint, GridSelectionRange, SelectionSide, TermSnapshot};
 use crate::theme as flint_theme;
 use crate::ui::terminal_link::TerminalLink;
@@ -416,6 +417,7 @@ enum BgKey {
 struct TextStyleKey {
     // ColorKey of the effective fg after inverse swap.
     fg_source: ColorKey,
+    is_darkened: bool,
     // Reverse video with default colours has the same `fg_source` as plain
     // text next to it, and would be drawn in that text's colour: light on
     // light. Text pasted into bash or zsh is highlighted exactly this way.
@@ -553,6 +555,13 @@ fn layout_grid(
             if cell.inverse {
                 std::mem::swap(&mut fg, &mut bg);
             }
+            // Only over the pane itself: a program that sets a ground picks its own pair.
+            let readable = (!cell.inverse
+                && matches!(cell.bg, SnapshotColor::Default)
+                && !matches!(cell.fg, SnapshotColor::Default))
+            .then(|| colors.readable(fg, cell.c))
+            .flatten();
+            fg = readable.unwrap_or(fg);
             if cell.dim {
                 fg.a *= 0.7;
             }
@@ -568,6 +577,7 @@ fn layout_grid(
                 } else {
                     terminal_palette::color_key(&cell.fg)
                 },
+                is_darkened: readable.is_some(),
                 inverse: cell.inverse,
                 bold: cell.bold,
                 italic: cell.italic,

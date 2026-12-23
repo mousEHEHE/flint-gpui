@@ -19,6 +19,7 @@ use gpui_component::{
 
 use crate::ssh::TransferOutcome;
 use crate::theme;
+use crate::ui::controls::TabStop as _;
 use crate::ui::file_pane::fmt_size;
 use crate::ui::server_session::{ServerSession, TransferTask};
 use crate::ui::sftp_browser::TransferKind;
@@ -237,6 +238,7 @@ impl ServerSession {
         Some(
             h_flex()
                 .id("transfer-strip")
+                .tab_button()
                 .relative()
                 .h(rems_from_px(26.))
                 .flex_none()
@@ -453,6 +455,7 @@ impl ServerSession {
                 el.child(
                     div()
                         .id("tasks-clear")
+                        .tab_button()
                         .flex_none()
                         .h(rems_from_px(20.))
                         .px(rems_from_px(6.))
@@ -557,6 +560,7 @@ impl ServerSession {
             .child(
                 div()
                     .id(("tr-stop", id as usize))
+                    .tab_button()
                     .w(rems_from_px(20.))
                     .h(rems_from_px(20.))
                     .flex()
@@ -613,6 +617,7 @@ impl ServerSession {
         let retry = can_retry.then(|| {
             div()
                 .id(("tr-retry", id as usize))
+                .tab_button()
                 .px(rems_from_px(6.))
                 .h(rems_from_px(20.))
                 .flex()
@@ -632,6 +637,7 @@ impl ServerSession {
 
         let row = h_flex()
             .id(("tr-hrow", id as usize))
+            .tab_button()
             .h(rems_from_px(32.))
             .px(rems_from_px(8.))
             .gap(rems_from_px(8.))
@@ -708,6 +714,7 @@ fn expand_chevron(
 ) -> impl IntoElement {
     div()
         .id(id)
+        .tab_button()
         .w(rems_from_px(12.))
         .h(rems_from_px(16.))
         .flex()

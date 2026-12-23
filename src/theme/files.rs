@@ -660,7 +660,7 @@ fn theme_json(name: &str, is_light: bool, palette: &Palette) -> String {
 }
 
 /// Writes `<id>-copy.json` (or `-copy-2` and up) without touching an existing file.
-fn write_new_theme(dir: &Path, id: &str, json: &str) -> std::io::Result<PathBuf> {
+pub fn write_new_theme(dir: &Path, id: &str, json: &str) -> std::io::Result<PathBuf> {
     use std::io::Write as _;
     std::fs::create_dir_all(dir)?;
     for attempt in 1..100 {
@@ -685,9 +685,32 @@ fn write_new_theme(dir: &Path, id: &str, json: &str) -> std::io::Result<PathBuf>
     Err(std::io::Error::other("too many theme copies"))
 }
 
-/// Writes the theme in use, every token resolved, as a new file in the themes
-/// folder and reveals it.
-pub fn export_current_theme(cx: &mut App) {
+/// The theme on screen, every token resolved.
+pub struct CurrentTheme {
+    pub id: String,
+    pub name: String,
+    is_light: bool,
+    palette: Palette,
+}
+
+impl CurrentTheme {
+    pub fn json(&self, name: &str) -> String {
+        theme_json(name, self.is_light, &self.palette)
+    }
+
+    /// The theme's name without the characters a file name cannot hold.
+    pub fn file_name(&self) -> String {
+        let is_allowed = |c: char| !c.is_control() && !r#"<>:"/\|?*"#.contains(c);
+        let name: String = self
+            .name
+            .chars()
+            .map(|c| if is_allowed(c) { c } else { '-' })
+            .collect();
+        format!("{name}.json")
+    }
+}
+
+pub fn current_theme(cx: &mut App) -> Result<CurrentTheme, String> {
     let is_light = super::is_light();
     let id = Preferences::theme_id(is_light, cx);
     let library = cx.default_global::<ThemeLibrary>();
@@ -701,41 +724,22 @@ pub fn export_current_theme(cx: &mut App) {
     } else {
         fallback.to_string()
     };
-    let mut palette = match library.build(&id, Translucency::uniform(1.)) {
-        Ok(palette) => palette,
-        Err(error) => {
-            tracing::error!(%error, "failed to export the theme");
-            return;
-        }
-    };
+    let mut palette = library.build(&id, Translucency::uniform(1.))?;
     let name = library
         .find(&id)
-        .map_or(id.clone(), |theme| format!("{} (copy)", theme.name));
+        .map_or(id.clone(), |theme| theme.name.clone());
     // The live theme holds gpui-component's own value of what the file leaves unset.
     let mut live = gpui_component::theme::Theme::global(cx).colors;
     for (token, slot) in super::component_colors(&mut live) {
         palette.set_color(token, *slot);
     }
     palette.component_unset.clear();
-    let json = theme_json(&name, is_light, &palette);
-    let Some(dir) = themes_dir() else {
-        tracing::error!("no config directory, cannot export the theme");
-        return;
-    };
-    cx.spawn(async move |cx| {
-        let written = cx
-            .background_executor()
-            .spawn(async move { write_new_theme(&dir, &id, &json) })
-            .await;
-        match written {
-            Ok(path) => {
-                tracing::info!(path = %path.display(), "theme exported");
-                cx.update(|cx| cx.reveal_path(&path));
-            }
-            Err(e) => tracing::error!(?e, "failed to export the theme"),
-        }
+    Ok(CurrentTheme {
+        id,
+        name,
+        is_light,
+        palette,
     })
-    .detach();
 }
 
 pub fn open_themes_folder(cx: &mut App) {
@@ -1212,6 +1216,46 @@ mod tests {
                 rgba(palette.color(token).unwrap()),
                 "{token}"
             );
+        }
+    }
+
+    #[test]
+    fn a_shared_theme_is_the_same_theme_on_another_computer() {
+        let library = library_with(&[(
+            "mine",
+            r##"{"name": "Mine: A/B", "appearance": "light", "base": "paper", "colors": {"accent": "#FF000080"}}"##,
+        )]);
+        for id in ["mine", "nord", DEFAULT_DARK] {
+            let source = library.find(id).unwrap();
+            let shared = CurrentTheme {
+                id: id.to_string(),
+                name: source.name.clone(),
+                is_light: source.is_light,
+                palette: library.build(id, Translucency::uniform(1.)).unwrap(),
+            };
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(shared.file_name());
+            std::fs::write(&path, shared.json(&shared.name)).unwrap();
+
+            let mut other = ThemeLibrary::default();
+            load_user_themes(dir.path(), &mut other.themes, &mut other.warnings);
+            assert!(other.warnings.is_empty(), "{:?}", other.warnings);
+            let theme = other.themes.last().unwrap();
+            assert_eq!(
+                (&theme.name, theme.is_light),
+                (&source.name, source.is_light)
+            );
+            let back = other.build(&theme.id, Translucency::uniform(1.)).unwrap();
+            for token in COLOR_TOKENS {
+                assert_eq!(
+                    back.color(token).map(rgba),
+                    shared.palette.color(token).map(rgba),
+                    "{id} {token}"
+                );
+            }
+            for token in SIZE_TOKENS {
+                assert_eq!(back.sizes.get(token), shared.palette.sizes.get(token));
+            }
         }
     }
 

@@ -363,7 +363,7 @@ pub struct Preferences {
     /// `Preferences::translucency`, which clamps a hand-edited value.
     #[serde(
         default = "default_translucency",
-        deserialize_with = "translucency_or_full"
+        deserialize_with = "translucency_or_default"
     )]
     pub translucency: u8,
     /// Show the history suggestions popup in the terminal, and read the
@@ -472,6 +472,9 @@ pub struct Preferences {
     /// settings file, see `sidebar_layout`.
     #[serde(default, deserialize_with = "or_default")]
     pub pinned_hosts: Vec<uuid::Uuid>,
+    /// Folders unfolded in the sidebar. Ids, as the names are vault data.
+    #[serde(default, deserialize_with = "or_default")]
+    pub open_sidebar_groups: Vec<uuid::Uuid>,
     #[serde(default = "default_true")]
     pub is_recent_hosts_shown: bool,
     /// Read it through `Preferences::recent_hosts_limit`.
@@ -600,9 +603,8 @@ where
     Ok(T::deserialize(value).unwrap_or_default())
 }
 
-/// A hand-edited value that is not a whole number keeps the blur on rather
-/// than turning it off.
-fn translucency_or_full<'de, D>(deserializer: D) -> Result<u8, D::Error>
+/// A hand-edited value that is not a whole number gives the default.
+fn translucency_or_default<'de, D>(deserializer: D) -> Result<u8, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -706,8 +708,14 @@ fn default_light_theme() -> String {
     crate::theme::DEFAULT_LIGHT.to_string()
 }
 
+/// Windows starts solid: gpui draws text without ClearType on a see-through
+/// window, and small text is hard to read there.
 fn default_translucency() -> u8 {
-    100
+    if cfg!(target_os = "windows") {
+        0
+    } else {
+        100
+    }
 }
 
 fn clamp_ui_font_size(size: f32) -> f32 {
@@ -789,6 +797,7 @@ impl Default for Preferences {
             is_editor_default_open: false,
             shortcuts: Default::default(),
             pinned_hosts: Vec::new(),
+            open_sidebar_groups: Vec::new(),
             is_recent_hosts_shown: true,
             recent_hosts_limit: DEFAULT_RECENT_HOSTS_LIMIT,
             host_subtitle: HostSubtitle::default(),
@@ -1052,6 +1061,21 @@ impl Preferences {
             prefs.pinned_hosts.retain(|pinned| *pinned != id);
             if is_pinned {
                 prefs.pinned_hosts.push(id);
+            }
+        });
+    }
+
+    pub fn is_sidebar_group_open(id: uuid::Uuid, cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.open_sidebar_groups.contains(&id))
+    }
+
+    pub fn toggle_sidebar_group(id: uuid::Uuid, cx: &mut gpui::App) {
+        Self::update(cx, |prefs| {
+            let count = prefs.open_sidebar_groups.len();
+            prefs.open_sidebar_groups.retain(|open| *open != id);
+            if prefs.open_sidebar_groups.len() == count {
+                prefs.open_sidebar_groups.push(id);
             }
         });
     }
@@ -1329,6 +1353,7 @@ impl Preferences {
             is_touch_id_enabled: current.is_touch_id_enabled,
             remember_unlock: current.remember_unlock,
             pinned_hosts: current.pinned_hosts.clone(),
+            open_sidebar_groups: current.open_sidebar_groups.clone(),
             device_id: current.device_id,
             applied_settings_version: current.applied_settings_version,
             is_settings_auto_applied: current.is_settings_auto_applied,
@@ -1338,11 +1363,12 @@ impl Preferences {
 }
 
 /// Fields that belong to this computer and its vault, never exported or imported.
-const LOCAL_ONLY: [&str; 7] = [
+const LOCAL_ONLY: [&str; 8] = [
     "update_checks",
     "is_touch_id_enabled",
     "remember_unlock",
     "pinned_hosts",
+    "open_sidebar_groups",
     "device_id",
     "applied_settings_version",
     "is_settings_auto_applied",

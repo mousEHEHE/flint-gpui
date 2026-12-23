@@ -37,6 +37,7 @@ the same license.
 - `argon2`, `chacha20poly1305`: MIT OR Apache-2.0 (vault encryption)
 - `bip39`: CC0-1.0 (recovery phrase)
 - `ed25519-dalek`, `x25519-dalek`: BSD-3-Clause (team keys)
+- `trash`: MIT (deleting local files to the Trash)
 - `ureq`: MIT OR Apache-2.0 (sync and the update check). Its TLS is `rustls`
   (Apache-2.0 OR ISC OR MIT) with `ring` (Apache-2.0 AND ISC),
   `rustls-webpki` (ISC) and `webpki-roots` (CDLA-Permissive-2.0, Mozilla's
@@ -45,3 +46,8 @@ the same license.
 To list every crate with its license:
 
     cargo tree -e normal,build --prefix none -f '{p} {l}' | sort -u
+
+`assets/fonts/Inter-*.ttf` are Inter 4.001, © The Inter Project Authors, SIL Open
+Font License 1.1. Full text: `assets/fonts/Inter-LICENSE.txt`. `Inter-Regular.ttf`
+is changed: its outlines and widths are halfway to Medium (about weight 450),
+because Regular draws too thin on Windows. It is still named Regular.

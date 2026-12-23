@@ -325,6 +325,20 @@ impl TerminalColors {
         tuple_to_hsla(self.xterm[usize::from(index)])
     }
 
+    /// A darker `fg` when it would be lost on a light ground, `None` when it is
+    /// fine. Programs that assume a dark terminal print white and pale text.
+    pub fn readable(&self, fg: Hsla, c: char) -> Option<Hsla> {
+        let is_drawing = matches!(c, '\u{2580}'..='\u{259F}' | '\u{E0B0}'..='\u{E0D7}');
+        if self.bg.l < 0.5 || is_drawing || contrast(fg, self.bg) >= 3.0 {
+            return None;
+        }
+        let mut darker = fg;
+        while darker.l > 0.0 && contrast(darker, self.bg) < 4.5 {
+            darker.l = (darker.l - 0.03).max(0.0);
+        }
+        Some(darker)
+    }
+
     pub fn resolve(&self, color: &SnapshotColor, is_bg: bool) -> Hsla {
         match color {
             SnapshotColor::Default => {
@@ -338,6 +352,23 @@ impl TerminalColors {
             SnapshotColor::Rgb(r, g, b) => rgb_to_hsla(*r, *g, *b),
         }
     }
+}
+
+/// WCAG contrast ratio between two opaque colours.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    fn luminance(color: Hsla) -> f32 {
+        let linear = |v: f32| {
+            if v <= 0.03928 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let rgba = gpui::Rgba::from(color);
+        0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
+    }
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 fn tuple_to_hsla((r, g, b): (u8, u8, u8)) -> Hsla {
@@ -419,21 +450,22 @@ mod tests {
         }
     }
 
-    /// WCAG contrast ratio between two colours.
     fn contrast(a: (u8, u8, u8), b: (u8, u8, u8)) -> f32 {
-        fn luminance((r, g, b): (u8, u8, u8)) -> f32 {
-            let linear = |v: u8| {
-                let v = v as f32 / 255.0;
-                if v <= 0.03928 {
-                    v / 12.92
-                } else {
-                    ((v + 0.055) / 1.055).powf(2.4)
-                }
-            };
-            0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
-        }
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+        super::contrast(tuple_to_hsla(a), tuple_to_hsla(b))
+    }
+
+    #[test]
+    fn faint_text_is_darkened_only_on_a_light_ground() {
+        let light = TerminalColors::for_scheme(TerminalScheme::GithubLight);
+        let white = tuple_to_hsla((255, 255, 255));
+        let fixed = light.readable(white, 'a').expect("white on white");
+        assert!(super::contrast(fixed, light.bg) >= 4.5);
+        assert_eq!(light.readable(light.fg, 'a'), None);
+        // Blocks and powerline shapes are drawings and must match their neighbours.
+        assert_eq!(light.readable(white, '\u{2588}'), None);
+        assert_eq!(light.readable(white, '\u{E0B0}'), None);
+        let dark = TerminalColors::for_scheme(TerminalScheme::Dracula);
+        assert_eq!(dark.readable(dark.bg, 'a'), None);
     }
 
     #[test]

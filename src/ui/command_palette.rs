@@ -459,13 +459,14 @@ impl CommandPalette {
     }
 
     fn host_rows(&self, cx: &App) -> Vec<HostRow> {
-        let entries: Vec<ServerEntrySummary> = self
+        let mut entries: Vec<ServerEntrySummary> = self
             .vault_state
             .read(cx)
             .manager()
             .and_then(|vm| vm.list_entries().ok())
             .unwrap_or_default();
         let q = self.query(cx);
+        entries.sort_by_cached_key(recent_first);
         entries
             .into_iter()
             .filter(|e| !hidden_hosts::is_hidden(e.id, cx) && host_matches(e, &q))
@@ -991,11 +992,22 @@ fn connect_row_note(row: &ConnectRow) -> String {
     notes.join(" \u{00B7} ")
 }
 
-/// Shared with the hosts list, so both find the same hosts. `query` is trimmed and lowercased.
+/// Hosts opened lately, then the rest by name.
+fn recent_first(entry: &ServerEntrySummary) -> (std::cmp::Reverse<Option<i64>>, String) {
+    let name = if entry.label.is_empty() {
+        &entry.host
+    } else {
+        &entry.label
+    };
+    (
+        std::cmp::Reverse(entry.last_opened_at),
+        crate::ui::servers_view::natural_key(name),
+    )
+}
+
+/// Shared with the hosts list, so both find the same hosts. Every word of the
+/// lowercased `query` must be there, in any order.
 pub(crate) fn host_matches(entry: &ServerEntrySummary, query: &str) -> bool {
-    if query.is_empty() {
-        return true;
-    }
     let hay = format!(
         "{} {} {} {} {} {}",
         entry.label,
@@ -1004,8 +1016,9 @@ pub(crate) fn host_matches(entry: &ServerEntrySummary, query: &str) -> bool {
         entry.port,
         entry.group_name.as_deref().unwrap_or_default(),
         entry.tag_names.join(" "),
-    );
-    hay.to_lowercase().contains(query)
+    )
+    .to_lowercase();
+    query.split_whitespace().all(|word| hay.contains(word))
 }
 
 /// Commands whose label or keywords contain every word of the lowercased
@@ -1520,6 +1533,26 @@ mod tests {
         assert!(host_matches(&entry, "10.0.0"));
         assert!(host_matches(&entry, ""));
         assert!(!host_matches(&entry, "staging"));
+    }
+
+    #[test]
+    fn hosts_match_word_by_word() {
+        let entry = saved("web-prod", "deploy", "10.0.0.5", 22);
+        assert!(host_matches(&entry, "prod web"));
+        assert!(host_matches(&entry, "web  deploy"));
+        assert!(!host_matches(&entry, "prod db"));
+    }
+
+    #[test]
+    fn recent_hosts_come_first_and_the_rest_by_name() {
+        let mut hosts = ["web-10", "web-2", "old", "new"].map(|name| saved(name, "me", name, 22));
+        hosts[2].last_opened_at = Some(1);
+        hosts[3].last_opened_at = Some(2);
+        hosts.sort_by_cached_key(recent_first);
+        assert_eq!(
+            hosts.map(|host| host.label),
+            ["new", "old", "web-2", "web-10"]
+        );
     }
 
     #[test]

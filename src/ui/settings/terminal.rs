@@ -1,6 +1,6 @@
 use gpui::prelude::*;
-use gpui::{div, App, Context, Entity, Hsla, SharedString, Window};
-use gpui_component::{h_flex, input::InputState, select::Select, v_flex, Sizable as _};
+use gpui::{div, App, Context, Hsla, SharedString, Window};
+use gpui_component::{h_flex, select::Select, v_flex, Sizable as _};
 
 use crate::preferences::{
     Preferences, TerminalBell, TerminalCursorShape, TerminalFont, TerminalScheme,
@@ -12,9 +12,10 @@ use crate::ui::rems_from_px;
 use crate::ui::terminal_palette::TerminalColors;
 
 use super::appearance::font_choices;
-use super::common::{is_modified, reset_to_default, with_reset};
+use super::common::{count_set, is_modified, reset_to_default, row, with_reset};
 use super::view::{InstalledTerminalFonts, SettingsView};
-use crate::ui::controls::{self, group, row, Choice, ListSelect};
+use super::SettingsSection;
+use crate::ui::controls::{self, group, Choice, ListSelect};
 
 /// One dropdown entry per value; picking one stores it with `set`.
 fn choices<T: Copy + PartialEq + 'static>(
@@ -45,14 +46,8 @@ impl SettingsView {
             .child(group("Cursor", self.render_terminal_cursor_rows(cx)))
             .child(group("Behavior", self.render_terminal_behavior_rows(cx)))
             .child(group("Typing", render_terminal_typing(cx)))
-            .child(group(
-                "Editing remote files",
-                self.render_terminal_editor(cx),
-            ))
-            .child(group(
-                "",
-                vec![render_reset_all(self.editor_command.clone(), cx).into_any_element()],
-            ))
+            .child(self.render_terminal_advanced(cx))
+            .child(group("", vec![render_reset_all(cx).into_any_element()]))
     }
 
     fn render_terminal_text_rows(
@@ -67,19 +62,6 @@ impl SettingsView {
             |_, cx| reset_to_default(cx, |p, d| p.terminal_font_family = d.terminal_font_family),
             font_select,
             cx,
-        );
-
-        let line_height_choices = choices(
-            &TERMINAL_LINE_HEIGHTS,
-            Preferences::terminal_line_height(cx),
-            |height| format!("{height:.1}"),
-            |prefs, height| prefs.terminal_line_height = height,
-        );
-        let padding_choices = choices(
-            &TERMINAL_PADDINGS,
-            Preferences::terminal_padding(cx),
-            |padding| format!("{padding} px"),
-            |prefs, padding| prefs.terminal_padding = padding,
         );
 
         let current_scheme = Preferences::terminal_scheme(cx);
@@ -114,32 +96,6 @@ impl SettingsView {
             )
             .into_any_element(),
             row(
-                "Line height",
-                Some("Row height as a multiple of the font size".into()),
-                with_reset(
-                    "terminal-line-height-reset",
-                    is_modified(cx, |p| p.terminal_line_height),
-                    |_, cx| {
-                        reset_to_default(cx, |p, d| p.terminal_line_height = d.terminal_line_height)
-                    },
-                    self.dropdown("terminal-line-height", line_height_choices, cx),
-                    cx,
-                ),
-            )
-            .into_any_element(),
-            row(
-                "Padding",
-                Some("Space between the edges of the terminal and its text".into()),
-                with_reset(
-                    "terminal-padding-reset",
-                    is_modified(cx, |p| p.terminal_padding),
-                    |_, cx| reset_to_default(cx, |p, d| p.terminal_padding = d.terminal_padding),
-                    self.dropdown("terminal-padding", padding_choices, cx),
-                    cx,
-                ),
-            )
-            .into_any_element(),
-            row(
                 "Color scheme",
                 None,
                 with_reset(
@@ -157,7 +113,7 @@ impl SettingsView {
     fn render_terminal_cursor_rows(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         vec![
             row(
-                "Shape",
+                "Cursor shape",
                 Some("Apps such as vim can ask for another shape while they run.".into()),
                 with_reset(
                     "terminal-cursor-shape-reset",
@@ -173,7 +129,7 @@ impl SettingsView {
             )
             .into_any_element(),
             row(
-                "Blink",
+                "Blinking cursor",
                 Some("Only while the terminal has the keyboard".into()),
                 with_reset(
                     "terminal-cursor-blink-reset",
@@ -209,6 +165,38 @@ impl SettingsView {
             },
             |prefs, bell| prefs.terminal_bell = bell,
         );
+        vec![row(
+            "Bell",
+            Some(
+                "Flash flashes the terminal, and puts a dot on its tab when it is out of \
+                 sight."
+                    .into(),
+            ),
+            with_reset(
+                "terminal-bell-reset",
+                is_modified(cx, |p| p.terminal_bell),
+                |_, cx| reset_to_default(cx, |p, d| p.terminal_bell = d.terminal_bell),
+                self.dropdown("terminal-bell", bell_choices, cx),
+                cx,
+            ),
+        )
+        .into_any_element()]
+    }
+
+    fn render_terminal_advanced(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let line_height_choices = choices(
+            &TERMINAL_LINE_HEIGHTS,
+            Preferences::terminal_line_height(cx),
+            |height| format!("{height:.1}"),
+            |prefs, height| prefs.terminal_line_height = height,
+        );
+        let padding_choices = choices(
+            &TERMINAL_PADDINGS,
+            Preferences::terminal_padding(cx),
+            |padding| format!("{padding} px"),
+            |prefs, padding| prefs.terminal_padding = padding,
+        );
+
         let scrollback_choices = choices(
             &TERMINAL_SCROLLBACK_LINES,
             Preferences::terminal_scrollback_lines(cx),
@@ -224,19 +212,29 @@ impl SettingsView {
             },
             |prefs, secs| prefs.terminal_keepalive_secs = secs,
         );
-        vec![
+        let mut rows = vec![
             row(
-                "Bell",
-                Some(
-                    "Flash flashes the terminal, and puts a dot on its tab when it is out of \
-                     sight."
-                        .into(),
-                ),
+                "Line height",
+                Some("Row height as a multiple of the font size".into()),
                 with_reset(
-                    "terminal-bell-reset",
-                    is_modified(cx, |p| p.terminal_bell),
-                    |_, cx| reset_to_default(cx, |p, d| p.terminal_bell = d.terminal_bell),
-                    self.dropdown("terminal-bell", bell_choices, cx),
+                    "terminal-line-height-reset",
+                    is_modified(cx, |p| p.terminal_line_height),
+                    |_, cx| {
+                        reset_to_default(cx, |p, d| p.terminal_line_height = d.terminal_line_height)
+                    },
+                    self.dropdown("terminal-line-height", line_height_choices, cx),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            row(
+                "Padding",
+                Some("Space between the edges of the terminal and its text".into()),
+                with_reset(
+                    "terminal-padding-reset",
+                    is_modified(cx, |p| p.terminal_padding),
+                    |_, cx| reset_to_default(cx, |p, d| p.terminal_padding = d.terminal_padding),
+                    self.dropdown("terminal-padding", padding_choices, cx),
                     cx,
                 ),
             )
@@ -277,84 +275,48 @@ impl SettingsView {
                 ),
             )
             .into_any_element(),
-        ]
-    }
-
-    fn render_terminal_editor(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let current = Preferences::editor_command(cx);
-        let presets = ["vim", "vi", "nvim", "nano"];
-        let preset = presets.into_iter().find(|preset| *preset == current);
-        let view = cx.entity().downgrade();
-        let input = self.editor_command.clone();
-        let preset_control = controls::segmented(
-            "terminal-editor",
-            presets.into_iter().map(|p| (p, p.into())).collect(),
-            preset,
-            move |preset, window, cx| {
-                view.update(cx, |this, cx| {
-                    this.editor_command
-                        .update(cx, |input, cx| input.set_value(preset, window, cx));
-                })
-                .ok();
-                Preferences::update(cx, |prefs| prefs.editor_command = preset.to_string());
-            },
-        );
-
-        vec![
-            row(
-                "Editor command",
-                Some(
-                    "Runs on the host in a new terminal tab, from the right-click menu of a \
-                     file. {path} marks where the file goes, as in sudoedit {path}. Without \
-                     it the file goes at the end."
-                        .into(),
-                ),
-                with_reset(
-                    "terminal-editor-reset",
-                    is_modified(cx, |p| p.editor_command.clone()),
-                    move |window, cx| {
-                        reset_to_default(cx, |p, d| p.editor_command = d.editor_command);
-                        let command = Preferences::editor_command(cx);
-                        input.update(cx, |input, cx| input.set_value(command, window, cx));
-                    },
-                    div()
-                        .w(rems_from_px(controls::CONTROL_WIDTH))
-                        .child(controls::text_field(&self.editor_command)),
-                    cx,
-                ),
-            )
-            .into_any_element(),
-            row("Presets", None, preset_control).into_any_element(),
-            row(
-                "Open files in this editor on double-click and Enter",
-                Some(
-                    "Images, archives and other binary files still open on this computer. \
-                     Open and Open With stay in the right-click menu."
-                        .into(),
-                ),
-                with_reset(
-                    "terminal-editor-default-reset",
-                    is_modified(cx, |p| p.is_editor_default_open),
-                    |_, cx| {
-                        reset_to_default(cx, |p, d| {
-                            p.is_editor_default_open = d.is_editor_default_open
-                        })
-                    },
-                    controls::switch(
-                        "terminal-editor-default",
-                        Preferences::is_editor_default_open(cx),
-                        |is_default, _, cx| {
-                            Preferences::update(cx, |prefs| {
-                                prefs.is_editor_default_open = is_default
-                            })
-                        },
+        ];
+        if cfg!(target_os = "macos") {
+            rows.push(
+                row(
+                    "Use Option as Meta",
+                    Some(
+                        "Option+key sends Esc+key instead of typing the character your keyboard \
+                         layout gives."
+                            .into(),
                     ),
-                    cx,
-                ),
-            )
-            .into_any_element(),
-        ]
+                    with_reset(
+                        "terminal-option-meta-reset",
+                        is_modified(cx, |p| p.is_option_meta),
+                        |_, cx| reset_to_default(cx, |p, d| p.is_option_meta = d.is_option_meta),
+                        controls::switch(
+                            "terminal-option-meta",
+                            Preferences::is_option_meta(cx),
+                            |is_meta, _, cx| {
+                                Preferences::update(cx, |prefs| prefs.is_option_meta = is_meta)
+                            },
+                        ),
+                        cx,
+                    ),
+                )
+                .into_any_element(),
+            );
+        }
+        let changed = advanced_changes(cx.global::<Preferences>());
+        self.advanced_group(SettingsSection::Terminal, changed, rows, cx)
     }
+}
+
+/// How many values under "Advanced" differ from the defaults.
+fn advanced_changes(prefs: &Preferences) -> usize {
+    let default = Preferences::default();
+    count_set(&[
+        prefs.terminal_line_height != default.terminal_line_height,
+        prefs.terminal_padding != default.terminal_padding,
+        prefs.terminal_scrollback_lines != default.terminal_scrollback_lines,
+        prefs.terminal_keepalive_secs != default.terminal_keepalive_secs,
+        cfg!(target_os = "macos") && prefs.is_option_meta != default.is_option_meta,
+    ])
 }
 
 pub(crate) fn render_terminal_font_select(
@@ -379,7 +341,7 @@ pub(crate) fn render_terminal_font_select(
         .into();
     select.sync(font_items, &current_font, window, cx);
     div().w(rems_from_px(controls::CONTROL_WIDTH)).child(
-        Select::new(&select.state)
+        controls::styled_as_dropdown(Select::new(&select.state))
             .id("terminal-font-select")
             .small()
             .menu_width(rems_from_px(280.))
@@ -416,7 +378,7 @@ pub(crate) fn render_copy_on_select(cx: &App) -> gpui_component::switch::Switch 
 }
 
 fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
-    let mut rows = vec![
+    vec![
         row(
             "Suggest commands from history",
             Some(
@@ -455,58 +417,27 @@ fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
             ),
         )
         .into_any_element(),
-    ];
-    if cfg!(target_os = "macos") {
-        rows.push(
-            row(
-                "Use Option as Meta",
-                Some(
-                    "Option+key sends Esc+key instead of typing the character your keyboard \
-                     layout gives."
-                        .into(),
-                ),
-                with_reset(
-                    "terminal-option-meta-reset",
-                    is_modified(cx, |p| p.is_option_meta),
-                    |_, cx| reset_to_default(cx, |p, d| p.is_option_meta = d.is_option_meta),
-                    controls::switch(
-                        "terminal-option-meta",
-                        Preferences::is_option_meta(cx),
-                        |is_meta, _, cx| {
-                            Preferences::update(cx, |prefs| prefs.is_option_meta = is_meta)
-                        },
-                    ),
-                    cx,
-                ),
-            )
-            .into_any_element(),
-        );
-    }
-    rows
+    ]
 }
 
-fn render_reset_all(editor_input: Entity<InputState>, cx: &App) -> gpui::Div {
+fn render_reset_all(cx: &App) -> gpui::Div {
     let button = controls::danger_button("terminal-reset-all", "Reset all", true, cx).on_click(
-        move |_, window, cx| {
-            let editor_input = editor_input.clone();
+        |_, window, cx| {
             let question = Question {
                 title: "Reset all terminal settings?".into(),
-                message: "Text, cursor, behavior, typing and editor settings go back to their \
-                          defaults."
+                message: "Text, cursor, behavior and typing settings go back to their defaults."
                     .into(),
                 preview: None,
                 confirm_label: "Reset".into(),
                 is_danger: true,
             };
-            confirm_dialog::ask(question, window, cx, move |window, cx| {
-                reset_terminal(&editor_input, window, cx)
-            });
+            confirm_dialog::ask(question, window, cx, reset_terminal);
         },
     );
     row("Reset all terminal settings", None, button)
 }
 
-fn reset_terminal(editor_input: &Entity<InputState>, window: &mut Window, cx: &mut App) {
+fn reset_terminal(_: &mut Window, cx: &mut App) {
     reset_to_default(cx, |p, d| {
         p.terminal_font_size = d.terminal_font_size;
         p.terminal_font = d.terminal_font;
@@ -522,11 +453,7 @@ fn reset_terminal(editor_input: &Entity<InputState>, window: &mut Window, cx: &m
         p.is_suggestions_enabled = d.is_suggestions_enabled;
         p.is_copy_on_select = d.is_copy_on_select;
         p.is_option_meta = d.is_option_meta;
-        p.editor_command = d.editor_command;
-        p.is_editor_default_open = d.is_editor_default_open;
     });
-    let command = Preferences::editor_command(cx);
-    editor_input.update(cx, |input, cx| input.set_value(command, window, cx));
 }
 
 /// A few made-up lines in the terminal's colours, font and size, so a change
@@ -636,4 +563,19 @@ pub(crate) fn render_terminal_preview(cx: &App) -> gpui::Div {
                     ),
             ),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folded_changes_are_counted() {
+        let mut prefs = Preferences::default();
+        assert_eq!(advanced_changes(&prefs), 0);
+        prefs.terminal_padding += 1.;
+        prefs.terminal_keepalive_secs += 1;
+        prefs.terminal_font_size += 1.;
+        assert_eq!(advanced_changes(&prefs), 2);
+    }
 }

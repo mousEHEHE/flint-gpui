@@ -72,9 +72,17 @@ const PREVIEW_MOVE_DELAY: Duration = Duration::from_millis(120);
 
 pub enum BrowserEvent {
     StatusChanged(String),
+    /// How far a transfer is. Comes often, so it never covers a failure.
+    Progress(String),
     Error(String),
     ConflictDetected {
         local: PathBuf,
+    },
+    /// The user opened a file whose local copy needs an answer first. Without
+    /// `reopened` it is the sync conflict of `local`, which is still open.
+    ReopenQuestion {
+        local: PathBuf,
+        reopened: Option<ReopenedFile>,
     },
     /// A transfer would land on a name that is taken. The session asks the
     /// user; the conflict itself waits in the browser.
@@ -133,6 +141,15 @@ pub enum BrowserEvent {
     },
     /// Put this computer back in the left pane.
     UseLocalRequested,
+}
+
+/// A file whose local copy differs from the host's, as it was when found.
+#[derive(Clone)]
+pub struct ReopenedFile {
+    remote: String,
+    remote_mtime: Option<u32>,
+    local_mtime: Option<std::time::SystemTime>,
+    is_for_picker: bool,
 }
 
 pub struct PreservedFiles {
@@ -842,14 +859,18 @@ impl SftpBrowser {
         );
     }
 
+    /// The transfers that read from or write to the left server.
+    pub fn left_transfers(&self) -> usize {
+        self.transfers
+            .values()
+            .filter(|transfer| transfer.uses(Side::Left))
+            .count()
+    }
+
     /// Why the left pane must keep its server for now, if it must.
     pub fn left_busy_reason(&self) -> Option<String> {
         let name = self.peer.as_ref()?.connection.display_name();
-        let running = self
-            .transfers
-            .values()
-            .filter(|transfer| transfer.uses(Side::Left))
-            .count();
+        let running = self.left_transfers();
         if running > 0 {
             return Some(busy_message(running, name));
         }
@@ -1002,8 +1023,7 @@ impl SftpBrowser {
             .collect();
         self.transfers
             .retain(|_, transfer| !transfer.uses(Side::Right));
-        // The answers would start transfers on a dead connection, and the
-        // overlay over the tab hides what they are about.
+        // The answers would start transfers on a dead connection.
         self.transfer_conflicts.clear();
     }
 
@@ -1097,7 +1117,7 @@ impl SftpBrowser {
                 } else {
                     format!("{name}: {}", crate::ui::file_pane::fmt_size(done))
                 };
-                cx.emit(BrowserEvent::StatusChanged(msg));
+                cx.emit(BrowserEvent::Progress(msg));
                 return;
             }
 
@@ -1269,17 +1289,17 @@ impl SftpBrowser {
         }
     }
 
-    /// Delete local entries off the GPUI thread: a selection of big folders
+    /// Trash local entries off the GPUI thread: a selection of big folders
     /// takes long enough to freeze the window.
     fn delete_local(&mut self, items: Vec<EntryRef>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_executor()
-                .spawn(async move { delete_local_items(&items) })
+                .spawn(async move { delete_local_items(&items, move_to_trash) })
                 .await;
             this.update(cx, |browser, cx| {
                 let result = result.map_err(std::io::Error::other);
-                browser.local_fs_op(result, "Deleted", cx);
+                browser.local_fs_op(result, MOVED_TO_TRASH, cx);
             })
             .ok();
         })
@@ -1353,19 +1373,21 @@ impl SftpBrowser {
                 }
             }
             FilePaneEvent::ExternalDragUnavailable { name, reason } => {
-                cx.emit(BrowserEvent::StatusChanged(match reason {
-                    Some(reason) => format!("Can't drag out {name}: {reason}"),
-                    None => format!("Still copying {name}. Drag it again in a moment."),
-                }));
+                cx.emit(match reason {
+                    Some(reason) => BrowserEvent::Error(format!("Can't drag out {name}: {reason}")),
+                    None => BrowserEvent::StatusChanged(format!(
+                        "Still copying {name}. Drag it again in a moment."
+                    )),
+                });
             }
             FilePaneEvent::ExternalDropped(paths) => {
                 self.upload_paths(side, paths, cx);
             }
             FilePaneEvent::OpenFile(path) if is_session => {
-                self.open_remote_file(path.clone(), cx);
+                self.open_remote_file(path.clone(), false, cx);
             }
             FilePaneEvent::RequestOpenWith(path) if is_session => {
-                self.open_remote_file_for_picker(path.clone(), cx);
+                self.open_remote_file(path.clone(), true, cx);
             }
             FilePaneEvent::CdTerminalHere(path) if is_session => {
                 cx.emit(BrowserEvent::CdTerminalHere(path.clone()));
@@ -1424,7 +1446,7 @@ impl SftpBrowser {
                 // on screen for the user to see where the files went.
                 self.reveal_second_pane(cx);
                 let Some(to) = self.opposite(Endpoint::Server(side)) else {
-                    cx.emit(BrowserEvent::StatusChanged(LEFT_NOT_CONNECTED.to_string()));
+                    cx.emit(BrowserEvent::Error(LEFT_NOT_CONNECTED.to_string()));
                     return;
                 };
                 let sources = paths
@@ -1926,15 +1948,13 @@ impl SftpBrowser {
         // This browser is still on screen, and takes keys and drops, while
         // the session connects again.
         if self.is_session_down && is_end_of_transfer(Side::Right, first.endpoint(), to) {
-            cx.emit(BrowserEvent::StatusChanged(
-                SESSION_NOT_CONNECTED.to_string(),
-            ));
+            cx.emit(BrowserEvent::Error(SESSION_NOT_CONNECTED.to_string()));
             return;
         }
         let (target_dir, listed) = match self.target_listing(to, cx) {
             Ok(listing) => listing,
             Err(refusal) => {
-                cx.emit(BrowserEvent::StatusChanged(refusal));
+                cx.emit(BrowserEvent::Error(refusal));
                 return;
             }
         };
@@ -2008,7 +2028,7 @@ impl SftpBrowser {
         cx: &mut Context<Self>,
     ) {
         // The left server may have gone while a name conflict was being asked about.
-        let not_connected = BrowserEvent::StatusChanged(LEFT_NOT_CONNECTED.to_string());
+        let not_connected = BrowserEvent::Error(LEFT_NOT_CONNECTED.to_string());
         let from = source.endpoint();
         let source_path = source.path();
         match (source, to) {
@@ -2408,9 +2428,7 @@ impl SftpBrowser {
     ) -> Option<String> {
         let pane = self.right.pane.read(cx);
         if self.is_session_down || !pane.is_listed() {
-            cx.emit(BrowserEvent::StatusChanged(
-                SESSION_NOT_CONNECTED.to_string(),
-            ));
+            cx.emit(BrowserEvent::Error(SESSION_NOT_CONNECTED.to_string()));
             return None;
         }
         let dir = pane.path.clone();
@@ -2434,7 +2452,8 @@ impl SftpBrowser {
             .is_some_and(|e| e.size > crate::ui::file_pane::DRAGOUT_MAX_BYTES)
     }
 
-    fn open_remote_file(&mut self, remote: String, cx: &mut Context<Self>) {
+    /// `is_for_picker`: let the user choose the app instead of the usual one.
+    fn open_remote_file(&mut self, remote: String, is_for_picker: bool, cx: &mut Context<Self>) {
         let filename = remote_file_name(&remote);
         let local = match sftp_cache_path(&self.right.connection.id, std::path::Path::new(&remote))
         {
@@ -2449,7 +2468,7 @@ impl SftpBrowser {
         };
 
         if self.is_too_large_to_open(&remote, cx) {
-            cx.emit(BrowserEvent::StatusChanged(TOO_LARGE_TO_OPEN.to_string()));
+            cx.emit(BrowserEvent::Error(TOO_LARGE_TO_OPEN.to_string()));
             return;
         }
 
@@ -2469,210 +2488,258 @@ impl SftpBrowser {
             }
         }
 
-        let remote_path = PathBuf::from(&remote);
-        if self.in_flight_downloads.contains(&remote_path) {
-            cx.emit(BrowserEvent::StatusChanged(
-                "Already downloading…".to_string(),
-            ));
-            return;
-        }
-
-        // The file is already cached: open it without downloading again. Its
-        // remote mtime is unknown, so conflict detection is conservative.
-        if local.exists() {
-            tracing::debug!(target: "flint::file_edit", ?local, "re-opening cached file");
-            let open_result = {
-                let associations = self.file_associations.borrow();
-                crate::file_open::open_with_association_or_default(&local, &associations)
-            };
-            match open_result {
-                Ok(()) => {
-                    cx.emit(BrowserEvent::StatusChanged("Opened".to_string()));
-                    self.start_watch_session(remote, local, None, cx);
-                }
-                Err(OpenError::NoHandler) => {
-                    if let Some(key) = crate::file_open::association_key(&local) {
-                        self.start_watch_session(remote, local.clone(), None, cx);
-                        cx.emit(BrowserEvent::RequestPickerForFile {
-                            extension: key,
-                            local,
-                        });
-                    } else {
-                        cx.emit(BrowserEvent::Error(NO_APP_FOR_FILE.to_string()));
-                    }
-                }
-                Err(e) => {
-                    cx.emit(BrowserEvent::Error(format!(
-                        "Could not open {filename}: {e}"
-                    )));
-                }
-            }
-            return;
-        }
-
-        self.in_flight_downloads.insert(remote_path.clone());
-        cx.emit(BrowserEvent::StatusChanged(format!(
-            "Downloading {filename}…"
-        )));
-
-        let sftp = self.right.primary.clone();
-
-        // detach: download must complete even if the user navigates away before it finishes
-        cx.spawn(async move |this, cx| {
-            let result = download_to_cache(&sftp, remote.clone(), &local).await;
-
-            this.update(cx, |browser, cx| {
-                browser.in_flight_downloads.remove(&remote_path);
-                match result {
-                    Ok(DownloadResult { mtime }) => {
-                        tracing::debug!(target: "flint::file_edit", ?local, "download complete, opening");
-                        let open_result = {
-                            let associations = browser.file_associations.borrow();
-                            crate::file_open::open_with_association_or_default(&local, &associations)
-                        };
-                        match open_result {
-                            Ok(()) => {
-                                cx.emit(BrowserEvent::StatusChanged("Opened".to_string()));
-                                browser.start_watch_session(remote, local, mtime, cx);
-                            }
-                            Err(OpenError::NoHandler) => {
-                                if let Some(key) = crate::file_open::association_key(&local) {
-                                    browser.start_watch_session(remote, local.clone(), mtime, cx);
-                                    cx.emit(BrowserEvent::RequestPickerForFile { extension: key, local });
-                                } else {
-                                    browser.discard_untracked_download(&local);
-                                    cx.emit(BrowserEvent::Error(NO_APP_FOR_FILE.to_string()));
-                                }
-                            }
-                            Err(e) => {
-                                browser.discard_untracked_download(&local);
-                                cx.emit(BrowserEvent::Error(format!("Could not open {filename}: {e}")));
-                            }
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(target: "flint::file_edit", ?e, "file download failed");
-                        cx.emit(BrowserEvent::Error(format!("Could not download {filename}: {e}")));
-                    }
-                }
-            }).ok();
-        }).detach();
-    }
-
-    fn open_remote_file_for_picker(&mut self, remote: String, cx: &mut Context<Self>) {
-        let filename = remote_file_name(&remote);
-        let local = match sftp_cache_path(&self.right.connection.id, std::path::Path::new(&remote))
-        {
-            Ok(path) => path,
-            Err(e) => {
-                tracing::warn!(target: "flint::file_edit", remote, "bad cache path: {e}");
-                cx.emit(BrowserEvent::Error(format!(
-                    "Could not open {filename}: {e}"
-                )));
-                return;
-            }
-        };
-
-        if self.is_too_large_to_open(&remote, cx) {
-            cx.emit(BrowserEvent::StatusChanged(TOO_LARGE_TO_OPEN.to_string()));
-            return;
-        }
-
-        if let Some(parent) = local.parent() {
-            if let Err(e) = std::fs::create_dir_all(parent) {
-                tracing::warn!(target: "flint::file_edit", ?e, "failed to create cache dirs");
-                cx.emit(BrowserEvent::Error(format!(
-                    "Could not open {filename}: {e}"
-                )));
-                return;
-            }
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
-            }
-        }
-
-        let Some(extension) = crate::file_open::association_key(&local) else {
+        if is_for_picker && crate::file_open::association_key(&local).is_none() {
             cx.emit(BrowserEvent::Error(
                 "Cannot determine file type".to_string(),
             ));
             return;
-        };
+        }
+        self.check_and_open(remote, local, is_for_picker, None, cx);
+    }
+
+    /// Compare the copy at `local` with the host, then open the right one.
+    /// `discarded_mtime` names the local version the user agreed to lose.
+    fn check_and_open(
+        &mut self,
+        remote: String,
+        local: PathBuf,
+        is_for_picker: bool,
+        discarded_mtime: Option<std::time::SystemTime>,
+        cx: &mut Context<Self>,
+    ) {
+        let filename = remote_file_name(&remote);
+        let tracked = self.open_files.get(&local);
+        match tracked.map(|session| &session.sync_state) {
+            Some(SyncState::Uploading) => {
+                cx.emit(BrowserEvent::StatusChanged(format!(
+                    "{filename} is still syncing. Open it again in a moment."
+                )));
+                return;
+            }
+            Some(SyncState::Conflict) => {
+                cx.emit(BrowserEvent::ReopenQuestion {
+                    local,
+                    reopened: None,
+                });
+                return;
+            }
+            _ => {}
+        }
+
+        let is_cached = local.exists();
+        // Only a copy that is still here can be opened on the word of a stat.
+        let known_mtime = tracked
+            .filter(|_| is_cached && discarded_mtime.is_none())
+            .and_then(|session| session.original_remote_mtime);
 
         let remote_path = PathBuf::from(&remote);
-        if self.in_flight_downloads.contains(&remote_path) {
+        if !self.in_flight_downloads.insert(remote_path.clone()) {
             cx.emit(BrowserEvent::StatusChanged(
                 "Already downloading…".to_string(),
             ));
             return;
         }
-
-        if local.exists() {
-            self.start_watch_session(remote, local.clone(), None, cx);
-            cx.emit(BrowserEvent::RequestPickerForFile { extension, local });
-            return;
-        }
-
-        self.in_flight_downloads.insert(remote_path.clone());
-        cx.emit(BrowserEvent::StatusChanged(format!(
-            "Downloading {filename}…"
-        )));
+        cx.emit(BrowserEvent::StatusChanged(if is_cached {
+            format!("Checking {filename} on the host…")
+        } else {
+            format!("Downloading {filename}…")
+        }));
 
         let sftp = self.right.primary.clone();
-
+        let executor = cx.background_executor().clone();
+        // detach: download must complete even if the user navigates away before it finishes
         cx.spawn(async move |this, cx| {
-            let result = download_to_cache(&sftp, remote.clone(), &local).await;
+            let fresh = fresh_copy_path(&local);
+            let result =
+                fetch_host_copy(&sftp, &executor, &remote, &local, &fresh, known_mtime).await;
             this.update(cx, |browser, cx| {
                 browser.in_flight_downloads.remove(&remote_path);
                 match result {
-                    Ok(DownloadResult { mtime }) => {
-                        browser.start_watch_session(remote, local.clone(), mtime, cx);
-                        cx.emit(BrowserEvent::RequestPickerForFile { extension, local });
+                    Ok(HostCopy::Unchanged) => browser.open_local_copy(&local, is_for_picker, cx),
+                    Ok(HostCopy::Fetched {
+                        mtime,
+                        same_as_local,
+                    }) => {
+                        let reopened = ReopenedFile {
+                            remote,
+                            remote_mtime: mtime,
+                            local_mtime: local_mtime(&local),
+                            is_for_picker,
+                        };
+                        browser.open_fetched_file(
+                            local.clone(),
+                            &fresh,
+                            reopened,
+                            same_as_local,
+                            discarded_mtime,
+                            cx,
+                        );
                     }
                     Err(e) => {
-                        tracing::warn!(target: "flint::file_edit", ?e, "file download failed");
-                        cx.emit(BrowserEvent::Error(format!(
-                            "Could not download {filename}: {e}"
-                        )));
+                        tracing::warn!(target: "flint::file_edit", ?e, remote, "could not get the host's version");
+                        cx.emit(BrowserEvent::Error(if is_cached {
+                            format!("Could not get {filename} from the host, so it was not opened: {e}")
+                        } else {
+                            format!("Could not download {filename}: {e}")
+                        }));
                     }
                 }
             })
             .ok();
+            // Gone already when it took the place of the local copy.
+            let _ = std::fs::remove_file(&fresh);
         })
         .detach();
     }
 
-    /// Remove a fresh download nothing tracks, or a later open would serve it stale.
-    fn discard_untracked_download(&self, local: &std::path::Path) {
-        if std::fs::remove_file(local).is_ok() {
-            if let Some(root) = flint_cache_root("sftp", &self.right.connection.id) {
-                remove_empty_parents(local, &root);
-            }
+    /// The host's version is at `fresh`: open it or the local copy, or ask.
+    fn open_fetched_file(
+        &mut self,
+        local: PathBuf,
+        fresh: &std::path::Path,
+        reopened: ReopenedFile,
+        same_as_local: Option<std::time::SystemTime>,
+        discarded_mtime: Option<std::time::SystemTime>,
+        cx: &mut Context<Self>,
+    ) {
+        let filename = remote_file_name(&reopened.remote);
+        let current = reopened.local_mtime;
+        let tracked = self.open_files.get(&local);
+        // A save during the download started a sync of its own.
+        if tracked.is_some_and(|session| session.sync_state.is_unfinished()) {
+            cx.emit(BrowserEvent::StatusChanged(format!(
+                "{filename} changed while it was opened. Open it again."
+            )));
+            return;
         }
+        let has_no_edits = tracked.is_some_and(|session| {
+            !is_unsent(
+                &session.sync_state,
+                current,
+                session.last_synced_local_mtime,
+            )
+        });
+        let is_same = same_as_local.is_some() && same_as_local == current;
+        let is_disposable =
+            has_no_edits || (discarded_mtime.is_some() && discarded_mtime == current);
+
+        let synced_mtime = match reopen_step(current.is_some(), is_same, is_disposable) {
+            ReopenStep::OpenLocal => current,
+            ReopenStep::Replace => {
+                if let Err(e) = std::fs::rename(fresh, &local) {
+                    tracing::warn!(target: "flint::file_edit", ?e, local = %local.display(), "could not replace the local copy");
+                    cx.emit(BrowserEvent::Error(format!(
+                        "Could not open {filename}: {e}"
+                    )));
+                    return;
+                }
+                // The watcher sees the rename; this mtime tells it that nobody edited.
+                local_mtime(&local)
+            }
+            ReopenStep::Ask => {
+                cx.emit(BrowserEvent::ReopenQuestion {
+                    local,
+                    reopened: Some(reopened),
+                });
+                return;
+            }
+        };
+        self.open_local_copy(&local, reopened.is_for_picker, cx);
+        self.track_file(
+            reopened.remote,
+            local,
+            reopened.remote_mtime,
+            synced_mtime,
+            cx,
+        );
     }
 
-    fn start_watch_session(
+    /// The user keeps the local copy. It stays unsent until the next save.
+    pub fn open_my_copy(&mut self, local: PathBuf, reopened: ReopenedFile, cx: &mut Context<Self>) {
+        self.open_local_copy(&local, reopened.is_for_picker, cx);
+        self.track_file(reopened.remote, local, reopened.remote_mtime, None, cx);
+    }
+
+    /// The user gives up the local copy as it was when the question was asked.
+    pub fn reload_reopened(
+        &mut self,
+        local: PathBuf,
+        reopened: ReopenedFile,
+        cx: &mut Context<Self>,
+    ) {
+        // This is the answer, so the conflict must not be asked about again. The
+        // old remote mtime stays: a save during the download is a new conflict.
+        if let Some(session) = self.open_files.get_mut(&local) {
+            if matches!(session.sync_state, SyncState::Conflict) {
+                session.sync_state = SyncState::Idle;
+                self.refresh_sync_states(cx);
+            }
+        }
+        self.check_and_open(
+            reopened.remote,
+            local,
+            reopened.is_for_picker,
+            reopened.local_mtime,
+            cx,
+        );
+    }
+
+    fn open_local_copy(
+        &self,
+        local: &std::path::Path,
+        is_for_picker: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !is_for_picker {
+            let opened = crate::file_open::open_with_association_or_default(
+                local,
+                &self.file_associations.borrow(),
+            );
+            match opened {
+                Ok(()) => {
+                    cx.emit(BrowserEvent::StatusChanged("Opened".to_string()));
+                    return;
+                }
+                Err(OpenError::NoHandler) => {}
+                Err(e) => {
+                    let filename = local.file_name().unwrap_or_default().to_string_lossy();
+                    cx.emit(BrowserEvent::Error(format!(
+                        "Could not open {filename}: {e}"
+                    )));
+                    return;
+                }
+            }
+        }
+        cx.emit(match crate::file_open::association_key(local) {
+            Some(extension) => BrowserEvent::RequestPickerForFile {
+                extension,
+                local: local.to_path_buf(),
+            },
+            None => BrowserEvent::Error(NO_APP_FOR_FILE.to_string()),
+        });
+    }
+
+    /// Watch `local` for edits, or bring a file already watched up to date.
+    /// Without `synced_mtime` the copy counts as unsent.
+    fn track_file(
         &mut self,
         remote: String,
         local: PathBuf,
-        mtime: Option<u32>,
+        remote_mtime: Option<u32>,
+        synced_mtime: Option<std::time::SystemTime>,
         cx: &mut Context<Self>,
     ) {
-        if self.open_files.contains_key(&local) {
+        if let Some(session) = self.open_files.get_mut(&local) {
+            session.original_remote_mtime = remote_mtime;
+            session.last_synced_local_mtime = synced_mtime;
+            session.sync_state = SyncState::Idle;
+            self.refresh_sync_states(cx);
             return;
         }
         let filename = remote_file_name(&remote);
-        match FileEditSession::new(remote, local.clone(), mtime, cx) {
+        match FileEditSession::new(remote, local.clone(), remote_mtime, cx) {
             Ok(mut session) => {
-                // A known remote mtime means the file was downloaded just
-                // now, so it starts in sync. Without this, a file nobody
-                // edited would count as unsaved on disconnect.
-                if mtime.is_some() {
-                    session.last_synced_local_mtime = std::fs::metadata(&local)
-                        .and_then(|meta| meta.modified())
-                        .ok();
-                }
+                session.last_synced_local_mtime = synced_mtime;
                 self.open_files.insert(local, session);
             }
             Err(e) => {
@@ -2684,15 +2751,40 @@ impl SftpBrowser {
         }
     }
 
+    /// Files open for editing whose local copy holds edits the host does not have.
+    pub fn unsent_edits(&self) -> usize {
+        self.unsent_paths().count()
+    }
+
+    fn unsent_paths(&self) -> impl Iterator<Item = &PathBuf> {
+        let unsent = self.open_files.iter().filter(|(local, session)| {
+            is_unsent(
+                &session.sync_state,
+                local_mtime(local),
+                session.last_synced_local_mtime,
+            )
+        });
+        unsent.map(|(local, _)| local)
+    }
+
+    /// How many there are and where: the file, or for several the folder they
+    /// are all in.
+    pub fn unsent_location(&self) -> Option<(usize, PathBuf)> {
+        let paths: Vec<&PathBuf> = self.unsent_paths().collect();
+        let path = match paths.as_slice() {
+            [] => return None,
+            [file] => file.to_path_buf(),
+            _ => flint_cache_root("sftp", &self.right.connection.id)?,
+        };
+        Some((paths.len(), path))
+    }
+
     pub(crate) fn on_file_changed(&mut self, local: PathBuf, cx: &mut Context<Self>) {
         let Some(session) = self.open_files.get_mut(&local) else {
             return;
         };
 
         match session.sync_state {
-            // A reload that runs longer than the watcher's quiet period: the
-            // change is the download writing the file.
-            SyncState::Downloading => return,
             // Asked again: the dialog may have been lost to a second conflict.
             SyncState::Conflict => {
                 cx.emit(BrowserEvent::ConflictDetected { local });
@@ -2831,66 +2923,16 @@ impl SftpBrowser {
     }
 
     pub fn resolve_conflict_reload(&mut self, local: PathBuf, cx: &mut Context<Self>) {
-        let Some(session) = self.open_files.get_mut(&local) else {
+        let Some(session) = self.open_files.get(&local) else {
             return;
         };
-        let remote = session.remote.clone();
-        session.sync_state = SyncState::Downloading;
-        self.refresh_sync_states(cx);
-        let sftp = self.right.primary.clone();
-        cx.spawn(async move |this, cx| {
-            match download_to_cache(&sftp, remote.clone(), &local).await {
-                Ok(DownloadResult { mtime }) => {
-                    this.update(cx, |browser, cx| {
-                        if let Some(session) = browser.open_files.get_mut(&local) {
-                            session.original_remote_mtime = mtime;
-                            session.last_synced_local_mtime = std::fs::metadata(&local)
-                                .and_then(|meta| meta.modified())
-                                .ok();
-                            session.sync_state = SyncState::Synced {
-                                at: std::time::SystemTime::now(),
-                            };
-                        }
-                        browser.refresh_sync_states(cx);
-                        cx.emit(BrowserEvent::StatusChanged(
-                            "Reloaded from host".to_string(),
-                        ));
-                        match crate::file_open::open_with_association_or_default(
-                            &local,
-                            &browser.file_associations.borrow(),
-                        ) {
-                            Ok(()) => {}
-                            Err(OpenError::NoHandler) => {
-                                if let Some(key) = crate::file_open::association_key(&local) {
-                                    cx.emit(BrowserEvent::RequestPickerForFile {
-                                        extension: key,
-                                        local: local.clone(),
-                                    });
-                                } else {
-                                    cx.emit(BrowserEvent::Error(NO_APP_FOR_FILE.to_string()));
-                                }
-                            }
-                            Err(e) => cx.emit(BrowserEvent::Error(format!(
-                                "Reloaded, but could not open the file: {e}"
-                            ))),
-                        }
-                    })
-                    .ok();
-                }
-                Err(e) => {
-                    tracing::warn!(target: "flint::file_edit", ?e, remote, "reload failed");
-                    this.update(cx, |browser, cx| {
-                        if let Some(session) = browser.open_files.get_mut(&local) {
-                            session.sync_state = SyncState::Error;
-                        }
-                        browser.refresh_sync_states(cx);
-                        cx.emit(BrowserEvent::Error(format!("Reload failed: {e}")));
-                    })
-                    .ok();
-                }
-            }
-        })
-        .detach();
+        let reopened = ReopenedFile {
+            remote: session.remote.clone(),
+            remote_mtime: session.original_remote_mtime,
+            local_mtime: local_mtime(&local),
+            is_for_picker: false,
+        };
+        self.reload_reopened(local, reopened, cx);
     }
 
     pub fn resolve_conflict_cancel(&mut self, local: &std::path::Path, cx: &mut Context<Self>) {
@@ -2943,7 +2985,7 @@ impl SftpBrowser {
         cx: &mut Context<Self>,
     ) {
         for (local, old) in files {
-            // A file reopened from the cache was never synced, so None alone is no edit.
+            // None is a copy the user chose to keep: it waits for their next save.
             let is_unsent = matches!(old.sync_state, SyncState::Error | SyncState::Uploading)
                 || old.pending_resync
                 || (old.last_synced_local_mtime.is_some()
@@ -2978,7 +3020,11 @@ impl SftpBrowser {
         // Only files known to be synced go. The cache may hold edits this
         // browser does not track, such as those kept from an earlier session.
         for (local, session) in std::mem::take(&mut self.open_files) {
-            if has_unsaved_changes(local_mtime(&local), session.last_synced_local_mtime) {
+            if is_unsent(
+                &session.sync_state,
+                local_mtime(&local),
+                session.last_synced_local_mtime,
+            ) {
                 preserved_count += 1;
             } else if std::fs::remove_file(&local).is_ok() {
                 if let Some(root) = &cache_root {
@@ -3007,7 +3053,6 @@ impl SftpBrowser {
                 let indicator = match &session.sync_state {
                     SyncState::Idle => return None,
                     SyncState::Uploading => SyncIndicator::Uploading,
-                    SyncState::Downloading => SyncIndicator::Downloading,
                     SyncState::Synced { at } => SyncIndicator::Synced { at: *at },
                     SyncState::Conflict => SyncIndicator::Conflict,
                     SyncState::Error => SyncIndicator::Error,
@@ -3337,29 +3382,92 @@ fn remote_file_name(remote: &str) -> String {
         .unwrap_or_else(|| remote.to_string())
 }
 
-/// Download `remote` into the edit cache at `local`. The file is written
-/// under a temporary name and renamed when it is complete, so a download
-/// that is still running or was cut short is never opened as the file.
-async fn download_to_cache(
+/// Where the host's version waits while it is compared with the local copy.
+fn fresh_copy_path(local: &std::path::Path) -> PathBuf {
+    local.with_file_name(format!(
+        "{}.flint-new",
+        local.file_name().unwrap_or_default().to_string_lossy()
+    ))
+}
+
+enum HostCopy {
+    /// The file on the host still has the known mtime.
+    Unchanged,
+    /// Downloaded. `same_as_local` is the mtime of a local copy with the same contents.
+    Fetched {
+        mtime: Option<u32>,
+        same_as_local: Option<std::time::SystemTime>,
+    },
+}
+
+/// Download `remote` to `fresh`, unless a stat shows that it did not change.
+/// Never writes to `local`.
+async fn fetch_host_copy(
     sftp: &SftpHandle,
-    remote: String,
+    executor: &gpui::BackgroundExecutor,
+    remote: &str,
     local: &std::path::Path,
-) -> anyhow::Result<DownloadResult> {
-    let part = staging_part_path(local);
-    let result = sftp
-        .download_file(remote, part.clone())
-        .await
-        .and_then(|done| {
+    fresh: &std::path::Path,
+    known_mtime: Option<u32>,
+) -> anyhow::Result<HostCopy> {
+    // Without a known mtime only the contents can tell.
+    if known_mtime.is_some() {
+        let current = sftp.stat_file(remote.to_string()).await?;
+        if !is_remote_edited(known_mtime, current) {
+            return Ok(HostCopy::Unchanged);
+        }
+    }
+    let DownloadResult { mtime } = sftp
+        .download_file(remote.to_string(), fresh.to_path_buf())
+        .await?;
+    let (local, fresh) = (local.to_path_buf(), fresh.to_path_buf());
+    let same_as_local = executor
+        .spawn(async move {
             // A file from the server is from the internet: macOS and Windows then ask
             // before running it, as they would for a browser download.
-            crate::update::mark_as_downloaded(&part);
-            std::fs::rename(&part, local)?;
-            Ok(done)
-        });
-    if result.is_err() {
-        let _ = std::fs::remove_file(&part);
+            crate::update::mark_as_downloaded(&fresh);
+            // Read first: a save during the comparison then shows as a new mtime.
+            let compared = local_mtime(&local);
+            if compared.is_none() || !has_same_contents(&local, &fresh)? {
+                return Ok::<_, std::io::Error>(None);
+            }
+            Ok(compared)
+        })
+        .await?;
+    Ok(HostCopy::Fetched {
+        mtime,
+        same_as_local,
+    })
+}
+
+fn has_same_contents(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
+    if std::fs::metadata(a)?.len() != std::fs::metadata(b)?.len() {
+        return Ok(false);
     }
-    result
+    Ok(std::fs::read(a)? == std::fs::read(b)?)
+}
+
+#[derive(Debug, PartialEq)]
+enum ReopenStep {
+    OpenLocal,
+    /// Put the host's version in place of the local copy and open it.
+    Replace,
+    Ask,
+}
+
+/// What to do once the host's version is here. `is_disposable`: the local
+/// copy holds no edits, or the user gave them up.
+fn reopen_step(has_local: bool, is_same: bool, is_disposable: bool) -> ReopenStep {
+    if !has_local {
+        return ReopenStep::Replace;
+    }
+    if is_same {
+        return ReopenStep::OpenLocal;
+    }
+    if is_disposable {
+        return ReopenStep::Replace;
+    }
+    ReopenStep::Ask
 }
 
 fn not_listed_message(server: &str) -> String {
@@ -3543,6 +3651,19 @@ fn has_unsaved_changes(
     last_synced: Option<std::time::SystemTime>,
 ) -> bool {
     current.is_none() || current != last_synced
+}
+
+/// True when a file on this computer holds edits the host does not have.
+fn is_unsent(
+    state: &SyncState,
+    current: Option<std::time::SystemTime>,
+    last_synced: Option<std::time::SystemTime>,
+) -> bool {
+    let is_sync_open = matches!(
+        state,
+        SyncState::Uploading | SyncState::Conflict | SyncState::Error
+    );
+    current.is_some() && (is_sync_open || has_unsaved_changes(current, last_synced))
 }
 
 /// True when the server's copy changed since it was downloaded, so the user
@@ -3747,25 +3868,46 @@ async fn move_remote_items(
     batch_result("move", total, errors).map_err(anyhow::Error::msg)
 }
 
-fn delete_local_items(items: &[EntryRef]) -> Result<(), String> {
+const MOVED_TO_TRASH: &str = if cfg!(windows) {
+    "Moved to Recycle Bin"
+} else {
+    "Moved to Trash"
+};
+
+/// What the Trash refuses stays where it is.
+fn delete_local_items(
+    items: &[EntryRef],
+    trash: impl Fn(&str) -> Result<(), String>,
+) -> Result<(), String> {
     let mut errors = Vec::new();
     for item in items {
         let path = &item.path;
-        let result = if item.is_dir {
-            std::fs::remove_dir_all(path)
-        } else {
-            // On Windows a link to a folder is removed with remove_dir,
-            // not remove_file. remove_dir never deletes contents, so
-            // trying it second cannot touch the folder behind the link.
-            std::fs::remove_file(path)
-                .or_else(|file_error| std::fs::remove_dir(path).map_err(|_| file_error))
-        };
-        if let Err(e) = result {
-            tracing::warn!(path, ?e, "local delete failed");
+        if let Err(e) = trash(path) {
+            tracing::warn!(path, e, "local delete failed");
             errors.push(format!("{path}: {e}"));
         }
     }
     batch_result("delete", items.len(), errors)
+}
+
+/// Takes a link itself, not what it points to.
+fn move_to_trash(path: &str) -> Result<(), String> {
+    #[allow(unused_mut)]
+    let mut context = trash::TrashContext::new();
+    // The default asks Finder, which needs the user's permission.
+    #[cfg(target_os = "macos")]
+    {
+        use trash::macos::{DeleteMethod, TrashContextExtMacos as _};
+        context.set_delete_method(DeleteMethod::NsFileManager);
+    }
+    context.delete(path).map_err(|e| match e {
+        trash::Error::Unknown { description } | trash::Error::Os { description, .. } => {
+            // On macOS the system's own words come after this.
+            let reason = description.rsplit("`trashItemAtURL` failed: ").next();
+            reason.unwrap_or_default().to_string()
+        }
+        other => other.to_string(),
+    })
 }
 
 async fn delete_remote_items(sftp: SftpHandle, items: Vec<EntryRef>) -> anyhow::Result<()> {
@@ -3922,6 +4064,47 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_unsent_while_the_host_lacks_its_edits() {
+        let synced = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(100);
+        let later = synced + Duration::from_secs(1);
+        let done = SyncState::Synced { at: later };
+        // Untouched since it was downloaded or uploaded.
+        assert!(!is_unsent(&SyncState::Idle, Some(synced), Some(synced)));
+        assert!(!is_unsent(&done, Some(synced), Some(synced)));
+        // Edited, or kept with "Open my copy".
+        assert!(is_unsent(&SyncState::Idle, Some(later), Some(synced)));
+        assert!(is_unsent(&SyncState::Idle, Some(synced), None));
+        for state in [SyncState::Uploading, SyncState::Conflict, SyncState::Error] {
+            assert!(is_unsent(&state, Some(synced), Some(synced)));
+            assert!(!is_unsent(&state, None, Some(synced)), "nothing is left");
+        }
+    }
+
+    #[test]
+    fn reopening_asks_only_when_edits_could_be_lost() {
+        assert_eq!(reopen_step(false, false, false), ReopenStep::Replace);
+        assert_eq!(reopen_step(true, true, false), ReopenStep::OpenLocal);
+        assert_eq!(reopen_step(true, true, true), ReopenStep::OpenLocal);
+        assert_eq!(reopen_step(true, false, true), ReopenStep::Replace);
+        assert_eq!(reopen_step(true, false, false), ReopenStep::Ask);
+    }
+
+    #[test]
+    fn copies_are_compared_by_contents() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("app.conf");
+        let fresh = fresh_copy_path(&local);
+        assert_ne!(fresh, staging_part_path(&local));
+        std::fs::write(&local, "port=80").unwrap();
+        std::fs::write(&fresh, "port=80").unwrap();
+        assert!(has_same_contents(&local, &fresh).unwrap());
+        std::fs::write(&fresh, "port=81").unwrap();
+        assert!(!has_same_contents(&local, &fresh).unwrap());
+        std::fs::remove_file(&fresh).unwrap();
+        assert!(has_same_contents(&local, &fresh).is_err());
+    }
+
+    #[test]
     fn removing_a_cached_file_keeps_folders_that_hold_other_files() {
         let root = tempfile::tempdir().unwrap();
         let kept = root.path().join("srv/app/kept.txt");
@@ -4055,28 +4238,26 @@ mod tests {
     }
 
     #[test]
-    fn local_delete_goes_on_past_a_failure() {
-        let dir = std::env::temp_dir().join(format!("flint-batch-delete-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("folder/inner")).unwrap();
-        std::fs::write(dir.join("folder/inner/file"), b"x").unwrap();
-        std::fs::write(dir.join("kept-until-deleted"), b"x").unwrap();
-        let item = |name: &str, is_dir: bool| EntryRef {
-            path: dir.join(name).to_string_lossy().into_owned(),
-            is_dir,
+    fn local_delete_goes_on_past_what_the_trash_refuses() {
+        let item = |path: &str| EntryRef {
+            path: path.to_string(),
+            is_dir: false,
         };
+        // Not the real Trash: a test must leave nothing there.
+        let trashed = std::cell::RefCell::new(Vec::new());
+        let result = delete_local_items(&[item("/a"), item("/refused"), item("/b")], |path| {
+            if path == "/refused" {
+                return Err("no Trash on this volume".to_string());
+            }
+            trashed.borrow_mut().push(path.to_string());
+            Ok(())
+        });
 
-        let result = delete_local_items(&[
-            item("missing", false),
-            item("folder", true),
-            item("kept-until-deleted", false),
-        ]);
-
-        assert!(result
-            .unwrap_err()
-            .starts_with("Could not delete 1 of 3 items: "));
-        assert!(!dir.join("folder").exists());
-        assert!(!dir.join("kept-until-deleted").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(
+            result,
+            Err("Could not delete 1 of 3 items: /refused: no Trash on this volume".into())
+        );
+        assert_eq!(trashed.into_inner(), ["/a", "/b"]);
     }
 
     #[test]

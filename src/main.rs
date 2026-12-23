@@ -56,6 +56,8 @@ fn main() {
             // there and is not compiled in a second time.
             let fonts = [
                 "fonts/CascadiaCode.ttf",
+                // A theme that names it falls back to the default elsewhere.
+                #[cfg(target_os = "macos")]
                 "fonts/FlintMono.ttf",
                 "fonts/CaskaydiaMonoNerdFontMono.ttf",
                 "fonts/Inter-Regular.ttf",
@@ -88,7 +90,18 @@ fn main() {
             theme::apply_preference(theme_preference, None, cx);
             crate::ui::import_view::probe_termius(cx);
 
-            let bounds = Bounds::centered(None, size(px(1100.), px(700.)), cx);
+            let screen = cx.primary_display().map(|display| display.visible_bounds());
+            let bounds = match screen {
+                Some(screen) => {
+                    let scale = Preferences::ui_scale(cx)
+                        .unwrap_or_else(|| theme::auto_ui_scale(screen.size.width.into()));
+                    Bounds::centered_at(
+                        screen.center(),
+                        theme::start_window_size(screen.size, scale),
+                    )
+                }
+                None => Bounds::centered(None, size(px(1100.), px(700.)), cx),
+            };
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

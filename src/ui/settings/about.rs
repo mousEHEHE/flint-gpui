@@ -7,8 +7,9 @@ use crate::ui::rems_from_px;
 use crate::ui::update_service::UpdateService;
 
 use super::appearance::apply_appearance;
+use super::common::{findable, note_line, row};
 use super::view::{SettingsView, SettingsViewEvent};
-use crate::ui::controls::{self, group, row};
+use crate::ui::controls::{self, group, TabStop as _};
 
 /// Opens the preferences file, or shows it in Finder or Explorer. Writes
 /// it first, so it exists and holds what the app shows.
@@ -59,6 +60,7 @@ impl SettingsView {
         let path = match log_path.filter(|path| path.exists()) {
             Some(log_path) => path
                 .id("about-log-file")
+                .tab_stop_ring()
                 .cursor_pointer()
                 .hover(|style| style.text_color(crate::theme::text()).underline())
                 .tooltip(|window, cx| {
@@ -122,12 +124,14 @@ impl SettingsView {
                         star,
                     )
                     .into_any_element(),
-                    controls::block(links.into_any_element())
-                        .child(controls::description_text(
+                    findable(
+                        "Help",
+                        controls::block(links).child(controls::description_text(
                             "Diagnostics are just the version and your OS. The log file has \
                              host and user names, so look through it before you attach it.",
-                        ))
-                        .into_any_element(),
+                        )),
+                    )
+                    .into_any_element(),
                 ],
             ))
             .child(
@@ -161,17 +165,6 @@ impl SettingsView {
                 controls::quiet_button("settings-import", "Import settings…")
                     .on_click(cx.listener(|this, _, window, cx| this.import_settings(window, cx))),
             );
-        let note = match &self.settings_file_note {
-            Some(Ok(text)) => Some(controls::status_line(
-                text.clone(),
-                crate::theme::text_dim(),
-            )),
-            Some(Err(text)) => Some(controls::status_line(
-                text.clone(),
-                crate::theme::red_error(),
-            )),
-            None => None,
-        };
         vec![
             row(
                 "Settings file",
@@ -189,27 +182,8 @@ impl SettingsView {
                     ),
                     transfer_buttons,
                 ))
-                .children(note.map(|note| {
-                    note.px(rems_from_px(controls::ROW_INSET))
-                        .pb(rems_from_px(10.))
-                }))
+                .children(note_line(&self.settings_file_note))
                 .into_any_element(),
-            row(
-                "Apply settings from other devices automatically",
-                Some(
-                    "With sync on, the theme, fonts, terminal and shortcuts follow you. Off, \
-                     flint asks first."
-                        .into(),
-                ),
-                controls::switch(
-                    "settings-auto-apply",
-                    cx.global::<Preferences>().is_settings_auto_applied,
-                    |is_on, _, cx| {
-                        Preferences::update(cx, |prefs| prefs.is_settings_auto_applied = is_on)
-                    },
-                ),
-            )
-            .into_any_element(),
         ]
     }
 

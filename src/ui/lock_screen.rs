@@ -8,7 +8,7 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Icon, Sizable as _,
 };
 
-use crate::ui::controls;
+use crate::ui::controls::{self, TabStop as _};
 use crate::ui::rems_from_px;
 use crate::ui::window_chrome::{self, TITLE_BAR_HEIGHT};
 
@@ -115,7 +115,7 @@ pub fn field_box(input_focus: &impl gpui::Focusable, window: &Window, cx: &App) 
     let border = if is_focused {
         crate::theme::accent()
     } else {
-        crate::theme::border()
+        crate::theme::field_border()
     };
     h_flex()
         .w_full()
@@ -201,8 +201,8 @@ pub fn footer_link(
 ) -> Stateful<Div> {
     h_flex()
         .id(id)
-        .focusable()
-        .tab_stop(true)
+        .tab_stop_ring()
+        .rounded(rems_from_px(crate::theme::row_radius()))
         .h(rems_from_px(FOOTER_LINE))
         .gap(rems_from_px(4.))
         .text_size(rems_from_px(12.))

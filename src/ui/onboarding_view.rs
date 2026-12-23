@@ -141,7 +141,7 @@ impl OnboardingView {
             settings::set_theme_preference,
         );
 
-        let window_width = f32::from(window.viewport_size().width) / crate::theme::ui_scale(cx);
+        let window_width = f32::from(window.viewport_size().width) / crate::theme::rem_scale(cx);
         let columns =
             theme_preview::columns_that_fit(window_width - 2. * THEMES_MARGIN, MAX_THEME_COLUMNS);
         let mut grids = v_flex()
@@ -156,7 +156,6 @@ impl OnboardingView {
         }
 
         page()
-            .h_full()
             .child(lock_screen::header(
                 "Welcome to flint",
                 Some("Pick a look. You can change it any time in Settings. No account needed."),
@@ -196,8 +195,10 @@ impl OnboardingView {
             .child(settings::render_terminal_preview(cx))
             .child(controls::group_body(rows));
         page()
-            .child(lock_screen::header("Set up your terminal", None, cx))
-            .child(lock_screen::scroll_area("onboarding-terminal", body))
+            .child(centred(
+                lock_screen::header("Set up your terminal", None, cx),
+                lock_screen::scroll_area("onboarding-terminal", body),
+            ))
             .child(self.continue_button(cx))
     }
 
@@ -248,12 +249,14 @@ impl OnboardingView {
         }
         let body = controls::group_body(rows).w(rems_from_px(ROWS_WIDTH));
         page()
-            .child(lock_screen::header(
-                "A few basics",
-                Some("You can change these any time in Settings."),
-                cx,
+            .child(centred(
+                lock_screen::header(
+                    "A few basics",
+                    Some("You can change these any time in Settings."),
+                    cx,
+                ),
+                lock_screen::scroll_area("onboarding-basics", body),
             ))
-            .child(lock_screen::scroll_area("onboarding-basics", body))
             .child(self.continue_button(cx))
     }
 
@@ -308,12 +311,14 @@ impl OnboardingView {
             .child(local)
             .child(synced);
         page()
-            .child(lock_screen::header(
-                "Where should your hosts live?",
-                Some("You can turn sync on or off later in Settings."),
-                cx,
+            .child(centred(
+                lock_screen::header(
+                    "Where should your hosts live?",
+                    Some("You can turn sync on or off later in Settings."),
+                    cx,
+                ),
+                lock_screen::scroll_area("onboarding-storage", cards),
             ))
-            .child(lock_screen::scroll_area("onboarding-storage", cards))
             .child(
                 lock_screen::note(
                     "Already use flint? Continue with GitHub and your hosts come back.",
@@ -324,11 +329,23 @@ impl OnboardingView {
     }
 
     fn continue_button(&self, cx: &mut Context<Self>) -> Div {
-        div().flex_none().w(rems_from_px(COLUMN_WIDTH)).child(
-            lock_screen::primary_button("onboarding-continue")
-                .child(lock_screen::enter_label("Continue"))
-                .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
-        )
+        // Leaves the update question open: the app asks it later.
+        let use_defaults = (self.screen == Screen::Theme).then(|| {
+            lock_screen::footer_link("onboarding-defaults", "Use defaults", "")
+                .on_click(cx.listener(|this, _, window, cx| this.show(Screen::Storage, window, cx)))
+        });
+        v_flex()
+            .flex_none()
+            .w(rems_from_px(COLUMN_WIDTH))
+            .gap(rems_from_px(10.))
+            .items_center()
+            .child(
+                lock_screen::primary_button("onboarding-continue")
+                    .child(lock_screen::enter_label("Continue"))
+                    .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
+            )
+            // The same height on every step, so Continue stays in one place.
+            .child(h_flex().h(rems_from_px(16.)).children(use_defaults))
     }
 
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -343,11 +360,23 @@ impl OnboardingView {
 /// A screen with a middle that scrolls when the window is too low for it.
 fn page() -> Div {
     v_flex()
-        .w_full()
-        .max_h_full()
+        .size_full()
         .pb(rems_from_px(16.))
         .gap(rems_from_px(16.))
         .items_center()
+}
+
+/// The header and what is under it, in the middle of the room above the button.
+fn centred(header: Div, content: impl IntoElement) -> Div {
+    v_flex()
+        .flex_1()
+        .min_h_0()
+        .w_full()
+        .gap(rems_from_px(16.))
+        .items_center()
+        .justify_center()
+        .child(header.flex_none())
+        .child(content)
 }
 
 fn storage_card(

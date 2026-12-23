@@ -1,4 +1,4 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -18,14 +18,15 @@ use uuid::Uuid;
 use crate::preferences::{HostSubtitle, Preferences};
 use crate::theme as flint_theme;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
-use crate::ui::controls;
+use crate::ui::controls::{self, TabStop as _};
 use crate::ui::host_icon::{brand_glyph_color, host_glyph};
+use crate::ui::host_labels::{self, LabelChange, PickHandler};
 use crate::ui::host_sharing;
 use crate::ui::import_view::{is_termius_offer_shown, TermiusOnDisk};
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
-use crate::ui::servers_view::{copy_ssh_command, HostScope};
-use crate::ui::settings::SettingsSection;
+use crate::ui::servers_view::{copy_ssh_command, natural_key, HostScope};
+use crate::ui::settings::{self, search::SearchEntry, SettingsSection, SECTION_GROUPS};
 use crate::ui::shortcut_hints;
 use crate::ui::sync_service::SyncService;
 use crate::ui::VaultState;
@@ -55,8 +56,8 @@ pub enum SidebarEvent {
     CloseServer(Uuid),
     DuplicateServerRequested(Uuid),
     ReconnectServer(Uuid),
-    /// The host list, showing these hosts.
-    ShowHosts(HostScope),
+    /// The host list with every host.
+    ShowAllHosts,
     EditServerRequested(Uuid),
     DeleteServerRequested(Uuid),
     SettingsRequested,
@@ -75,10 +76,17 @@ pub enum SidebarEvent {
     CloseTab(String),
     ConnectInNewTab(Uuid),
     OpenInSplit(Uuid),
-    MoveToGroup {
+    ChangeLabels {
         host: Uuid,
-        group: Option<Uuid>,
+        change: LabelChange,
     },
+}
+
+/// A host row. An open or recent host has a second one under its folder.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HostRow {
+    host: Uuid,
+    is_in_folder: bool,
 }
 
 pub struct Sidebar {
@@ -89,13 +97,13 @@ pub struct Sidebar {
     sessions: Vec<(String, HostStatus)>,
     /// What the host list shows, mirrored here to mark its row.
     scope: HostScope,
-    /// Which host's "more" menu is open (at most one).
-    open_menu_for: Option<Uuid>,
+    /// Which row's "more" menu is open (at most one).
+    open_menu_for: Option<HostRow>,
     list_scroll: gpui::ScrollHandle,
     /// The menu the last outside click closed, and when. `on_mouse_down_out`
     /// runs before the button's own handler and clears `open_menu_for`, so
     /// without this a click on the button of an open menu would reopen it.
-    menu_dismissed_at: Option<(Uuid, Instant)>,
+    menu_dismissed_at: Option<(HostRow, Instant)>,
     /// While Settings is open the sidebar lists its sections, this one marked.
     settings_section: Option<SettingsSection>,
     /// Open sessions that printed something while another one was in front.
@@ -120,11 +128,20 @@ impl Sidebar {
         cx.observe(&vault_state, |_, _, cx| cx.notify()).detach();
         let settings_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("Search settings"));
-        cx.subscribe(&settings_search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Change) {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &settings_search,
+            window,
+            |this, input, event: &InputEvent, window, cx| match event {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => {
+                    let query = input.read(cx).value();
+                    if let Some(entry) = settings::search::search(&query).first() {
+                        this.open_search_result(entry, window, cx);
+                    }
+                }
+                _ => {}
+            },
+        )
         .detach();
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
             .detach();
@@ -155,6 +172,23 @@ impl Sidebar {
             self.unseen_sessions = ids;
             cx.notify();
         }
+    }
+
+    fn open_search_result(
+        &mut self,
+        entry: &'static SearchEntry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.clear_settings_search(window, cx);
+        settings::search::request_row(entry.label, cx);
+        cx.emit(SidebarEvent::ShowSettingsSection(entry.section));
+        cx.notify();
+    }
+
+    pub fn clear_settings_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings_search
+            .update(cx, |input, cx| input.set_value("", window, cx));
     }
 
     pub fn set_settings_section(
@@ -201,6 +235,7 @@ impl Sidebar {
         is_dimmed: bool,
         show_close: bool,
         shortcut: Option<SharedString>,
+        is_in_folder: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         // While the shortcut hints show, the tab number takes the place of the
@@ -217,6 +252,10 @@ impl Sidebar {
         let row_selected_hover = flint_theme::row_selected_hover();
 
         let entry_id = entry.id;
+        let row_key = HostRow {
+            host: entry_id,
+            is_in_folder,
+        };
         let label = host_label(entry);
         let team_name = entry.team_name.clone();
         let entry_id_str = entry_id.to_string();
@@ -229,7 +268,7 @@ impl Sidebar {
         // stops 6px short of them and truncates rather than running under.
         let are_controls_shown = hint.is_none()
             && (is_active
-                || self.open_menu_for == Some(entry_id)
+                || self.open_menu_for == Some(row_key)
                 || self.hovered_row == Some(ui_idx));
         let controls_width = if show_close { 62. } else { 41. };
 
@@ -247,12 +286,14 @@ impl Sidebar {
 
         h_flex()
             .id(("sidebar-host", ui_idx))
+            .tab_button()
             .group(group_id.clone())
             .relative()
             .h(rems_from_px(row_height(cx)))
             .flex_none()
             .gap(rems_from_px(8.))
             .px(rems_from_px(8.))
+            .when(is_in_folder, |el| el.pl(rems_from_px(24.)))
             .rounded(rems_from_px(flint_theme::row_radius()))
             .items_center()
             .cursor_pointer()
@@ -371,14 +412,14 @@ impl Sidebar {
                         )
                     })
                     .when(hint.is_none(), |row| {
-                        row.child(self.host_more_menu(ui_idx, entry_id, show_close, cx))
+                        row.child(self.host_more_menu(ui_idx, row_key, show_close, cx))
                     }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, _: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    this.open_menu_for = Some(entry_id);
+                    this.open_menu_for = Some(row_key);
                     cx.notify();
                 }),
             )
@@ -417,6 +458,7 @@ impl Sidebar {
 
         h_flex()
             .id(("sidebar-local", ui_idx))
+            .tab_button()
             .group(group_id.clone())
             .relative()
             .h(rems_from_px(row_height(cx)))
@@ -564,7 +606,7 @@ impl Sidebar {
     fn host_more_menu(
         &self,
         ui_idx: usize,
-        entry_id: Uuid,
+        row_key: HostRow,
         has_session: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -574,7 +616,8 @@ impl Sidebar {
         let text = theme.foreground;
         let text_dim = flint_theme::text_dim();
 
-        let is_menu_open = self.open_menu_for == Some(entry_id);
+        let entry_id = row_key.host;
+        let is_menu_open = self.open_menu_for == Some(row_key);
         let is_pinned = Preferences::is_pinned(entry_id, cx);
         let is_active = self.active_server_id.as_deref() == Some(entry_id.to_string().as_str());
         let group_id: SharedString = format!("{SIDEBAR_GROUP}-{ui_idx}").into();
@@ -607,18 +650,25 @@ impl Sidebar {
                     // If it just closed *this* row's menu, treat the click as a
                     // toggle-off and stay closed; otherwise open this row's menu
                     // (covers both first-open and switching between rows).
-                    let toggled_off = this.menu_dismissed_at.take().is_some_and(|(id, at)| {
-                        id == entry_id && at.elapsed() < Duration::from_millis(200)
+                    let toggled_off = this.menu_dismissed_at.take().is_some_and(|(row, at)| {
+                        row == row_key && at.elapsed() < Duration::from_millis(200)
                     });
-                    if toggled_off || this.open_menu_for == Some(entry_id) {
+                    if toggled_off || this.open_menu_for == Some(row_key) {
                         this.open_menu_for = None;
                     } else {
-                        this.open_menu_for = Some(entry_id);
+                        this.open_menu_for = Some(row_key);
                     }
                     cx.notify();
                 }),
             )
             .child(Icon::new(IconName::Ellipsis).size(rems_from_px(14.)));
+
+        let mut menu = PopoverMenu::new(("sidebar-host-more", ui_idx), is_menu_open, trigger)
+            .anchor(Anchor::TopRight);
+        // The items read the vault, too slow for every row of a big folder.
+        if !is_menu_open {
+            return menu;
+        }
 
         let sharing_items: Vec<ContextMenuItem> =
             host_sharing::menu_choices(&self.vault_state, entry_id, cx)
@@ -653,41 +703,28 @@ impl Sidebar {
             },
         );
 
-        let groups = self
-            .vault_state
-            .read(cx)
-            .manager()
-            .map(|vm| vm.list_group_paths())
-            .unwrap_or_default();
-        let group_items: Vec<ContextMenuItem> = groups
-            .into_iter()
-            .map(|(group, name)| (Some(group), name))
-            .chain(std::iter::once((None, "No group".to_string())))
-            .enumerate()
-            .map(|(ix, (group, name))| {
-                ContextMenuItem::new(
-                    ("sidebar-menu-group", ix),
-                    name,
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        cx.emit(SidebarEvent::MoveToGroup {
-                            host: entry_id,
-                            group,
-                        });
-                        cx.notify();
-                    }),
-                )
+        let this = cx.weak_entity();
+        let pick = move |change: LabelChange| -> PickHandler {
+            let this = this.clone();
+            Box::new(move |_, _, cx| {
+                let change = change.clone();
+                this.update(cx, |this, cx| {
+                    this.open_menu_for = None;
+                    cx.emit(SidebarEvent::ChangeLabels {
+                        host: entry_id,
+                        change,
+                    });
+                    cx.notify();
+                })
+                .ok();
             })
-            .collect();
-        // Only "No group" when there are no folders.
-        let move_to_group = (group_items.len() > 1).then(|| {
-            ContextMenuItem::new("sidebar-menu-move", "Move to group\u{2026}", |_, _, _| {})
-                .submenu(group_items)
-                .icon("icons/folder.svg")
-        });
+        };
+        let move_to_group =
+            host_labels::group_menu("sidebar-menu-move", &self.vault_state, cx, pick.clone())
+                .icon("icons/folder.svg");
+        let add_tag = host_labels::tag_menu("sidebar-menu-tag", &self.vault_state, cx, pick);
 
-        let mut menu = PopoverMenu::new(("sidebar-host-more", ui_idx), is_menu_open, trigger)
-            .anchor(Anchor::TopRight)
+        menu = menu
             .item(
                 ContextMenuItem::new(
                     "sidebar-menu-new-tab",
@@ -790,7 +827,8 @@ impl Sidebar {
             );
         }
 
-        menu.items(move_to_group)
+        menu.item(move_to_group)
+            .item(add_tag)
             .items(export_key.map(|item| item.icon("icons/key-round.svg")))
             .items(sharing_items)
             .item(
@@ -809,7 +847,7 @@ impl Sidebar {
             .on_dismiss(cx.listener(move |this, _, _, cx| {
                 // Record which menu we just closed so the trigger's bubble-phase
                 // handler can tell a toggle-off from a row switch (see trigger).
-                this.menu_dismissed_at = Some((entry_id, Instant::now()));
+                this.menu_dismissed_at = Some((row_key, Instant::now()));
                 this.open_menu_for = None;
                 cx.notify();
             }))
@@ -993,21 +1031,24 @@ fn section_label(text: &'static str) -> AnyElement {
 }
 
 impl Sidebar {
-    /// A row that picks what the host list shows. Selected while that list
-    /// is in front with that choice.
+    /// "All hosts" or a folder. `is_open` is for a folder: whether its hosts
+    /// are listed under it.
+    #[allow(clippy::too_many_arguments)]
     fn nav_row(
         &self,
         id: impl Into<gpui::ElementId>,
         icon: AnyElement,
         label: SharedString,
         count: usize,
-        scope: HostScope,
+        is_active: bool,
+        is_open: Option<bool>,
+        on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let is_active = self.active_server_id.is_none() && self.scope == scope;
         let text = cx.theme().foreground;
         h_flex()
             .id(id)
+            .tab_button()
             .flex_none()
             .h(rems_from_px(row_height(cx)))
             .flex_none()
@@ -1046,20 +1087,28 @@ impl Sidebar {
                     })
                     .child(count.to_string()),
             )
-            .on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::ShowHosts(scope.clone()))),
-            )
+            .children(is_open.map(|is_open| {
+                Icon::new(if is_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(rems_from_px(12.))
+                .text_color(flint_theme::text_dim())
+            }))
+            .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
             .into_any_element()
     }
 
-    /// All hosts, then one row per folder.
-    fn nav_rows(&self, entries: &[ServerEntrySummary], cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// All hosts, then the folders, an open one with its hosts under it.
+    fn nav_rows(
+        &self,
+        entries: &[ServerEntrySummary],
+        ui_idx: &mut usize,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let icon_color = flint_theme::muted_gray();
-        let mut groups: std::collections::BTreeMap<String, usize> = Default::default();
-        for group in entries.iter().filter_map(|e| e.group_name.clone()) {
-            *groups.entry(group).or_default() += 1;
-        }
-
+        let is_list_in_front = self.active_server_id.is_none();
         let mut rows = vec![self.nav_row(
             "sidebar-all-hosts",
             Icon::empty()
@@ -1069,30 +1118,74 @@ impl Sidebar {
                 .into_any_element(),
             "All hosts".into(),
             entries.len(),
-            HostScope::All,
+            is_list_in_front && self.scope == HostScope::All,
+            None,
+            |_, cx| cx.emit(SidebarEvent::ShowAllHosts),
             cx,
         )];
-        if !groups.is_empty() && Preferences::is_sidebar_groups_shown(cx) {
-            rows.push(section_label("Groups"));
-        }
         if !Preferences::is_sidebar_groups_shown(cx) {
-            groups.clear();
+            return rows;
         }
-        for (ix, (group, count)) in groups.into_iter().enumerate() {
+
+        let vault = self.vault_state.read(cx).manager();
+        let paths = vault.map(|vm| vm.list_group_paths()).unwrap_or_default();
+        let subtitle_mode = Preferences::host_subtitle(cx);
+        let now = unix_now();
+        for (group, hosts) in group_hosts(entries) {
+            let Some((id, _)) = paths.iter().find(|(_, path)| path == group) else {
+                continue;
+            };
+            if rows.len() == 1 {
+                rows.push(section_label("Groups"));
+            }
+            let id = *id;
+            let is_open = Preferences::is_sidebar_group_open(id, cx);
+            let is_shown_in_list = matches!(&self.scope, HostScope::Group(shown) if shown == group);
             rows.push(
                 self.nav_row(
-                    ("sidebar-group", ix),
+                    SharedString::from(format!("sidebar-group-{id}")),
                     Icon::empty()
                         .path("icons/folder.svg")
                         .size(rems_from_px(14.))
                         .text_color(icon_color)
                         .into_any_element(),
-                    group.clone().into(),
-                    count,
-                    HostScope::Group(group),
+                    group.to_string().into(),
+                    hosts.len(),
+                    is_list_in_front && is_shown_in_list,
+                    Some(is_open),
+                    move |_, cx| Preferences::toggle_sidebar_group(id, cx),
                     cx,
                 ),
             );
+            if !is_open {
+                continue;
+            }
+            for host in hosts {
+                let host_id = host.id.to_string();
+                let session = self.sessions.iter().find(|(id, _)| *id == host_id);
+                let (subtitle, status) = match session {
+                    Some((_, status)) => {
+                        (open_subtitle(subtitle_mode, host, *status, now), *status)
+                    }
+                    None => (
+                        idle_subtitle(subtitle_mode, host, false, now).into(),
+                        HostStatus::Offline,
+                    ),
+                };
+                let has_session = session.is_some();
+                rows.push(self.host_row(
+                    *ui_idx,
+                    host,
+                    subtitle,
+                    status,
+                    !has_session,
+                    has_session,
+                    None,
+                    true,
+                    cx,
+                ));
+                *ui_idx += 1;
+            }
         }
         rows
     }
@@ -1170,6 +1263,7 @@ impl Sidebar {
         let is_open = self.is_account_menu_open;
         let button = h_flex()
             .id("sb-account-button")
+            .tab_button()
             .flex_1()
             .min_w_0()
             .h_full()
@@ -1185,7 +1279,8 @@ impl Sidebar {
             })
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    window.prevent_default();
                     cx.stop_propagation();
                     if !is_signed_in {
                         cx.emit(SidebarEvent::ShowSettingsSection(SettingsSection::Sync));
@@ -1200,6 +1295,14 @@ impl Sidebar {
                     cx.notify();
                 }),
             )
+            .on_key_press(cx.listener(move |this, _, _, cx| {
+                if is_signed_in {
+                    this.is_account_menu_open = true;
+                    cx.notify();
+                } else {
+                    cx.emit(SidebarEvent::ShowSettingsSection(SettingsSection::Sync));
+                }
+            }))
             .child(avatar)
             .child(account_name(name.clone(), is_signed_in, cx));
 
@@ -1366,6 +1469,7 @@ impl Sidebar {
         let text = cx.theme().foreground;
         div()
             .id(id)
+            .tab_button()
             .relative()
             .flex_none()
             .size(rems_from_px(26.))
@@ -1489,8 +1593,8 @@ impl Sidebar {
         let by_id: HashMap<String, &ServerEntrySummary> =
             entries.iter().map(|e| (e.id.to_string(), e)).collect();
 
-        let mut content: Vec<AnyElement> = self.nav_rows(entries, cx);
         let mut ui_idx = 0usize;
+        let mut content: Vec<AnyElement> = self.nav_rows(entries, &mut ui_idx, cx);
 
         if !rows.pinned.is_empty() {
             content.push(section_label("Pinned"));
@@ -1500,11 +1604,21 @@ impl Sidebar {
                 Some((tab_index, status)) => {
                     let sub = open_subtitle(subtitle_mode, e, *status, now);
                     let shortcut = tab_key(*tab_index, cx);
-                    self.host_row(ui_idx, e, sub, *status, false, true, shortcut, cx)
+                    self.host_row(ui_idx, e, sub, *status, false, true, shortcut, false, cx)
                 }
                 None => {
                     let sub = idle_subtitle(subtitle_mode, e, false, now).into();
-                    self.host_row(ui_idx, e, sub, HostStatus::Offline, true, false, None, cx)
+                    self.host_row(
+                        ui_idx,
+                        e,
+                        sub,
+                        HostStatus::Offline,
+                        true,
+                        false,
+                        None,
+                        false,
+                        cx,
+                    )
                 }
             };
             content.push(pin_drag_target(
@@ -1529,7 +1643,7 @@ impl Sidebar {
             }
             let Some(e) = by_id.get(*id) else { continue };
             let sub = open_subtitle(subtitle_mode, e, *status, now);
-            content.push(self.host_row(ui_idx, e, sub, *status, false, true, shortcut, cx));
+            content.push(self.host_row(ui_idx, e, sub, *status, false, true, shortcut, false, cx));
             ui_idx += 1;
         }
 
@@ -1538,7 +1652,17 @@ impl Sidebar {
         }
         for e in &rows.recent {
             let sub = idle_subtitle(subtitle_mode, e, false, now).into();
-            content.push(self.host_row(ui_idx, e, sub, HostStatus::Offline, true, false, None, cx));
+            content.push(self.host_row(
+                ui_idx,
+                e,
+                sub,
+                HostStatus::Offline,
+                true,
+                false,
+                None,
+                false,
+                cx,
+            ));
             ui_idx += 1;
         }
 
@@ -1568,7 +1692,7 @@ impl Sidebar {
     }
 }
 
-/// "Back to hosts", then one row per settings section, styled like the host
+/// "Back to hosts", then the settings sections in their groups, styled like the host
 /// nav rows. A click leaves no ring; a keyboard focus gets a thin one.
 fn settings_nav(
     current: SettingsSection,
@@ -1615,10 +1739,9 @@ fn settings_nav(
 
     let query = search.read(cx).value();
     if !query.trim().is_empty() {
-        let matches = crate::ui::settings::search::search(&query);
+        let matches = settings::search::search(&query);
         let is_empty = matches.is_empty();
         let rows = matches.into_iter().enumerate().map(|(ix, entry)| {
-            let section = entry.section;
             nav_row(("sidebar-settings-match", ix).into())
                 .text_color(text)
                 .hover(|s| s.bg(flint_theme::row_hover()))
@@ -1629,12 +1752,10 @@ fn settings_nav(
                         .flex_none()
                         .text_size(rems_from_px(11.5))
                         .text_color(flint_theme::text_dim())
-                        .child(section.label()),
+                        .child(entry.section.label()),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.settings_search
-                        .update(cx, |input, cx| input.set_value("", window, cx));
-                    cx.emit(SidebarEvent::ShowSettingsSection(section));
+                    this.open_search_result(entry, window, cx);
                 }))
                 .into_any_element()
         });
@@ -1653,7 +1774,7 @@ fn settings_nav(
             .collect();
     }
 
-    let sections = SettingsSection::all().iter().map(|&section| {
+    let section_row = |section: SettingsSection| {
         let is_current = section == current;
         nav_row(("sidebar-settings-section", section as usize).into())
             .text_color(text)
@@ -1683,8 +1804,27 @@ fn settings_nav(
                 cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::ShowSettingsSection(section))),
             )
             .into_any_element()
-    });
-    [back, search_field].into_iter().chain(sections).collect()
+    };
+    let mut rows = vec![back, search_field];
+    for (label, sections) in SECTION_GROUPS {
+        rows.push(section_label(label));
+        rows.extend(sections.iter().copied().map(section_row));
+    }
+    rows
+}
+
+/// The hosts of each folder, both by name, in the host list's order.
+fn group_hosts(entries: &[ServerEntrySummary]) -> BTreeMap<&str, Vec<&ServerEntrySummary>> {
+    let mut groups: BTreeMap<&str, Vec<&ServerEntrySummary>> = BTreeMap::new();
+    for entry in entries {
+        if let Some(group) = &entry.group_name {
+            groups.entry(group).or_default().push(entry);
+        }
+    }
+    for hosts in groups.values_mut() {
+        hosts.sort_by_cached_key(|e| natural_key(&host_label(e)));
+    }
+    groups
 }
 
 fn row_height(cx: &gpui::App) -> f32 {
@@ -2018,6 +2158,18 @@ mod tests {
         assert_eq!(rows.open.len(), 1);
         assert_eq!(rows.open[0].0, 0);
         assert_eq!(rows.pinned[0].1, Some((1, HostStatus::Connected)));
+    }
+
+    #[test]
+    fn folders_list_their_own_hosts_by_name() {
+        let mut entries = vec![host("web10", None), host("web2", None), host("x", None)];
+        entries.push(host("db", None));
+        for (ix, group) in [(0, "prod"), (1, "prod"), (3, "dev")] {
+            entries[ix].group_name = Some(group.to_string());
+        }
+        let groups = group_hosts(&entries);
+        assert_eq!(groups.keys().collect::<Vec<_>>(), [&"dev", &"prod"]);
+        assert_eq!(labels(&groups["prod"]), ["web2", "web10"]);
     }
 
     #[test]

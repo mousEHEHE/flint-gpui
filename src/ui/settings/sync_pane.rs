@@ -2,7 +2,7 @@
 //! is in step with the account, sign out.
 
 use gpui::prelude::*;
-use gpui::{div, Context, Entity, SharedString, Window};
+use gpui::{div, App, Context, Entity, SharedString, Window};
 use gpui_component::{
     button::Button,
     h_flex,
@@ -14,14 +14,17 @@ use uuid::Uuid;
 
 use crate::account::api::DeviceSession;
 use crate::account::{self, AccountError, Api};
+use crate::preferences::Preferences;
+use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::rems_from_px;
 use crate::ui::sync_service::{SignIn, SyncService};
 use crate::ui::VaultState;
 use crate::vault::VaultError;
 
 use super::ago;
+use super::common::{findable, row};
 use super::teams_pane::{danger_text_button, form_text, icon_button, labeled};
-use crate::ui::controls::{self, block, description_text, group, row};
+use crate::ui::controls::{self, block, description_text, group};
 
 pub struct SyncPane {
     vault_state: Entity<VaultState>,
@@ -263,6 +266,7 @@ impl SyncPane {
     /// A device; another one gets its sign-out button on hover or focus.
     fn render_device(&self, ix: usize, device: DeviceSession, cx: &mut Context<Self>) -> gpui::Div {
         let id = device.id;
+        let device_name = device.device_name.clone();
         let row_group: SharedString = format!("sync-device-{ix}").into();
         // "2026-10-11T08:15:00Z": the day is enough here.
         let day: String = device.last_seen_at.chars().take(10).collect();
@@ -314,8 +318,23 @@ impl SyncPane {
             .group_hover(row_group.clone(), |s| s.opacity(1.))
             .focus_visible(|s| s.opacity(1.))
             .when(self.signing_out.is_none(), |el| {
-                el.on_click(cx.listener(move |this, _, _, cx| {
-                    this.load_devices(Some(id), cx);
+                el.on_click(cx.listener(move |_, _, window, cx| {
+                    let question = Question {
+                        title: "Sign out this device?".into(),
+                        message: format!(
+                            "{device_name} stops syncing until someone signs in on it again. \
+                             The hosts and keys already on it stay there."
+                        )
+                        .into(),
+                        preview: None,
+                        confirm_label: "Sign out".into(),
+                        is_danger: true,
+                    };
+                    let this = cx.weak_entity();
+                    confirm_dialog::ask(question, window, cx, move |_, cx| {
+                        this.update(cx, |this, cx| this.load_devices(Some(id), cx))
+                            .ok();
+                    });
                 }))
             });
             h_flex()
@@ -351,7 +370,7 @@ impl SyncPane {
     }
 
     /// Sign out and delete account, quiet and red, at the foot of the page.
-    fn render_foot(&self, cx: &mut Context<Self>) -> gpui::Div {
+    fn render_foot(&self, login: String, cx: &mut Context<Self>) -> gpui::Div {
         let foot = h_flex()
             .mt(rems_from_px(20.))
             .min_h(rems_from_px(44.))
@@ -360,7 +379,22 @@ impl SyncPane {
             .items_center()
             .child(
                 danger_text_button("sync-sign-out", "Sign out", cx).on_click(cx.listener(
-                    |this, _, _, cx| this.service.update(cx, |service, cx| service.sign_out(cx)),
+                    move |this, _, window, cx| {
+                        let question = Question {
+                            title: format!("Sign out of @{login}?").into(),
+                            message: "This device stops syncing. To sync again, sign in with \
+                                      GitHub and your master password. Every record stays in \
+                                      this vault and in the account."
+                                .into(),
+                            preview: None,
+                            confirm_label: "Sign out".into(),
+                            is_danger: true,
+                        };
+                        let service = this.service.clone();
+                        confirm_dialog::ask(question, window, cx, move |_, cx| {
+                            service.update(cx, |service, cx| service.sign_out(cx))
+                        });
+                    },
                 )),
             )
             .child(
@@ -514,10 +548,33 @@ impl SyncPane {
 
         v_flex()
             .child(group("", vec![account.into_any_element()]))
-            .child(group("", vec![status_row.into_any_element()]))
-            .child(self.render_devices(cx))
-            .child(self.render_foot(cx))
+            .child(group(
+                "",
+                vec![
+                    findable("Sync now", status_row).into_any_element(),
+                    render_auto_apply(cx).into_any_element(),
+                ],
+            ))
+            .child(findable("Devices", self.render_devices(cx)))
+            .child(findable("Delete account", self.render_foot(login, cx)))
     }
+}
+
+/// Only drawn while signed in: without sync no other device sends settings.
+fn render_auto_apply(cx: &App) -> gpui::Div {
+    row(
+        "Apply settings from other devices automatically",
+        Some(
+            "With sync on, the theme, fonts, terminal and shortcuts follow you. Off, \
+             flint asks first."
+                .into(),
+        ),
+        controls::switch(
+            "settings-auto-apply",
+            cx.global::<Preferences>().is_settings_auto_applied,
+            |is_on, _, cx| Preferences::update(cx, |prefs| prefs.is_settings_auto_applied = is_on),
+        ),
+    )
 }
 
 /// Up to two letters for the avatar: the first of each of the first two
@@ -649,15 +706,18 @@ impl Render for SyncPane {
                     )
                     .mt(rems_from_px(2.)),
                 )
-                .child(card(
-                    v_flex()
-                        .gap(rems_from_px(8.))
-                        .child(crate::ui::lock_screen::sync_promise(cx))
-                        .children(sign_in_error)
-                        .child(controls::dialog_footer(
-                            div(),
-                            self.sign_in_button("Sign in with GitHub", cx),
-                        )),
+                .child(findable(
+                    "Sign in with GitHub",
+                    card(
+                        v_flex()
+                            .gap(rems_from_px(8.))
+                            .child(crate::ui::lock_screen::sync_promise(cx))
+                            .children(sign_in_error)
+                            .child(controls::dialog_footer(
+                                div(),
+                                self.sign_in_button("Sign in with GitHub", cx),
+                            )),
+                    ),
                 )),
 
             (false, false, Some((login, false))) => {

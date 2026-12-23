@@ -11,7 +11,10 @@ use std::path::PathBuf;
 use crate::app_discovery::{discover_apps, DiscoveredApp};
 use crate::file_associations::SharedFileAssociations;
 use crate::file_open::open_in_specific_app;
-use crate::ui::{controls, rems_from_px};
+use crate::ui::{
+    controls::{self, TabStop as _},
+    rems_from_px,
+};
 
 pub struct AppPicker {
     extension: String,
@@ -185,6 +188,7 @@ impl Render for AppPicker {
                         let name = app.name.clone();
                         h_flex()
                             .id(("app-row", i))
+                            .tab_stop_ring()
                             .flex_none()
                             .h(rems_from_px(crate::theme::row_height_compact()))
                             .px(rems_from_px(8.))

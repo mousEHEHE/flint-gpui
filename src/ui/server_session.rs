@@ -17,13 +17,13 @@ use crate::ui::rems_from_px;
 use crate::ui::server_panel::{ServerPanel, ServerPanelEvent};
 use crate::ui::servers_view::list_backdrop;
 use crate::ui::sftp_browser::{
-    BrowserEvent, PreservedFiles, RestorePaths, SftpBrowser, TransferKind,
+    BrowserEvent, PreservedFiles, ReopenedFile, RestorePaths, SftpBrowser, TransferKind,
 };
 use crate::ui::tasks_popover::TransferBatch;
 use crate::ui::terminal_view::TerminalView;
 use crate::ui::transfer_rate::TransferRate;
 use crate::ui::VaultState;
-use crate::ui::{resize_edge, ResizeEdge};
+use crate::ui::{float_chrome, resize_edge, ResizeEdge};
 use gpui::prelude::*;
 use gpui::{
     div, px, AnyElement, App, AsyncApp, BackgroundExecutor, ClipboardItem, Context, Div,
@@ -37,7 +37,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     resizable::{h_resizable, resizable_panel, v_resizable, ResizableState},
     spinner::Spinner,
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _, WindowExt as _,
+    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use zeroize::Zeroizing;
 
@@ -46,6 +46,23 @@ pub struct DisconnectedState {
     pub preserved: PreservedFiles,
     /// Why the last attempt failed, shown under the title.
     pub reason: String,
+    is_stopped_by_user: bool,
+}
+
+impl DisconnectedState {
+    /// Reconnecting would take away the note about unsaved files, and a
+    /// session the user stopped must stay stopped.
+    fn is_reconnected_after_wake(&self) -> bool {
+        self.preserved.count == 0 && !self.is_stopped_by_user
+    }
+}
+
+/// Edited files the host does not have.
+pub struct UnsentFiles {
+    pub host: String,
+    pub count: usize,
+    /// The file itself, or the folder that holds all of them.
+    pub path: PathBuf,
 }
 
 /// One tracked ad-hoc SFTP transfer (drag/drop or context-menu), listed in the
@@ -118,6 +135,9 @@ impl ForwardRuntime {
 
 pub enum ServerSessionEvent {
     StatusChanged(String),
+    Progress(String),
+    /// Something the user asked for did not work. Stays on screen until dismissed.
+    Failed(String),
     /// The shell is ready, on a first connect or a reconnect. `elapsed` is the
     /// time from the start of the connect, set only when it is worth showing
     /// (see [`shown_connect_time`]).
@@ -321,6 +341,15 @@ async fn finish_within<T>(
     }
 }
 
+/// Whether the server answers in time. Any answer, also a refused channel,
+/// means it is alive.
+pub(crate) async fn is_alive_after_wake(conn: &SshConnection, cx: &AsyncApp) -> bool {
+    let limit = cx.background_executor().timer(WAKE_PROBE_TIMEOUT);
+    finish_within(conn.open_exec("true".to_string()), limit)
+        .await
+        .is_some()
+}
+
 /// What opening the session's SFTP channels gave: the browser's channel, the
 /// prefetch one when the server allowed it, and the home folder.
 type SessionSftp = Result<(SftpHandle, Option<SftpHandle>, String), String>;
@@ -385,6 +414,7 @@ enum SessionOutcome {
 }
 
 pub(crate) const CONNECTION_CLOSED: &str = "The host closed the connection.";
+const STOPPED_BY_USER: &str = "You stopped reconnecting.";
 
 fn capitalize_first(text: &str) -> String {
     let mut chars = text.chars();
@@ -410,6 +440,85 @@ pub(crate) fn failure_message(error: &AuthError, hop: &HopIdentity) -> String {
     } else {
         reason
     }
+}
+
+/// What a low-level connect error means and what to do about it. `address` is
+/// `None` when it is not sure which machine failed.
+fn explain_connect_error(message: &str, address: Option<(&str, u16)>) -> Option<String> {
+    let text = message.to_lowercase();
+    let says = |parts: &[&str]| parts.iter().any(|part| text.contains(part));
+    // Windows words these in the system's language, so its codes count too.
+    let has_code = |codes: &[u32]| {
+        codes
+            .iter()
+            .any(|code| text.contains(&format!("(os error {code})")))
+    };
+    // The host did answer; these say enough on their own.
+    if says(&["ssh agent", "authentication timed out"]) {
+        return None;
+    }
+    let (host, on_port) = match address {
+        Some((host, port)) => (host.to_string(), format!(" on port {port}")),
+        None => ("The other side".to_string(), String::new()),
+    };
+
+    if says(&[
+        "failed to lookup address",
+        "name or service not known",
+        "nodename nor servname",
+        "name resolution",
+        "no such host",
+    ]) || has_code(&[11001, 11002, 11004])
+    {
+        let subject = match address {
+            Some((host, _)) => format!("The host name {host}"),
+            None => "The host name".to_string(),
+        };
+        return Some(format!(
+            "{subject} was not found. Check the spelling and your network or VPN."
+        ));
+    }
+    if says(&["connection refused"]) || has_code(&[61, 111, 10061]) {
+        return Some(format!(
+            "{host} refused the connection{on_port}. Check the port and that SSH is running there."
+        ));
+    }
+    if says(&["no route to host", "network is unreachable", "host is down"])
+        || has_code(&[51, 64, 65, 101, 113, 10051, 10065])
+    {
+        return Some(
+            "There is no network route to the host. Check the address and your network or VPN."
+                .to_string(),
+        );
+    }
+    if says(&["handshake timed out"]) {
+        return Some(format!(
+            "{host} accepted the connection{on_port} but did not answer as an SSH server. \
+             Check the port."
+        ));
+    }
+    if says(&["timed out", "connection timeout"]) || has_code(&[60, 110, 10060]) {
+        return Some(format!(
+            "{host} did not answer{on_port}. Check the address, the port and any firewall."
+        ));
+    }
+    if says(&[
+        "connection reset",
+        "connection closed",
+        "closed the connection",
+        "connection aborted",
+        "broken pipe",
+        "unexpected eof",
+        "early eof",
+        "disconnected",
+    ]) || has_code(&[32, 53, 54, 103, 104, 10053, 10054])
+    {
+        return Some(format!(
+            "{host} closed the connection before the session opened. Check that the port is for \
+             SSH. The host may also be busy or block this computer."
+        ));
+    }
+    None
 }
 
 /// The connect time to show, or `None` when the figure would mislead: a
@@ -492,6 +601,8 @@ async fn drive_connection(
                                 has_waited_on_user,
                                 "session ready"
                             );
+                            // A transfer retried while the link was down never got a worker.
+                            session.fail_session_transfers(CONNECTION_CLOSED, cx);
                             session.attach_sftp_when_open(sftp_open, cx);
                             session.replace_server_shells(shells, cx);
                             session.is_terminal_focus_pending = true;
@@ -678,7 +789,7 @@ pub struct ServerSession {
     /// target's, so an earlier one must outlive a later failure.
     passwords_to_save: Vec<(String, Zeroizing<String>)>,
     /// `Some(attempt)` while an automatic reconnect is in flight (drives the
-    /// "Reconnecting" overlay). `None` once connected or permanently given up.
+    /// "Reconnecting" banner). `None` once connected or permanently given up.
     pub reconnecting: Option<u32>,
     /// Cuts a reconnect backoff short. The loop waits on this alongside its
     /// timer, so a system wake retries at once instead of sitting out a delay
@@ -699,8 +810,9 @@ pub struct ServerSession {
     /// reconnect loop, which respawns from it: accepting a key mid-session
     /// updates the matching hop so later reconnects don't re-prompt.
     route: Arc<Mutex<SshRoute>>,
-    /// Edited files that changed on the host, in the order they are asked about.
-    pub pending_conflict: VecDeque<PathBuf>,
+    /// Edited files that differ from the host, in the order they are asked about.
+    /// With a `ReopenedFile` the user was opening it; without, a sync found it.
+    pub pending_conflict: VecDeque<(PathBuf, Option<ReopenedFile>)>,
     /// Active ad-hoc SFTP transfers (newest last).
     pub transfers: Vec<TransferTask>,
     /// Finished transfers, newest first, capped at [`HISTORY_CAP`].
@@ -726,6 +838,8 @@ pub struct ServerSession {
     /// Holds a clone of the connection, which stays open as long as any
     /// clone lives. Kept here so that it ends with the session.
     probe_task: Option<Task<()>>,
+    /// Checks a connected session after a system wake.
+    wake_probe: Option<Task<()>>,
     /// Opens SFTP after the shell is up and builds the browser from it.
     sftp_task: Option<Task<()>>,
     /// Why SFTP did not open on this connection. The terminal works without it.
@@ -851,6 +965,8 @@ impl ServerSession {
                     // transfer between it and this computer.
                     let Ok((has_connected, has_recovered)) = this.update(cx, |session, cx| {
                         session.sftp_task = None;
+                        // Its clone would keep a silent connection open.
+                        session.probe_task = None;
                         session.fail_open_transfers(&failure.message, cx);
                         // Only a connect that got through clears `reconnecting`.
                         (
@@ -956,6 +1072,7 @@ impl ServerSession {
             split_state_beside: cx.new(|_| ResizableState::default()),
             _connect_task: task,
             probe_task: None,
+            wake_probe: None,
             sftp_task: None,
             sftp_error: None,
             server_panel,
@@ -1043,6 +1160,7 @@ impl ServerSession {
             split_state_beside: cx.new(|_| ResizableState::default()),
             _connect_task: Task::ready(()),
             probe_task: None,
+            wake_probe: None,
             sftp_task: None,
             sftp_error: None,
             server_panel,
@@ -1060,9 +1178,11 @@ impl ServerSession {
     /// The machine just woke from sleep. A reconnect backoff that is still
     /// counting down was measured against a network that went away with the
     /// machine, so retry at once. A session that already gave up is restarted
-    /// from scratch, unless its "connection lost" modal is also telling the
-    /// user where their unsaved files went, which reconnecting would take away.
+    /// from scratch (see `is_reconnected_after_wake`), and one that looks
+    /// connected is checked.
     pub fn retry_after_wake(&mut self, cx: &mut Context<Self>) {
+        // Its connection is its own, whatever the session's does.
+        self.probe_peer_after_wake(cx);
         if self.reconnecting.is_some() {
             let _ = self.retry_now.try_send(());
             return;
@@ -1085,7 +1205,7 @@ impl ServerSession {
         if self
             .disconnected
             .as_ref()
-            .is_some_and(|state| state.preserved.count == 0)
+            .is_some_and(DisconnectedState::is_reconnected_after_wake)
         {
             tracing::info!(
                 target: "flint::ssh",
@@ -1093,13 +1213,47 @@ impl ServerSession {
                 "system wake: reconnecting a dropped session",
             );
             cx.emit(ServerSessionEvent::ReconnectRequested);
+            return;
         }
+        self.probe_after_wake(cx);
+    }
+
+    /// The link may have died in the sleep without a word: silence hands it
+    /// to the reconnect loop.
+    fn probe_after_wake(&mut self, cx: &mut Context<Self>) {
+        let has_prompt = self.host_key_prompt.is_some() || self.auth_prompt.is_some();
+        if self.is_local || !self.is_connected() || self.terminals.is_empty() || has_prompt {
+            return;
+        }
+        let Some(conn) = self.connection.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        // Replaces the probe of an earlier wake, so the full time counts from this one.
+        self.wake_probe = Some(cx.spawn(async move |this, cx| {
+            if is_alive_after_wake(&conn, cx).await {
+                return;
+            }
+            this.update(cx, |session, _| {
+                if session.connection_generation != generation {
+                    return;
+                }
+                tracing::warn!(
+                    target: "flint::ssh",
+                    host = %session.conn_info.display_name(),
+                    "system wake: the connection is silent, reconnecting",
+                );
+                // Ends `drive_connection`, which waits on these events.
+                conn.subscribe_events().close();
+            })
+            .ok();
+        }));
     }
 
     /// Type `cd <path>` into this session's shell and run it.
     fn cd_terminal_to(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some(terminal) = self.server_terminal(cx).map(|terminal| terminal.read(cx)) else {
-            cx.emit(ServerSessionEvent::StatusChanged(
+            cx.emit(ServerSessionEvent::Failed(
                 "No terminal in this session".to_string(),
             ));
             return;
@@ -1110,13 +1264,13 @@ impl ServerSession {
             .as_ref()
             .is_some_and(|snapshot| snapshot.alt_screen)
         {
-            cx.emit(ServerSessionEvent::StatusChanged(
+            cx.emit(ServerSessionEvent::Failed(
                 "Terminal is busy with a full-screen program".to_string(),
             ));
             return;
         }
         let Some(input) = crate::shell::cd_input(path) else {
-            cx.emit(ServerSessionEvent::StatusChanged(
+            cx.emit(ServerSessionEvent::Failed(
                 "Can't cd: the folder name has a control character".to_string(),
             ));
             return;
@@ -1187,6 +1341,10 @@ impl ServerSession {
         if let Some(browser) = &self.browser {
             browser.update(cx, |browser, _| browser.session_ended());
         }
+        self.fail_session_transfers(reason, cx);
+    }
+
+    fn fail_session_transfers(&mut self, reason: &str, cx: &mut Context<Self>) {
         let ids: Vec<u64> = self
             .transfers
             .iter()
@@ -1238,6 +1396,15 @@ impl ServerSession {
         }));
     }
 
+    fn retry_sftp(&mut self, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection.clone() else {
+            return;
+        };
+        let sftp_open = cx.spawn(async move |_, _| open_session_sftp(&conn).await);
+        self.attach_sftp_when_open(sftp_open, cx);
+        cx.notify();
+    }
+
     fn attach_browser(
         &mut self,
         primary: SftpHandle,
@@ -1285,18 +1452,28 @@ impl ServerSession {
             BrowserEvent::StatusChanged(msg) => {
                 cx.emit(ServerSessionEvent::StatusChanged(msg.clone()));
             }
+            BrowserEvent::Progress(msg) => {
+                cx.emit(ServerSessionEvent::Progress(msg.clone()));
+            }
             BrowserEvent::Error(msg) => {
-                cx.emit(ServerSessionEvent::StatusChanged(format!("Error: {msg}")));
+                cx.emit(ServerSessionEvent::Failed(capitalize_first(msg)));
             }
             BrowserEvent::ConflictDetected { local, .. } => {
-                if this.pending_conflict.contains(local) {
+                if this.pending_conflict.iter().any(|(file, _)| file == local) {
                     return;
                 }
-                this.pending_conflict.push_back(local.clone());
+                this.pending_conflict.push_back((local.clone(), None));
                 // Later ones wait for the dialog of the first.
                 if this.pending_conflict.len() == 1 {
                     cx.emit(ServerSessionEvent::ConflictDetected);
                 }
+            }
+            BrowserEvent::ReopenQuestion { local, reopened } => {
+                this.pending_conflict.retain(|(file, _)| file != local);
+                this.pending_conflict
+                    .push_back((local.clone(), reopened.clone()));
+                // Always: the user waits for it, and an earlier dialog may be gone.
+                cx.emit(ServerSessionEvent::ConflictDetected);
             }
             BrowserEvent::TransferConflict => {
                 cx.emit(ServerSessionEvent::TransferConflict);
@@ -1422,10 +1599,32 @@ impl ServerSession {
                 host: self.conn_info.display_name().to_string(),
                 preserved,
                 reason: failure.message,
+                is_stopped_by_user: false,
             });
         }
         cx.emit(ServerSessionEvent::ConnectionStateChanged);
         cx.notify();
+    }
+
+    /// The user pressed Stop on the "Reconnecting" banner.
+    fn stop_reconnecting(&mut self, cx: &mut Context<Self>) {
+        // A late click: the session is connected again.
+        if self.reconnecting.is_none() {
+            return;
+        }
+        // Drops the loop and the connection it is trying.
+        self._connect_task = Task::ready(());
+        self.fail_open_transfers(STOPPED_BY_USER, cx);
+        let failure = ConnectFailure {
+            entry_id: self.server_id.clone(),
+            message: STOPPED_BY_USER.to_string(),
+            is_password_rejected: false,
+            is_transient: false,
+        };
+        self.give_up(failure, cx);
+        if let Some(state) = &mut self.disconnected {
+            state.is_stopped_by_user = true;
+        }
     }
 
     /// Leave the error card and let the parked reconnect loop try again with
@@ -1488,7 +1687,7 @@ impl ServerSession {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("New password")
+                .placeholder("Password")
         });
         cx.subscribe(&input, |this, _input, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -1560,7 +1759,7 @@ impl ServerSession {
         // popover may well be closed.
         if let Some(reason) = forward.failure() {
             let message = format!("Port forward '{}' stopped: {reason}", forward.name);
-            cx.emit(ServerSessionEvent::StatusChanged(message));
+            cx.emit(ServerSessionEvent::Failed(message));
         }
         cx.notify();
     }
@@ -1784,7 +1983,8 @@ impl ServerSession {
     /// The conflict about `local` was answered. Returns false when it was not
     /// the one being asked about, so a late answer does nothing.
     pub fn conflict_resolved(&mut self, local: &Path, cx: &mut Context<Self>) -> bool {
-        if self.pending_conflict.front().map(PathBuf::as_path) != Some(local) {
+        let asked = self.pending_conflict.front();
+        if asked.is_none_or(|(file, _)| file != local) {
             return false;
         }
         self.pending_conflict.pop_front();
@@ -1792,6 +1992,27 @@ impl ServerSession {
             cx.emit(ServerSessionEvent::ConflictDetected);
         }
         true
+    }
+
+    /// Edited files that were not uploaded to the host.
+    pub fn unsent_edits(&self, cx: &App) -> usize {
+        self.browser
+            .as_ref()
+            .map_or(0, |browser| browser.read(cx).unsent_edits())
+    }
+
+    /// The same files, or those kept when the connection was lost.
+    pub fn unsent_files(&self, cx: &App) -> Option<UnsentFiles> {
+        let kept = self.disconnected.as_ref().map(|state| &state.preserved);
+        let (count, path) = match kept {
+            Some(kept) => (kept.count, kept.cache_root.clone()),
+            None => self.browser.as_ref()?.read(cx).unsent_location()?,
+        };
+        (count > 0).then(|| UnsentFiles {
+            host: self.conn_info.display_name().to_string(),
+            count,
+            path,
+        })
     }
 
     pub fn cleanup_before_close(&mut self, cx: &mut Context<Self>) {
@@ -1902,7 +2123,84 @@ impl ServerSession {
     }
 }
 
+/// The error as it came, under its explanation.
+fn original_error(message: &str) -> Div {
+    div()
+        .font_family(flint_theme::mono_font())
+        .text_size(rems_from_px(11.))
+        .text_color(flint_theme::text_dim())
+        .child(message.to_string())
+}
+
 impl ServerSession {
+    fn explain_failure(&self, message: &str) -> Option<String> {
+        // Behind a jump host or a proxy, another machine may be the one that failed.
+        let is_direct = {
+            let route = self.route.lock().expect("route mutex");
+            route.jumps.is_empty() && route.proxy.is_none()
+        };
+        let address = is_direct.then_some((self.conn_info.host.as_str(), self.conn_info.port));
+        explain_connect_error(message, address)
+    }
+
+    /// Floats over the panes, so their output stays readable while the link is down.
+    fn render_reconnect_banner(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        let attempt = self.reconnecting?;
+        let theme = cx.theme();
+        let host = self.conn_info.display_name();
+        let banner = float_chrome(h_flex())
+            .occlude()
+            .max_w_full()
+            .px(rems_from_px(12.))
+            .py(rems_from_px(8.))
+            .gap(rems_from_px(8.))
+            .items_center()
+            .text_size(rems_from_px(12.))
+            .child(Spinner::new())
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_semibold()
+                    .text_color(theme.foreground)
+                    .child(format!("Reconnecting to {host}\u{2026}")),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("Attempt {attempt} of {MAX_RECONNECT_ATTEMPTS}")),
+            )
+            .child(
+                Button::new("reconnect-now")
+                    .small()
+                    .flex_none()
+                    .child("Try now")
+                    .on_click(cx.listener(|this, _, _, _| {
+                        let _ = this.retry_now.try_send(());
+                    })),
+            )
+            .child(
+                Button::new("reconnect-stop")
+                    .small()
+                    .flex_none()
+                    .ghost()
+                    .child("Stop")
+                    .on_click(cx.listener(|this, _, _, cx| this.stop_reconnecting(cx))),
+            );
+        Some(
+            h_flex()
+                .absolute()
+                .top(rems_from_px(8.))
+                .left_0()
+                .right_0()
+                .px(rems_from_px(8.))
+                .justify_center()
+                .child(banner)
+                .into_any_element(),
+        )
+    }
+
     /// The whole tab for a session that never connected: what went wrong and
     /// what to do about it. A rejected password can be retyped in place.
     fn render_connect_failure(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1921,25 +2219,56 @@ impl ServerSession {
             .as_ref()
             .filter(|_| failure.is_password_rejected);
 
+        let is_password_missing = password_input.is_some()
+            && is_hop_password_empty(&self.route.lock().expect("route mutex"), &failure.entry_id);
+        let title = if is_password_missing {
+            "Enter the password".to_string()
+        } else {
+            format!("Could not connect to {}", self.conn_info.display_name())
+        };
+
+        let explanation = if is_password_missing {
+            Some(format!(
+                "No password is saved for {}@{}.",
+                hop.username, hop.host
+            ))
+        } else {
+            self.explain_failure(&message)
+        };
+        let original =
+            (explanation.is_some() && !is_password_missing).then(|| original_error(&message));
+
         // Fixed width, not max_w: same wrapped-text problem as the host-key
         // card below.
         let mut card = state_card(380.)
             .child(
-                div()
-                    .text_size(rems_from_px(13.))
-                    .font_semibold()
-                    .text_color(theme.danger)
-                    .child(format!(
-                        "Could not connect to {}",
-                        self.conn_info.display_name()
-                    )),
+                h_flex()
+                    .gap(rems_from_px(6.))
+                    .items_start()
+                    .children((!is_password_missing).then(|| {
+                        Icon::new(IconName::TriangleAlert)
+                            .size(rems_from_px(14.))
+                            .mt(rems_from_px(2.))
+                            .flex_none()
+                            .text_color(theme.danger)
+                    }))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(rems_from_px(13.))
+                            .font_semibold()
+                            .text_color(theme.foreground)
+                            .child(title),
+                    ),
             )
             .child(
                 div()
                     .text_size(rems_from_px(12.))
                     .text_color(theme.muted_foreground)
-                    .child(message.clone()),
-            );
+                    .child(explanation.unwrap_or_else(|| message.clone())),
+            )
+            .children(original);
 
         if let Some(input) = password_input {
             card = card.child(Input::new(input).small()).child(
@@ -1959,6 +2288,7 @@ impl ServerSession {
                     .child(
                         Button::new("connect-failure-password")
                             .small()
+                            .primary()
                             .child("Connect")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.submit_password(cx);
@@ -2004,6 +2334,7 @@ impl ServerSession {
             actions = actions.child(
                 Button::new("connect-failure-retry")
                     .small()
+                    .primary()
                     .child("Retry")
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(ServerSessionEvent::ReconnectRequested);
@@ -2321,6 +2652,15 @@ pub(crate) fn set_hop_password(
     true
 }
 
+/// The hop signs in with a password and none is saved: the server saw an
+/// empty one, so there is nothing to call rejected.
+fn is_hop_password_empty(route: &SshRoute, entry_id: &str) -> bool {
+    route.hops().any(|hop| {
+        hop.entry_id == entry_id
+            && matches!(&hop.credential, AuthCredential::Password(password) if password.is_empty())
+    })
+}
+
 /// Two specs describe the same tunnel: only the display name or the
 /// auto-start flag may differ.
 fn is_same_route(a: &ForwardSpec, b: &ForwardSpec) -> bool {
@@ -2338,6 +2678,10 @@ const HISTORY_CAP: usize = 8;
 
 /// How long the OS probe and the history fetch may each take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Long on purpose: Wi-Fi may need time to come back after a wake, and ending
+/// a healthy session loses the user's shell.
+const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// How many times to silently retry a dropped connection before giving up and
 /// showing the permanent "connection lost" modal.
@@ -2358,7 +2702,7 @@ impl ServerSession {
     }
 
     /// The browser, or while SFTP is opening or after it failed, why it is not there.
-    fn render_files(&self, cx: &App) -> AnyElement {
+    fn render_files(&self, cx: &Context<Self>) -> AnyElement {
         if let (Some(browser), None) = (&self.browser, &self.sftp_error) {
             return browser
                 .clone()
@@ -2374,7 +2718,12 @@ impl ServerSession {
             .text_sm()
             .text_color(muted)
             .map(|el| match &self.sftp_error {
-                Some(message) => el.child(message.clone()),
+                Some(message) => el.child(message.clone()).child(
+                    Button::new("sftp-retry")
+                        .small()
+                        .child("Try again")
+                        .on_click(cx.listener(|this, _, _, cx| this.retry_sftp(cx))),
+                ),
                 None => el
                     .child(Spinner::new().color(muted))
                     .child("Opening SFTP\u{2026}"),
@@ -2436,7 +2785,7 @@ impl Render for ServerSession {
             // The initial sizes only set the ratio: the panels are scaled to
             // fill whatever room there is. With the file panes hidden the
             // terminal is the whole tab.
-            let ui_scale = crate::theme::ui_scale(cx);
+            let ui_scale = crate::theme::rem_scale(cx);
             let panes = if self.is_sftp_hidden {
                 terminal_block.into_any_element()
             } else {
@@ -2482,6 +2831,7 @@ impl Render for ServerSession {
                 ))
                 .child(
                     h_flex()
+                        .relative()
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
@@ -2492,7 +2842,7 @@ impl Render for ServerSession {
                             // The panel ends at the row's right edge.
                             let width = (event.bounds.right() - event.event.position.x).min(
                                 event.bounds.size.width
-                                    - px(MIN_TERMINAL_WIDTH) * crate::theme::ui_scale(cx),
+                                    - px(MIN_TERMINAL_WIDTH) * crate::theme::rem_scale(cx),
                             );
                             ResizeEdge::ServerPanel.set_width(f32::from(width), cx);
                             cx.notify();
@@ -2505,7 +2855,8 @@ impl Render for ServerSession {
                                 .overflow_hidden()
                                 .child(panes),
                         )
-                        .children(server_panel),
+                        .children(server_panel)
+                        .children(self.render_reconnect_banner(cx)),
                 )
                 .children(
                     self.render_status_bar(cx)
@@ -2514,7 +2865,12 @@ impl Render for ServerSession {
 
             if let Some(ref info) = self.disconnected {
                 let host = info.host.clone();
-                let reason = info.reason.clone();
+                // Written for a session that was open, unlike the explanation.
+                let explanation = (info.reason != CONNECTION_CLOSED)
+                    .then(|| self.explain_failure(&info.reason))
+                    .flatten();
+                let original = explanation.is_some().then(|| original_error(&info.reason));
+                let reason = explanation.unwrap_or_else(|| info.reason.clone());
                 let preserved_count = info.preserved.count;
                 let cache_path = info.preserved.cache_root.to_string_lossy().into_owned();
                 div()
@@ -2537,6 +2893,7 @@ impl Render for ServerSession {
                                         .text_color(theme.muted_foreground)
                                         .child(reason),
                                 )
+                                .children(original)
                                 .when(preserved_count > 0, |el| {
                                     el.child(
                                         div()
@@ -2569,41 +2926,6 @@ impl Render for ServerSession {
                                                     cx.emit(ServerSessionEvent::ReconnectRequested);
                                                 })),
                                         ),
-                                ),
-                        ),
-                    )
-                    .into_any_element()
-            } else if let Some(attempt) = self.reconnecting {
-                // Transient drop: dim the (frozen) content and show a spinner while
-                // the reconnect loop retries in the background.
-                let host = self.conn_info.display_name().to_string();
-                div()
-                    .relative()
-                    .size_full()
-                    .child(split)
-                    .child(
-                        modal_overlay(theme.overlay).child(
-                            state_card(380.)
-                                .child(
-                                    h_flex()
-                                        .gap(rems_from_px(8.))
-                                        .items_center()
-                                        .child(Spinner::new())
-                                        .child(
-                                            div()
-                                                .text_color(theme.foreground)
-                                                .text_size(rems_from_px(13.))
-                                                .font_semibold()
-                                                .child(format!("Reconnecting to {host}…")),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(rems_from_px(12.))
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!(
-                                            "Attempt {attempt} of {MAX_RECONNECT_ATTEMPTS}"
-                                        )),
                                 ),
                         ),
                     )
@@ -2713,6 +3035,48 @@ mod tests {
     }
 
     #[test]
+    fn connect_errors_are_explained_on_every_system() {
+        let explain = |message: &str| {
+            explain_connect_error(message, Some(("web.example", 2299))).unwrap_or_default()
+        };
+        for (message, expected) in [
+            ("Connection refused (os error 61)", "refused"),
+            ("Connection refused (os error 111)", "refused"),
+            ("Verbindung verweigert (os error 10061)", "refused"),
+            ("Timed out after 10s", "did not answer on port 2299"),
+            ("Operation timed out (os error 60)", "did not answer"),
+            ("(os error 10060)", "did not answer"),
+            (
+                "Failed to lookup address information: nodename nor servname provided",
+                "web.example was not found",
+            ),
+            ("No such host is known. (os error 11001)", "was not found"),
+            ("No route to host (os error 65)", "no network route"),
+            ("Network is unreachable (os error 101)", "no network route"),
+            ("Connection reset by peer (os error 104)", "closed"),
+            (CONNECTION_CLOSED, "closed"),
+            ("SSH handshake timed out after 30s", "as an SSH server"),
+        ] {
+            let sentence = explain(message);
+            assert!(sentence.contains(expected), "{message}: {sentence}");
+        }
+        for message in [
+            "Password rejected for root@web",
+            "SSH agent unavailable: Connection refused (os error 61)",
+            "Authentication timed out after 30s",
+            "No common key algorithm",
+        ] {
+            assert_eq!(explain(message), "", "{message}");
+        }
+    }
+
+    #[test]
+    fn an_error_behind_a_jump_host_or_proxy_names_no_address() {
+        let sentence = explain_connect_error("SOCKS5 proxy: connection refused", None).unwrap();
+        assert!(sentence.starts_with("The other side refused the connection."));
+    }
+
+    #[test]
     fn failure_message_drops_the_prefix_the_title_already_shows() {
         let error = AuthError::ConnectionFailed("connection refused".to_string());
         assert_eq!(
@@ -2796,6 +3160,25 @@ mod tests {
     }
 
     #[test]
+    fn a_wake_leaves_a_stopped_session_and_unsaved_files_alone() {
+        let is_reconnected = |count, is_stopped_by_user| {
+            DisconnectedState {
+                host: "web".to_string(),
+                preserved: PreservedFiles {
+                    count,
+                    cache_root: PathBuf::new(),
+                },
+                reason: String::new(),
+                is_stopped_by_user,
+            }
+            .is_reconnected_after_wake()
+        };
+        assert!(is_reconnected(0, false));
+        assert!(!is_reconnected(0, true));
+        assert!(!is_reconnected(1, false));
+    }
+
+    #[test]
     fn capitalize_first_handles_empty_and_non_ascii() {
         assert_eq!(capitalize_first(""), "");
         assert_eq!(capitalize_first("échec"), "Échec");
@@ -2818,5 +3201,10 @@ mod tests {
             AuthCredential::Password(p) if p.as_str() == "s3cret"
         ));
         assert!(matches!(route.target.credential, AuthCredential::Agent));
+
+        assert!(!is_hop_password_empty(&route, "bastion"));
+        assert!(!is_hop_password_empty(&route, "db"));
+        set_hop_password(&mut route, "db", &Zeroizing::new(String::new()));
+        assert!(is_hop_password_empty(&route, "db"));
     }
 }

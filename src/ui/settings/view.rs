@@ -2,7 +2,8 @@ use std::path::PathBuf;
 
 use gpui::prelude::*;
 use gpui::{
-    actions, div, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding, Window,
+    actions, div, App, Context, Entity, EventEmitter, FocusHandle, Focusable, KeyBinding,
+    ScrollHandle, Task, Window,
 };
 use gpui_component::{
     input::{InputEvent, InputState, TextareaState},
@@ -11,8 +12,10 @@ use gpui_component::{
     slider::SliderState,
 };
 use uuid::Uuid;
+use zeroize::Zeroizing;
 
 use crate::preferences::{Pane, Preferences, DEFAULT_EDITOR_COMMAND};
+use crate::ui::confirm_dialog;
 use crate::ui::sync_service::SyncService;
 use crate::ui::update_service::UpdateService;
 use crate::ui::VaultState;
@@ -23,6 +26,7 @@ pub(crate) use super::common::back_button;
 use super::common::column_page;
 use super::keys::PemSource;
 use super::proxy::ProxyEditorMode;
+use super::search;
 use super::shortcuts_pane::ShortcutsPane;
 use super::snippets::SnippetEditMode;
 use super::sync_pane::SyncPane;
@@ -85,11 +89,13 @@ pub enum SettingsViewEvent {
 
 #[derive(Clone, Copy)]
 pub(super) enum SettingsMode {
-    Vault,
+    Appearance,
+    SidebarPanels,
+    Terminal,
+    Files,
+    Security,
     Sync,
     Teams,
-    Appearance,
-    Terminal,
     Shortcuts,
     KeysList,
     AddKey,
@@ -104,6 +110,10 @@ pub struct SettingsView {
     pub(super) vault_state: Entity<VaultState>,
     pub(super) active_section: SettingsSection,
     pub(super) mode: SettingsMode,
+    /// Of the page on screen; a new one for each page, so it opens at its top.
+    pub(super) page_scroll: ScrollHandle,
+    /// Redraws once the row found by the search is no longer highlighted.
+    highlight_task: Option<Task<()>>,
     // keys list and detail
     pub(super) selected_key_id: Option<Uuid>,
     pub(super) key_search: Entity<InputState>,
@@ -117,6 +127,8 @@ pub struct SettingsView {
     /// shown and required.
     pub(super) add_encrypted: bool,
     pub(super) add_error: Option<String>,
+    /// What the open snippet or proxy editor started with.
+    pub(super) initial_editor: Option<Vec<Zeroizing<String>>>,
     // snippet editor
     pub(super) editing_snippet_id: Option<Uuid>,
     pub(super) edit_name: Entity<InputState>,
@@ -150,11 +162,14 @@ pub struct SettingsView {
     pub(super) terminal_font_select: ListSelect,
     /// One slider per pane under "Adjust panes separately".
     pub(super) pane_sliders: Vec<(Pane, Entity<SliderState>)>,
-    pub(super) is_pane_translucency_open: bool,
+    /// The pages whose "Advanced" rows are shown.
+    pub(super) open_advanced: Vec<SettingsSection>,
     /// The theme grids show every theme, not just the first few.
     pub(super) is_every_theme_shown: bool,
     /// How the last settings export or import ended.
     pub(super) settings_file_note: Option<Result<String, String>>,
+    /// How the last theme import, copy or share ended.
+    pub(super) theme_file_note: Option<Result<String, String>>,
 }
 
 impl EventEmitter<SettingsViewEvent> for SettingsView {}
@@ -259,8 +274,10 @@ impl SettingsView {
         Self {
             focus_handle,
             vault_state,
-            active_section: SettingsSection::Vault,
-            mode: SettingsMode::Vault,
+            active_section: SettingsSection::Appearance,
+            mode: SettingsMode::Appearance,
+            page_scroll: ScrollHandle::new(),
+            highlight_task: None,
             selected_key_id: None,
             key_search,
             add_name: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Production key")),
@@ -270,6 +287,7 @@ impl SettingsView {
             add_passphrase: cx.new(|cx| InputState::new(window, cx).masked(true)),
             add_encrypted: false,
             add_error: None,
+            initial_editor: None,
             editing_snippet_id: None,
             edit_name: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Restart nginx")),
             edit_description: cx
@@ -298,14 +316,64 @@ impl SettingsView {
             data_font_select,
             terminal_font_select,
             pane_sliders,
-            is_pane_translucency_open: false,
+            open_advanced: Vec::new(),
             is_every_theme_shown: false,
             settings_file_note: None,
+            theme_file_note: None,
         }
     }
 
     pub fn active_section(&self) -> SettingsSection {
         self.active_section
+    }
+
+    /// The fields of the snippet or proxy editor on screen.
+    pub(super) fn editor_values(&self, cx: &App) -> Option<Vec<Zeroizing<String>>> {
+        let text = |value: gpui::SharedString| Zeroizing::new(value.to_string());
+        let is_snippet_open =
+            self.creating_snippet || self.snippet_view_mode == SnippetEditMode::Edit;
+        match self.mode {
+            SettingsMode::SnippetsList if is_snippet_open => Some(vec![
+                text(self.edit_name.read(cx).value()),
+                text(self.edit_description.read(cx).value()),
+                text(self.edit_content.read(cx).value()),
+            ]),
+            SettingsMode::ProxyEditor => Some(vec![
+                text(self.proxy_kind.display_label().into()),
+                text(self.proxy_name.read(cx).value()),
+                text(self.proxy_host.read(cx).value()),
+                text(self.proxy_port.read(cx).value()),
+                text(self.proxy_user.read(cx).value()),
+                text(self.proxy_pass.read(cx).value()),
+            ]),
+            _ => None,
+        }
+    }
+
+    /// A snippet or proxy is half-written. The key form does not count: it is
+    /// dropped on purpose, see `clear_editors`.
+    pub fn has_unsaved_changes(&self, cx: &App) -> bool {
+        has_edits(
+            self.initial_editor.as_deref(),
+            self.editor_values(cx).as_deref(),
+        )
+    }
+
+    /// Run `action`, which drops the open editor, after a question when it
+    /// has unsaved changes.
+    pub(super) fn leave_editor_for(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        let has_changes = self.has_unsaved_changes(cx);
+        let message = if matches!(self.mode, SettingsMode::ProxyEditor) {
+            "This proxy has changes that are not saved. They will be lost."
+        } else {
+            "This snippet has changes that are not saved. They will be lost."
+        };
+        confirm_dialog::ask_to_discard(self, has_changes, message, window, cx, action);
     }
 
     pub fn show_section(
@@ -314,14 +382,46 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let found_row = search::take_requested_row(cx);
+        // The page it is already on keeps its open snippet.
+        if section == SettingsSection::Snippets && section == self.active_section {
+            self.open_section(section, found_row, window, cx);
+            return;
+        }
+        self.leave_editor_for(window, cx, move |this, window, cx| {
+            this.open_section(section, found_row, window, cx)
+        });
+    }
+
+    fn open_section(
+        &mut self,
+        section: SettingsSection,
+        found_row: Option<&'static str>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if section != self.active_section {
             self.clear_editors(window, cx);
+            self.page_scroll = ScrollHandle::new();
         }
+        let is_folded = found_row.is_some_and(|label| search::is_advanced(section, label));
+        if is_folded && !self.open_advanced.contains(&section) {
+            self.open_advanced.push(section);
+        }
+        search::highlight_row(found_row, self.page_scroll.clone(), cx);
+        self.highlight_task = found_row.map(|_| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(search::HIGHLIGHT_TIME).await;
+                this.update(cx, |_, cx| cx.notify()).ok();
+            })
+        });
         self.active_section = section;
         self.shortcuts_pane
             .update(cx, |pane, cx| pane.stop_recording(cx));
         self.mode = match section {
-            SettingsSection::Vault => SettingsMode::Vault,
+            SettingsSection::SidebarPanels => SettingsMode::SidebarPanels,
+            SettingsSection::Files => SettingsMode::Files,
+            SettingsSection::Security => SettingsMode::Security,
             SettingsSection::Sync => SettingsMode::Sync,
             SettingsSection::Teams => SettingsMode::Teams,
             SettingsSection::Appearance => SettingsMode::Appearance,
@@ -368,7 +468,13 @@ impl SettingsView {
         self.editing_snippet_id = None;
         self.snippet_view_mode = SnippetEditMode::View;
         self.proxy_error = None;
+        self.initial_editor = None;
     }
+}
+
+/// `current` is `None` while no editor is open.
+fn has_edits(initial: Option<&[Zeroizing<String>]>, current: Option<&[Zeroizing<String>]>) -> bool {
+    current.is_some() && current != initial
 }
 
 pub(crate) fn terminal_font_select_state<V: 'static>(
@@ -408,21 +514,37 @@ fn font_select_state<V: 'static>(
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let scroll = self.page_scroll.clone();
         let body: gpui::AnyElement = match self.mode {
-            SettingsMode::Vault => column_page("vault-page", "Vault", self.vault_pane.clone()),
-            SettingsMode::Sync => column_page("sync-page", "Sync", self.sync_pane.clone()),
-            SettingsMode::Teams => column_page("teams-page", "Teams", self.teams_pane.clone()),
+            SettingsMode::Security => column_page(
+                "security-page",
+                "Security",
+                &scroll,
+                self.vault_pane.clone(),
+            ),
+            SettingsMode::Sync => column_page("sync-page", "Sync", &scroll, self.sync_pane.clone()),
+            SettingsMode::Teams => {
+                column_page("teams-page", "Teams", &scroll, self.teams_pane.clone())
+            }
+            SettingsMode::SidebarPanels => {
+                let content = self.render_sidebar_panels(cx);
+                column_page("sidebar-panels-page", "Sidebar & panels", &scroll, content)
+            }
+            SettingsMode::Files => {
+                let content = self.render_files(cx);
+                column_page("files-page", "Files", &scroll, content)
+            }
             SettingsMode::Appearance => {
                 let content = self.render_appearance(window, cx);
-                column_page("appearance-page", "Appearance", content)
+                column_page("appearance-page", "Appearance", &scroll, content)
             }
             SettingsMode::Terminal => {
                 let content = self.render_terminal(window, cx);
-                column_page("terminal-page", "Terminal", content)
+                column_page("terminal-page", "Terminal", &scroll, content)
             }
             SettingsMode::About => {
                 let content = self.render_about(cx);
-                column_page("about-page", "About", content)
+                column_page("about-page", "About", &scroll, content)
             }
             SettingsMode::ProxyList => self.render_proxy(cx).into_any_element(),
             SettingsMode::ProxyEditor => self.render_proxy_editor(cx).into_any_element(),
@@ -440,5 +562,20 @@ impl Render for SettingsView {
                 cx.emit(SettingsViewEvent::Close);
             }))
             .child(body)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_an_open_editor_with_other_text_has_edits() {
+        let text = |value: &str| vec![Zeroizing::new(value.to_string())];
+        let (old, new) = (text("uptime"), text("uptime -p"));
+        assert!(!has_edits(None, None));
+        assert!(!has_edits(Some(&old), None));
+        assert!(!has_edits(Some(&old), Some(&old)));
+        assert!(has_edits(Some(&old), Some(&new)));
     }
 }

@@ -3,6 +3,7 @@ use gpui::{div, px, App, ClickEvent, Div, ElementId, Stateful, Window, WindowCon
 use gpui_component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, IconName};
 
 use crate::preferences::Preferences;
+use crate::ui::controls::TabStop as _;
 use crate::ui::update_service::{Download, UpdateService};
 use crate::ui::{keymap, rems_from_px, shortcut_hints};
 
@@ -97,7 +98,9 @@ pub fn window_controls(window: &Window) -> Div {
     let (minimize, maximize, close) = (
         minimize.on_click(|_, window, _| window.minimize_window()),
         maximize.on_click(|_, window, _| window.zoom_window()),
-        close.on_click(|_, _, cx| cx.quit()),
+        close.on_click(|_, window, cx| {
+            window.dispatch_action(Box::new(crate::ui::app_view::Quit), cx)
+        }),
     );
 
     h_flex()
@@ -169,6 +172,7 @@ fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
     let text = cx.theme().foreground;
     div()
         .id("titlebar-sidebar-toggle")
+        .tab_button()
         .flex_none()
         .h(rems_from_px(24.))
         .min_w(rems_from_px(24.))
@@ -216,6 +220,7 @@ pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
     });
     h_flex()
         .id("titlebar-palette-trigger")
+        .tab_button()
         .h(rems_from_px(28.))
         .min_w(rems_from_px(160.))
         .pl(rems_from_px(10.))
@@ -286,6 +291,7 @@ pub fn update_mark(cx: &App, on_click: ClickHandler) -> Option<Stateful<Div>> {
     Some(
         h_flex()
             .id("titlebar-update")
+            .tab_button()
             .flex_none()
             .relative()
             .overflow_hidden()

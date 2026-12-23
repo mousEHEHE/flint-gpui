@@ -12,7 +12,7 @@ use gpui_component::{
 use crate::ui::keymap::{self, Clash, Command, Group, COMMANDS};
 use crate::ui::rems_from_px;
 
-use crate::ui::controls;
+use crate::ui::controls::{self, TabStop as _};
 
 /// A recorded chord that is already taken, waiting for Replace or Cancel.
 struct Conflict {
@@ -180,6 +180,7 @@ impl ShortcutsPane {
         let id = command.id;
         let keys = div()
             .id(gpui::SharedString::from(format!("shortcut-keys-{id}")))
+            .tab_stop_ring()
             .flex_none()
             .flex()
             .items_center()

@@ -15,12 +15,14 @@ use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::account::team::Roster;
-use crate::ui::controls::{self, block, group};
+use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::controls::{self, block, group, TabStop as _};
 use crate::ui::rems_from_px;
 use crate::ui::sync_service::{SyncService, TeamAction};
 use crate::ui::VaultState;
 
 use super::ago;
+use super::common::findable;
 
 /// Signed out, the pane only points at Sync; the settings view switches there.
 pub struct OpenSync;
@@ -223,6 +225,29 @@ fn member_name(login: Option<&String>) -> String {
         Some(login) => format!("@{login}"),
         None => "someone who left".to_string(),
     }
+}
+
+/// The title and text of the question before a removal. Those who left go
+/// together, so `count` may be more than the row that was clicked.
+fn removal_question(login: &str, team: &str, has_left: bool, count: usize) -> (String, String) {
+    if !has_left {
+        return (
+            format!("Remove {login}?"),
+            format!(
+                "{login} gets no more changes from {team}, but keeps the hosts and keys \
+                 they already had, as personal copies."
+            ),
+        );
+    }
+    let who = if count == 1 {
+        "1 person who left".to_string()
+    } else {
+        format!("{count} people who left")
+    };
+    (
+        format!("Remove {who}?"),
+        format!("This takes {who} off the member list of {team}."),
+    )
 }
 
 /// "1 host", "3 hosts".
@@ -582,11 +607,14 @@ impl TeamsPane {
         let mut parts = Vec::new();
         if !team.is_plain {
             parts.push(
-                div()
-                    .px(rems_from_px(14.))
-                    .py(rems_from_px(6.))
-                    .child(form_text("Vaults"))
-                    .into_any_element(),
+                findable(
+                    "Team vaults",
+                    div()
+                        .px(rems_from_px(14.))
+                        .py(rems_from_px(6.))
+                        .child(form_text("Vaults")),
+                )
+                .into_any_element(),
             );
         }
         for vault in &team.vaults {
@@ -745,6 +773,7 @@ impl TeamsPane {
             list = list.child(
                 inset_list_row()
                     .id(SharedString::from(format!("host-{vault_id}-{host_id}")))
+                    .tab_stop_ring()
                     .cursor_pointer()
                     .hover(|style| style.bg(crate::theme::row_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -796,6 +825,7 @@ impl TeamsPane {
                 row = row.child(form_text(format!("{role}, always")));
             } else {
                 row = row
+                    .tab_stop_ring()
                     .cursor_pointer()
                     .hover(|style| style.bg(crate::theme::row_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1072,7 +1102,7 @@ impl TeamsPane {
                     .size(rems_from_px(13.))
                     .text_color(crate::theme::text_dim()),
             )
-            .child(line_text(login))
+            .child(line_text(login.clone()))
             .child(form_text(member_role.clone()))
             .when(is_me, |el| el.child(form_text("you")))
             .child(div().flex_1());
@@ -1114,22 +1144,36 @@ impl TeamsPane {
         if team.is_manager && !is_me && !is_owner_row {
             let id = SharedString::from(format!("remove-{team_id}-{user_id}"));
             // The server refuses a roster that keeps anyone who left, so they go together.
-            let user_ids = if team.left.contains(&user_id) {
+            let has_left = team.left.contains(&user_id);
+            let user_ids = if has_left {
                 team.left.clone()
             } else {
                 vec![user_id]
             };
+            let (title, message) = removal_question(&login, &team.name, has_left, user_ids.len());
             row = row.child(
                 icon_button(id.clone(), trash_icon(), "Remove")
                     .text_color(cx.theme().danger)
                     .loading(self.is_spinning(&id, cx))
                     .disabled(is_busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let action = TeamAction::Remove {
-                            team_id,
-                            user_ids: user_ids.clone(),
+                    .on_click(cx.listener(move |_, _, window, cx| {
+                        let question = Question {
+                            title: title.clone().into(),
+                            message: message.clone().into(),
+                            preview: None,
+                            confirm_label: "Remove".into(),
+                            is_danger: true,
                         };
-                        this.run(id.clone(), action, None, cx);
+                        let (id, user_ids) = (id.clone(), user_ids.clone());
+                        let this = cx.weak_entity();
+                        confirm_dialog::ask(question, window, cx, move |_, cx| {
+                            let action = TeamAction::Remove {
+                                team_id,
+                                user_ids: user_ids.clone(),
+                            };
+                            this.update(cx, |this, cx| this.run(id.clone(), action, None, cx))
+                                .ok();
+                        });
                     })),
             );
         }
@@ -1214,6 +1258,7 @@ impl TeamsPane {
         let mut rows = Vec::new();
         for (invite_id, link) in team.invite_links.clone() {
             let id = SharedString::from(format!("revoke-{invite_id}"));
+            let team_name = team.name.clone();
             let copy = icon_button(
                 SharedString::from(format!("copy-{invite_id}")),
                 Icon::empty().path("icons/clipboard-copy.svg"),
@@ -1228,9 +1273,24 @@ impl TeamsPane {
             let revoke = icon_button(id.clone(), Icon::empty().path("icons/x.svg"), "Revoke")
                 .loading(self.is_spinning(&id, cx))
                 .disabled(is_busy)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let action = TeamAction::Revoke { team_id, invite_id };
-                    this.run(id.clone(), action, None, cx);
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    let question = Question {
+                        title: "Revoke invite link?".into(),
+                        message: format!(
+                            "The link to {team_name} stops working for everyone you sent it to."
+                        )
+                        .into(),
+                        preview: None,
+                        confirm_label: "Revoke".into(),
+                        is_danger: true,
+                    };
+                    let id = id.clone();
+                    let this = cx.weak_entity();
+                    confirm_dialog::ask(question, window, cx, move |_, cx| {
+                        let action = TeamAction::Revoke { team_id, invite_id };
+                        this.update(cx, |this, cx| this.run(id.clone(), action, None, cx))
+                            .ok();
+                    });
                 }));
             rows.push(
                 list_row()
@@ -1408,7 +1468,10 @@ impl Render for TeamsPane {
         for team in &teams {
             pane = pane.child(self.render_team(team, cx));
         }
-        pane.child(self.render_create_or_join(cx))
+        pane.child(findable(
+            "Create or join a team",
+            self.render_create_or_join(cx),
+        ))
     }
 }
 
@@ -1466,6 +1529,14 @@ mod tests {
     fn a_member_without_a_login_is_not_shown_as_one() {
         assert_eq!(member_name(Some(&"octocat".to_string())), "@octocat");
         assert_eq!(member_name(None), "someone who left");
+    }
+
+    #[test]
+    fn the_removal_question_counts_everyone_who_goes() {
+        let title = |has_left, count| removal_question("@octocat", "Ops", has_left, count).0;
+        assert_eq!(title(false, 1), "Remove @octocat?");
+        assert_eq!(title(true, 1), "Remove 1 person who left?");
+        assert_eq!(title(true, 3), "Remove 3 people who left?");
     }
 
     #[test]

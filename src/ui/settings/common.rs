@@ -1,12 +1,14 @@
 use gpui::prelude::*;
-use gpui::{div, App, Context, ElementId, SharedString, Window};
+use gpui::{canvas, div, App, Context, ElementId, ScrollHandle, SharedString, Window};
 use gpui_component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, IconName};
 
 use crate::preferences::Preferences;
 use crate::ui::rems_from_px;
 
+use super::search;
 use super::view::SettingsView;
-use crate::ui::controls::{self, page_title, Choice};
+use super::SettingsSection;
+use crate::ui::controls::{self, group, page_title, Choice, TabStop as _};
 
 impl SettingsView {
     /// A dropdown whose open state this view keeps, at most one open at a time.
@@ -24,20 +26,127 @@ impl SettingsView {
             cx,
         )
     }
+
+    /// The rarely used rows of a page, folded under one "Advanced" row. While
+    /// folded it says how many of them differ from the defaults.
+    pub(super) fn advanced_group(
+        &self,
+        section: SettingsSection,
+        changed: usize,
+        rows: Vec<gpui::AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let is_open = self.open_advanced.contains(&section);
+        let hint =
+            (!is_open && changed > 0).then(|| controls::list_meta(format!("{changed} changed")));
+        let chevron = if is_open {
+            IconName::ChevronDown
+        } else {
+            IconName::ChevronRight
+        };
+        let toggle = div()
+            .id("advanced-toggle")
+            .focusable()
+            .tab_stop(true)
+            .rounded(rems_from_px(crate::theme::control_radius() + 1.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .focus_visible(|s| s.border_color(crate::theme::focus_ring()))
+            .cursor_pointer()
+            .hover(|s| s.bg(crate::theme::element_hover()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if is_open {
+                    this.open_advanced.retain(|open| *open != section);
+                } else {
+                    this.open_advanced.push(section);
+                }
+                cx.notify();
+            }))
+            .child(controls::row(
+                "Advanced",
+                None,
+                h_flex()
+                    .gap(rems_from_px(8.))
+                    .items_center()
+                    .children(hint)
+                    .child(
+                        Icon::new(chevron)
+                            .size(rems_from_px(13.))
+                            .text_color(crate::theme::muted_gray()),
+                    ),
+            ));
+        let mut shown = vec![toggle.into_any_element()];
+        if is_open {
+            shown.extend(rows);
+        }
+        group("", shown)
+    }
 }
 
 /// The page frame of the column sections: title, then the content.
 pub(super) fn column_page(
     id: &'static str,
     title: &'static str,
+    scroll: &ScrollHandle,
     content: impl IntoElement,
 ) -> gpui::AnyElement {
-    controls::page(id, page_title(title), content).into_any_element()
+    controls::page(id, page_title(title), content)
+        .track_scroll(scroll)
+        .into_any_element()
+}
+
+/// `controls::row` that the settings search can scroll to by its label.
+pub(super) fn row(
+    label: impl Into<SharedString>,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+) -> gpui::Div {
+    let label = label.into();
+    findable(label.clone(), controls::row(label, description, control))
+}
+
+/// Marks `content` as what the search entry `label` leads to.
+pub(super) fn findable(label: impl Into<SharedString>, content: impl IntoElement) -> gpui::Div {
+    let label = label.into();
+    let highlight = canvas(
+        move |bounds, window, cx| search::reveal_found_row(&label, bounds, window, cx),
+        |bounds, is_found, window, _| {
+            if is_found {
+                let radius = rems_from_px(crate::theme::control_radius());
+                window.paint_quad(
+                    gpui::fill(bounds, crate::theme::row_selected())
+                        .corner_radii(radius.to_pixels(window.rem_size())),
+                );
+            }
+        },
+    );
+    div()
+        .relative()
+        .child(highlight.absolute().inset_0().size_full())
+        .child(content)
+}
+
+/// How an export or import ended, under the row that started it.
+pub(super) fn note_line(note: &Option<Result<String, String>>) -> Option<gpui::Div> {
+    let (text, color) = match note.as_ref()? {
+        Ok(text) => (text, crate::theme::text_dim()),
+        Err(text) => (text, crate::theme::red_error()),
+    };
+    Some(
+        controls::status_line(text.clone(), color)
+            .px(rems_from_px(controls::ROW_INSET))
+            .pb(rems_from_px(10.)),
+    )
 }
 
 /// Whether a preference differs from its default.
 pub(super) fn is_modified<T: PartialEq>(cx: &App, field: impl Fn(&Preferences) -> T) -> bool {
     field(cx.global::<Preferences>()) != field(&Preferences::default())
+}
+
+/// How many of a page's changes are set.
+pub(super) fn count_set(changes: &[bool]) -> usize {
+    changes.iter().filter(|is_set| **is_set).count()
 }
 
 /// Sets preference fields back to `Preferences::default()`.
@@ -150,6 +259,7 @@ where
     let hover_bg = crate::theme::field();
     h_flex()
         .id(id)
+        .tab_stop_ring()
         .flex_none()
         .h(controls::button_height())
         .px(rems_from_px(8.))

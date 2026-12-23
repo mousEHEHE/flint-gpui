@@ -30,3 +30,34 @@ impl AssetSource for Assets {
         Ok(paths)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn check_icons(folder: &std::path::Path) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                check_icons(&path);
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for icon in source.split('"').filter(|text| {
+                text.starts_with("icons/") && text.ends_with(".svg") && !text.contains('{')
+            }) {
+                assert!(
+                    matches!(Assets.load(icon), Ok(Some(_))),
+                    "{icon}, used in {}, is not embedded",
+                    path.display()
+                );
+            }
+        }
+    }
+
+    /// gpui-kit-assets ships only part of its icon folder.
+    #[test]
+    fn every_icon_the_code_names_is_embedded() {
+        check_icons(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"));
+    }
+}

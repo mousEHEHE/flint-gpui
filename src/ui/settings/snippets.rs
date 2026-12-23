@@ -16,7 +16,7 @@ use crate::vault::{Snippet, SnippetBody};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
-use crate::ui::controls::{self, group, page_title};
+use crate::ui::controls::{self, group, page_title, TabStop as _};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum SnippetEditMode {
@@ -129,6 +129,7 @@ impl SettingsView {
         let updated_label = fmt_relative(snippet.updated_at.max(0) as u64);
 
         controls::list_row(row_id, ix == 0, ix + 1 == count, false)
+            .tab_stop_ring()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.selected_snippet_id = Some(id);
@@ -197,16 +198,18 @@ impl SettingsView {
     fn snippet_back_button(&self, creating: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         back_button(
             "snip-back",
-            cx.listener(move |this, _, _, cx| {
-                if creating {
-                    this.cancel_create_snippet();
-                } else {
-                    this.selected_snippet_id = None;
-                    this.snippet_view_mode = SnippetEditMode::View;
-                    this.editing_snippet_id = None;
-                    this.edit_error = None;
-                }
-                cx.notify();
+            cx.listener(move |this, _, window, cx| {
+                this.leave_editor_for(window, cx, move |this, _, cx| {
+                    if creating {
+                        this.cancel_create_snippet();
+                    } else {
+                        this.selected_snippet_id = None;
+                        this.snippet_view_mode = SnippetEditMode::View;
+                        this.editing_snippet_id = None;
+                        this.edit_error = None;
+                    }
+                    cx.notify();
+                });
             }),
             cx,
         )
@@ -293,6 +296,7 @@ impl SettingsView {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.enter_edit_snippet(sid, window, cx);
                     this.snippet_view_mode = SnippetEditMode::Edit;
+                    this.initial_editor = this.editor_values(cx);
                     cx.notify();
                 }))
         });
@@ -320,9 +324,11 @@ impl SettingsView {
         if creating {
             return controls::dialog_footer(
                 controls::quiet_button("foot-cancel-create", "Cancel").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.cancel_create_snippet();
-                        cx.notify();
+                    |this, _, window, cx| {
+                        this.leave_editor_for(window, cx, |this, _, cx| {
+                            this.cancel_create_snippet();
+                            cx.notify();
+                        });
                     },
                 )),
                 controls::primary_button("foot-create", "Create snippet")
@@ -381,6 +387,7 @@ impl SettingsView {
         self.creating_snippet = true;
         self.snippet_view_mode = SnippetEditMode::Edit;
         self.mode = SettingsMode::SnippetsList;
+        self.initial_editor = self.editor_values(cx);
         cx.notify();
     }
 
