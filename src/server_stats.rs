@@ -8,7 +8,7 @@ use std::time::Duration;
 use base64::Engine as _;
 
 /// Printed once per panel: what the machine is.
-const INFO_SCRIPT: &str = r#"export LC_ALL=C
+pub const INFO_SCRIPT: &str = r#"export LC_ALL=C
 echo @host; hostname 2>/dev/null || cat /proc/sys/kernel/hostname
 echo @os; (. /etc/os-release && echo "$PRETTY_NAME") 2>/dev/null
 echo @kernel; uname -sr
@@ -18,8 +18,9 @@ echo @cores; getconf _NPROCESSORS_ONLN 2>/dev/null
 echo @ip; ip -o addr show scope global 2>/dev/null || hostname -I 2>/dev/null
 "#;
 
-/// Printed on every tick.
-const SAMPLE_SCRIPT: &str = r#"export LC_ALL=C
+/// Printed on every tick. Its section names differ from those above, so both
+/// scripts can run as one.
+pub const SAMPLE_SCRIPT: &str = r#"export LC_ALL=C
 echo @stat; cat /proc/stat
 echo @mem; cat /proc/meminfo
 echo @load; cat /proc/loadavg
@@ -33,20 +34,6 @@ echo @df; if df -kPl / >/dev/null 2>&1; then df -kPl; else df -kP; fi # busybox 
 pub(crate) fn command_for(script: &str) -> String {
     let encoded = base64::engine::general_purpose::STANDARD.encode(script);
     format!("echo {encoded} | sh -c \"base64 -d 2>/dev/null || base64 -D\" | sh 2>/dev/null")
-}
-
-pub fn info_command() -> String {
-    command_for(INFO_SCRIPT)
-}
-
-pub fn sample_command() -> String {
-    command_for(SAMPLE_SCRIPT)
-}
-
-/// Both in one round trip. Their section names differ, so each parser finds
-/// its own part of the output.
-pub fn info_and_sample_command() -> String {
-    command_for(&format!("{INFO_SCRIPT}{SAMPLE_SCRIPT}"))
 }
 
 /// The output split at its `@name` lines.
@@ -320,29 +307,65 @@ fn parse_uptime(lines: &[&str]) -> Duration {
         .unwrap_or_default()
 }
 
+/// Interfaces whose traffic the server's own network cards carry and count too: bridges,
+/// containers, virtual machines, tunnels, bonds and VLANs. A bond is left out and not its
+/// members, as only the bond is known by name.
+fn repeats_an_uplink(name: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "docker",
+        "podman",
+        "veth",
+        "br-",
+        "virbr",
+        "vmbr",
+        "lxdbr",
+        "fwbr",
+        "fwln",
+        "fwpr",
+        "cni",
+        "flannel",
+        "cali",
+        "cilium",
+        "lxc",
+        "vnet",
+        "tap",
+        "tun",
+        "wg",
+        "tailscale",
+        "bond",
+        "team",
+        "vlan",
+        "ifb",
+        "dummy",
+    ];
+    let is_numbered_bridge = name
+        .strip_prefix("br")
+        .is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()));
+    // eth0.100 is VLAN 100 on eth0.
+    is_numbered_bridge || name.contains('.') || PREFIXES.iter().any(|p| name.starts_with(p))
+}
+
 /// "  eth0: rx_bytes rx_packets ... (8 fields) tx_bytes ...". Old kernels
 /// glue a large first number to the colon, so the line is cut there first.
 fn parse_net(lines: &[&str]) -> (u64, u64) {
-    let mut rx = 0;
-    let mut tx = 0;
-    for line in lines {
-        let Some((name, rest)) = line.split_once(':') else {
-            continue;
-        };
-        if name.trim() == "lo" {
-            continue;
-        }
-        let fields: Vec<u64> = rest
-            .split_whitespace()
-            .map(|field| field.parse().unwrap_or(0))
-            .collect();
-        if fields.len() < 9 {
-            continue;
-        }
-        rx += fields[0];
-        tx += fields[8];
-    }
-    (rx, tx)
+    let interfaces: Vec<(&str, u64, u64)> = lines
+        .iter()
+        .filter_map(|line| {
+            let (name, rest) = line.split_once(':')?;
+            let fields: Vec<u64> = rest
+                .split_whitespace()
+                .map(|field| field.parse().unwrap_or(0))
+                .collect();
+            Some((name.trim(), *fields.first()?, *fields.get(8)?))
+        })
+        .filter(|(name, ..)| *name != "lo")
+        .collect();
+    let has_uplink = interfaces.iter().any(|(name, ..)| !repeats_an_uplink(name));
+    interfaces
+        .iter()
+        // Inside a container a tunnel or a VLAN may be all there is.
+        .filter(|(name, ..)| !has_uplink || !repeats_an_uplink(name))
+        .fold((0, 0), |(rx, tx), (_, r, t)| (rx + r, tx + t))
 }
 
 /// `df -kP`: "Filesystem 1024-blocks Used Available Capacity Mounted on".
@@ -458,6 +481,50 @@ tmpfs               804064      1764    802300       1% /run
         assert_eq!(sample.load, [0.52, 0.38, 0.30]);
         assert_eq!(sample.uptime.as_secs(), 350735);
         assert_eq!((sample.net_rx, sample.net_tx), (3_000_000, 504_000));
+    }
+
+    #[test]
+    fn traffic_is_counted_once_on_the_network_cards() {
+        let net = |names: &[&str]| {
+            let lines: Vec<String> = names
+                .iter()
+                .enumerate()
+                .map(|(ix, name)| {
+                    let rx = 1u64 << ix;
+                    format!("{name}: {rx} 1 0 0 0 0 0 0 {} 1 0 0 0 0 0 0", rx * 1000)
+                })
+                .collect();
+            parse_net(&lines.iter().map(String::as_str).collect::<Vec<_>>())
+        };
+        let docker_host = [
+            "    lo",
+            "  eth0",
+            "docker0",
+            "br-1a2b3c4d5e6f",
+            "veth12ab@if3",
+            "virbr0",
+            "cni0",
+            "flannel.1",
+            "cali123",
+            "lxcbr0",
+            "vnet0",
+            "tap0",
+            "wg0",
+            "tun0",
+            "tailscale0",
+        ];
+        assert_eq!(net(&docker_host), (2, 2000));
+        // Every card counts, a bond over two of them and its VLAN do not.
+        assert_eq!(net(&["eno1", "eno2", "bond0", "bond0.20"]), (3, 3000));
+        assert_eq!(
+            net(&["ens18", "ens18.100", "vlan5", "vmbr0", "br0"]),
+            (1, 1000)
+        );
+        assert_eq!(net(&["enp3s0", "wlan0", "brcm0"]), (7, 7000));
+        // Nothing but tunnels: count them, still without the loopback.
+        assert_eq!(net(&["lo", "wg0", "eth0.5"]), (6, 6000));
+        assert_eq!(net(&["lo"]), (0, 0));
+        assert_eq!(parse_net(&["eth0: 1 2 3", "Inter-| Receive"]), (0, 0));
     }
 
     #[test]
@@ -583,7 +650,7 @@ tmpfs               804064      1764    802300       1% /run
 
     #[test]
     fn the_scripts_run_in_sh_whatever_the_login_shell() {
-        let command = sample_command();
+        let command = command_for(SAMPLE_SCRIPT);
         assert!(command.starts_with("echo "));
         assert!(command.ends_with(" || base64 -D\" | sh 2>/dev/null"));
         assert!(!command.contains('\''));

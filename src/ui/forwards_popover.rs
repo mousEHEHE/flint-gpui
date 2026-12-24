@@ -2,8 +2,8 @@
 //!
 //! A pill in the terminal header shows how many are up, if any; it opens a
 //! panel listing every forward the host defines, with what it routes and a
-//! Start/Stop button. Forwards are defined in the server form. This panel
-//! only runs them.
+//! Start/Stop button. Forwards are defined in the server form, or started for
+//! one session from the Tools tab. This panel only runs them.
 //!
 //! This is part of `impl ServerSession`, kept out of `server_session.rs` so
 //! that file stays about the connection lifecycle.
@@ -17,7 +17,8 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
 };
 
-use crate::connection::{is_loopback_bind, ForwardKind};
+use crate::connection::{is_loopback_bind, ForwardKind, ForwardSpec};
+use crate::host_tools::ports::{self, OpenPort};
 use crate::ssh::ForwardState;
 use crate::theme;
 use crate::ui::rems_from_px;
@@ -41,15 +42,18 @@ impl ServerSession {
 
     /// Start a stopped forward, or stop a running one. The result comes back
     /// as a `ForwardChanged` event, so nothing is assumed here.
-    fn toggle_forward(&mut self, id: String, cx: &mut Context<Self>) {
-        let Some(forward) = self.forwards.iter().find(|f| f.spec.id == id) else {
+    pub(crate) fn toggle_forward(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection.clone() else {
             return;
         };
-        let Some(conn) = self.connection.clone() else {
+        let Some(forward) = self.forwards.iter_mut().find(|f| f.spec.id == id) else {
             return;
         };
         let spec = forward.spec.clone();
         let is_bound = forward.is_bound();
+        // The next reconnect leaves it as the user set it here.
+        forward.is_wanted = !is_bound;
+        forward.bind_tries_left = 0;
         cx.spawn(async move |_, _| {
             if is_bound {
                 conn.stop_forward(spec.id).await;
@@ -58,6 +62,78 @@ impl ServerSession {
             }
         })
         .detach();
+    }
+
+    /// Opens a port of the host on this computer until it is stopped or the
+    /// session ends. Only 127.0.0.1 gets it, never the network.
+    pub(crate) fn forward_open_port(&mut self, open: &OpenPort, cx: &mut Context<Self>) {
+        let Some(conn) = self.connection.clone() else {
+            return;
+        };
+        let generation = self.connection_generation;
+        let open = open.clone();
+        let port = open.port;
+        cx.spawn(async move |this, cx| {
+            let bind_port = cx
+                .background_spawn(async move { ports::local_port(port, ports::is_local_port_free) })
+                .await;
+            let spec = this.update(cx, |session, cx| {
+                if session.connection_generation != generation {
+                    return None;
+                }
+                let Some(bind_port) = bind_port else {
+                    cx.emit(ServerSessionEvent::Failed(format!(
+                        "Could not forward port {port}: no free port on this computer"
+                    )));
+                    return None;
+                };
+                cx.notify();
+                session.add_session_forward(&open, bind_port)
+            });
+            if let Ok(Some(spec)) = spec {
+                conn.start_forward(spec).await;
+            }
+        })
+        .detach();
+    }
+
+    /// `None` when one to this port is up already. A stopped one is used
+    /// again: with the same id the port can never be open twice.
+    fn add_session_forward(&mut self, open: &OpenPort, bind_port: u16) -> Option<ForwardSpec> {
+        let old = self
+            .forwards
+            .iter_mut()
+            .find(|forward| forward.is_session_only && forward.leads_to(open));
+        if let Some(forward) = old {
+            if forward.is_bound() {
+                return None;
+            }
+            forward.spec.bind_port = bind_port;
+            forward.is_wanted = true;
+            forward.state = ForwardState::Stopped { reason: None };
+            return Some(forward.spec.clone());
+        }
+        let spec = ForwardSpec {
+            id: uuid::Uuid::new_v4().to_string(),
+            kind: ForwardKind::Local,
+            bind_address: "127.0.0.1".to_string(),
+            bind_port,
+            target_host: open.target_host(),
+            target_port: open.port,
+        };
+        self.forwards.push(ForwardRuntime {
+            spec: spec.clone(),
+            name: match open.processes.first() {
+                Some(process) => process.clone(),
+                None => format!("Port {}", open.port),
+            },
+            auto_start: false,
+            is_session_only: true,
+            state: ForwardState::Stopped { reason: None },
+            is_wanted: true,
+            bind_tries_left: 0,
+        });
+        Some(spec)
     }
 
     pub fn render_forward_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
@@ -230,6 +306,15 @@ impl ServerSession {
                                         .child("PUBLIC"),
                                 )
                             })
+                            .when(forward.is_session_only, |el| {
+                                el.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_size(rems_from_px(11.))
+                                        .text_color(theme::text_dim())
+                                        .child("this session"),
+                                )
+                            })
                             .child(div().flex_1())
                             .child({
                                 let label = SharedString::from(state_label(
@@ -271,6 +356,15 @@ impl ServerSession {
                     })),
             )
             .into_any_element()
+    }
+}
+
+impl ForwardRuntime {
+    /// A local forward to this very port of the host.
+    pub(crate) fn leads_to(&self, open: &OpenPort) -> bool {
+        self.spec.kind == ForwardKind::Local
+            && self.spec.target_port == open.port
+            && self.spec.target_host == open.target_host()
     }
 }
 

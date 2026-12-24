@@ -26,7 +26,8 @@ use crate::ui::server_form::{SaveForm, KEY_CONTEXT as SERVER_FORM};
 use crate::ui::servers_view::{DeleteSelectedHosts, FocusHostSearch, KEY_CONTEXT as HOST_LIST};
 use crate::ui::terminal_search::ToggleSearch;
 use crate::ui::terminal_view::{
-    ClearScreen, CopySelection, DecreaseFontSize, IncreaseFontSize, Paste, ResetFontSize, SelectAll,
+    ClearScreen, CopySelection, DecreaseFontSize, FillPassword, IncreaseFontSize, Paste,
+    ResetFontSize, SelectAll,
 };
 
 /// Command id to chord. `None` means the user removed the shortcut; a command
@@ -230,6 +231,7 @@ pub const COMMANDS: &[Command] = &[
     terminal("terminal.select_all", "Select all", "cmd-a", "ctrl-shift-a", action::<SelectAll>),
     terminal("terminal.clear", "Clear screen", "cmd-k", "ctrl-shift-k", action::<ClearScreen>),
     terminal("terminal.find", "Find", "cmd-f", "ctrl-shift-f", action::<ToggleSearch>),
+    terminal("terminal.fill_password", "Fill saved password", "cmd-shift-p", "ctrl-alt-shift-p", action::<FillPassword>),
     terminal("terminal.font_bigger", "Bigger text", "cmd-=", "ctrl-=", action::<IncreaseFontSize>),
     terminal("terminal.font_smaller", "Smaller text", "cmd--", "ctrl--", action::<DecreaseFontSize>),
     terminal("terminal.font_reset", "Default text size", "cmd-0", "ctrl-0", action::<ResetFontSize>),

@@ -276,6 +276,16 @@ const ENTRIES: &[SearchEntry] = &[
     ),
     entry(
         Security,
+        "Lock after",
+        "auto lock idle inactivity timeout minutes",
+    ),
+    entry(
+        Security,
+        "Lock when the computer sleeps",
+        "auto lock sleep lid suspend",
+    ),
+    entry(
+        Security,
         "Remember unlock",
         "stay unlocked password timeout",
     ),

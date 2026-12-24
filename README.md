@@ -32,6 +32,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - New ed25519 keys made in the app, in the same format `ssh-keygen` writes.
 - Add a key to a host's `authorized_keys` from Settings, over the sign-in the host already has.
 - Port forwarding: local, remote and dynamic.
+- Docker and Podman containers, open ports and tmux sessions of a server, in the Tools tab of the side panel. A port can be forwarded with one click.
 - Terminal with tabs and search. It can suggest commands from shell history of the server.
 - Two terminals side by side: Cmd+D (Ctrl+Shift+D on Windows and Linux), again to join them.
 - A terminal on your own computer too (macOS and Linux): Option+Cmd+T, or "Local terminal" in the command palette.

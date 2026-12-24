@@ -4,6 +4,7 @@
 
 mod metrics;
 mod snippets;
+mod tools;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -11,10 +12,7 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc;
 use futures::StreamExt as _;
 use gpui::prelude::*;
-use gpui::{
-    div, BackgroundExecutor, ClipboardItem, Context, Div, Entity, EventEmitter, Task, WeakEntity,
-    Window,
-};
+use gpui::{div, ClipboardItem, Context, Div, Entity, EventEmitter, Task, WeakEntity, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -29,7 +27,7 @@ use crate::theme;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::controls::TabStop as _;
 use crate::ui::rems_from_px;
-use crate::ui::server_session::{run_command, ServerSession};
+use crate::ui::server_session::ServerSession;
 use crate::ui::VaultState;
 
 const TICK: Duration = Duration::from_secs(2);
@@ -46,6 +44,7 @@ const COMMAND_TIMEOUT: Duration = Duration::from_secs(5);
 enum Tab {
     Overview,
     Snippets,
+    Tools,
 }
 
 pub enum ServerPanelEvent {
@@ -71,6 +70,7 @@ pub struct ServerPanel {
     last_sample: Option<Sample>,
     history: VecDeque<Reading>,
     snippet_editor: Option<snippets::SnippetEditor>,
+    tools: Entity<tools::ServerTools>,
     is_sections_menu_open: bool,
     /// When the sections menu last closed itself, so the click on its button
     /// that closed it does not open it again.
@@ -108,6 +108,7 @@ impl ServerPanel {
         // Sections shown or hidden in Settings.
         cx.observe_global::<Preferences>(|_, cx| cx.notify())
             .detach();
+        let tools = cx.new(|cx| tools::ServerTools::new(session.clone(), cx));
         let (wake, mut woken) = mpsc::unbounded();
         let poll_task = cx.spawn(async move |this, cx| {
             let mut delay = Duration::ZERO;
@@ -126,8 +127,7 @@ impl ServerPanel {
                         continue;
                     }
                 };
-                let executor = cx.background_executor().clone();
-                let (info, sample) = read_host(&poll, &executor).await;
+                let (info, sample) = read_host(&poll).await;
                 let Ok(next) = this.update(cx, |panel, cx| {
                     panel.take_output(info, sample, cx);
                     panel.delay_after_poll()
@@ -146,6 +146,7 @@ impl ServerPanel {
             last_sample: None,
             history: VecDeque::with_capacity(HISTORY_LEN),
             snippet_editor: None,
+            tools,
             is_sections_menu_open: false,
             sections_menu_dismissed_at: None,
             last_rendered: None,
@@ -258,21 +259,19 @@ impl ServerPanel {
         cx.notify();
     }
 
-    /// The Snippets tab can be hidden; the panel then shows Overview only.
+    /// The Snippets tab can be hidden in Settings.
     fn visible_tab(&self, cx: &gpui::App) -> Tab {
-        if Preferences::is_panel_section_shown(PanelSection::Snippets, cx) {
-            self.tab
-        } else {
-            Tab::Overview
+        let is_snippets_shown = Preferences::is_panel_section_shown(PanelSection::Snippets, cx);
+        match self.tab {
+            Tab::Snippets if !is_snippets_shown => Tab::Overview,
+            tab => tab,
         }
     }
 
     fn render_header(&self, cx: &Context<Self>) -> impl IntoElement {
-        let is_snippets_shown = Preferences::is_panel_section_shown(PanelSection::Snippets, cx);
         h_flex()
             .gap(rems_from_px(6.))
-            .justify_end()
-            .when(is_snippets_shown, |el| el.child(self.render_tabs(cx)))
+            .child(self.render_tabs(cx))
             .child(self.render_sections_menu(cx))
     }
 
@@ -322,41 +321,18 @@ impl ServerPanel {
     }
 
     fn render_tabs(&self, cx: &Context<Self>) -> impl IntoElement {
-        let hover_color = cx.theme().muted_foreground;
         let visible_tab = self.visible_tab(cx);
         let option = |id: &'static str, tab: Tab, label: &'static str| {
-            let is_active = visible_tab == tab;
-            div()
-                .id(id)
-                .flex_1()
-                .tab_button()
-                .h(rems_from_px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(rems_from_px(theme::row_radius()))
-                .text_size(rems_from_px(11.5))
-                .cursor_pointer()
-                .text_color(if is_active {
-                    cx.theme().foreground
-                } else {
-                    theme::text_dim()
-                })
-                .when(is_active, |el| el.bg(theme::row_selected()))
-                .when(!is_active, |el| {
-                    el.hover(|s| s.bg(theme::row_hover()).text_color(hover_color))
-                })
-                .child(label)
+            segment(id, label, visible_tab == tab, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
         };
-        h_flex()
-            .flex_1()
-            .p(rems_from_px(2.))
-            .gap(rems_from_px(2.))
-            .rounded(rems_from_px(theme::control_radius()))
-            .bg(theme::field())
+        let is_snippets_shown = Preferences::is_panel_section_shown(PanelSection::Snippets, cx);
+        segments()
             .child(option("server-panel-overview", Tab::Overview, "Overview"))
-            .child(option("server-panel-snippets", Tab::Snippets, "Snippets"))
+            .when(is_snippets_shown, |el| {
+                el.child(option("server-panel-snippets", Tab::Snippets, "Snippets"))
+            })
+            .child(option("server-panel-tools", Tab::Tools, "Tools"))
     }
 
     /// The vault entry of the session's host.
@@ -375,6 +351,7 @@ impl Render for ServerPanel {
         let content = match self.visible_tab(cx) {
             Tab::Overview => self.render_overview(cx),
             Tab::Snippets => self.render_snippets(cx),
+            Tab::Tools => vec![self.tools.clone().into_any_element()],
         };
         v_flex()
             .relative()
@@ -408,36 +385,91 @@ impl Render for ServerPanel {
 
 /// The system info and a sample, as far as `poll` asks for them: the output
 /// for each, which is one and the same when both are read at once.
-async fn read_host(poll: &Poll, executor: &BackgroundExecutor) -> (Option<String>, Option<String>) {
-    let connection = &poll.connection;
-    match (poll.needs_info, poll.needs_sample) {
-        (true, true) => {
-            let command = server_stats::info_and_sample_command();
-            let output = run_command(connection, command, COMMAND_TIMEOUT, executor).await;
-            (output.clone(), output)
-        }
-        (true, false) => {
-            let output = run_command(
-                connection,
-                server_stats::info_command(),
-                COMMAND_TIMEOUT,
-                executor,
-            )
-            .await;
-            (output, None)
-        }
-        (false, true) => {
-            let output = run_command(
-                connection,
-                server_stats::sample_command(),
-                COMMAND_TIMEOUT,
-                executor,
-            )
-            .await;
-            (None, output)
-        }
-        (false, false) => (None, None),
-    }
+async fn read_host(poll: &Poll) -> (Option<String>, Option<String>) {
+    let script = match (poll.needs_info, poll.needs_sample) {
+        (true, true) => format!(
+            "{}{}",
+            server_stats::INFO_SCRIPT,
+            server_stats::SAMPLE_SCRIPT
+        ),
+        (true, false) => server_stats::INFO_SCRIPT.to_string(),
+        (false, _) => server_stats::SAMPLE_SCRIPT.to_string(),
+    };
+    let answer = poll
+        .connection
+        .run_script(&script, None, COMMAND_TIMEOUT)
+        .await;
+    let output = answer.ok().map(|output| output.stdout);
+    (
+        output.clone().filter(|_| poll.needs_info),
+        output.filter(|_| poll.needs_sample),
+    )
+}
+
+/// The track that holds a row of [`segment`]s.
+fn segments() -> Div {
+    h_flex()
+        .flex_1()
+        .min_w_0()
+        .p(rems_from_px(2.))
+        .gap(rems_from_px(2.))
+        .rounded(rems_from_px(theme::control_radius()))
+        .bg(theme::field())
+}
+
+fn segment(
+    id: &'static str,
+    label: &'static str,
+    is_active: bool,
+    cx: &gpui::App,
+) -> gpui::Stateful<Div> {
+    let hover_color = cx.theme().muted_foreground;
+    div()
+        .id(id)
+        .flex_1()
+        .tab_button()
+        .h(rems_from_px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(theme::row_radius()))
+        .text_size(rems_from_px(11.5))
+        .cursor_pointer()
+        .text_color(if is_active {
+            cx.theme().foreground
+        } else {
+            theme::text_dim()
+        })
+        .when(is_active, |el| el.bg(theme::row_selected()))
+        .when(!is_active, |el| {
+            el.hover(|s| s.bg(theme::row_hover()).text_color(hover_color))
+        })
+        .child(label)
+}
+
+/// A small icon button at the end of a row.
+fn row_button(
+    id: impl Into<gpui::ElementId>,
+    icon: &'static str,
+    tip: &'static str,
+    cx: &gpui::App,
+) -> gpui::Stateful<Div> {
+    let text = cx.theme().foreground;
+    div()
+        .id(id)
+        .flex_none()
+        .size(rems_from_px(26.))
+        .tab_button()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(theme::row_radius()))
+        .text_color(cx.theme().muted_foreground)
+        .cursor_pointer()
+        .hover(move |s| s.bg(theme::element_hover()).text_color(text))
+        .active(|s| s.bg(theme::element_active()))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .child(Icon::empty().path(icon).size(rems_from_px(13.)))
 }
 
 fn section_title(text: &'static str) -> Div {
@@ -457,12 +489,12 @@ fn section() -> Div {
         .border_color(theme::seam())
 }
 
-fn note(text: &'static str) -> Div {
+fn note(text: impl Into<gpui::SharedString>) -> Div {
     div()
         .py(rems_from_px(8.))
         .text_size(rems_from_px(12.))
         .text_color(theme::text_dim())
-        .child(text)
+        .child(text.into())
 }
 
 /// A click copies the value.

@@ -182,6 +182,8 @@ fn special_key_seq(key: &str, m: &Modifiers, is_app_cursor: bool) -> Option<Vec<
     Some(match key {
         "tab" if m.shift => b"\x1b[Z".to_vec(),
         "tab" => b"\t".to_vec(),
+        // Meta+Enter: a new line without sending, in Claude Code, fish and some REPLs.
+        "enter" | "return" if m.alt => b"\x1b\r".to_vec(),
         "enter" | "return" => b"\r".to_vec(),
         "escape" => b"\x1b".to_vec(),
         // Alt+Backspace deletes a word back in readline and zsh.
@@ -331,6 +333,20 @@ mod tests {
             keystroke_to_bytes(&plain("enter"), false, false),
             Some(vec![0x0d])
         );
+    }
+
+    #[test]
+    fn only_alt_turns_enter_into_meta_enter() {
+        let alt = Modifiers::alt();
+        // Option+Enter composes no character, so the Option as Meta setting is no matter.
+        for (is_option_meta, is_macos) in [(false, true), (true, true), (false, false)] {
+            let bytes = |mods| {
+                keystroke_to_bytes_on(&with_mods("enter", mods), is_option_meta, false, is_macos)
+            };
+            assert_eq!(bytes(alt), Some(b"\x1b\r".to_vec()));
+            assert_eq!(bytes(Modifiers::shift()), Some(b"\r".to_vec()));
+            assert_eq!(bytes(Modifiers::control()), Some(b"\r".to_vec()));
+        }
     }
 
     #[test]

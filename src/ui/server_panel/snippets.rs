@@ -10,14 +10,12 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     input::{Input, InputState, Textarea, TextareaState},
-    tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
 use uuid::Uuid;
 
-use super::{note, section_title, ServerPanel, ServerPanelEvent};
+use super::{note, row_button, section_title, ServerPanel, ServerPanelEvent};
 use crate::theme;
-use crate::ui::controls::TabStop as _;
 use crate::ui::rems_from_px;
 use crate::vault::{HostSnippet, Snippet, SnippetBody, VaultError};
 
@@ -357,23 +355,6 @@ fn snippet_row(
     let snippet_id = row.id;
     let text = cx.theme().foreground;
     let group: SharedString = format!("server-snippet-{is_own}-{ix}").into();
-    let icon_button = |id: (&'static str, usize), icon: &'static str, tip: &'static str| {
-        div()
-            .id(id)
-            .flex_none()
-            .size(rems_from_px(26.))
-            .tab_button()
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(rems_from_px(theme::row_radius()))
-            .text_color(cx.theme().muted_foreground)
-            .cursor_pointer()
-            .hover(move |s| s.bg(theme::element_hover()).text_color(text))
-            .active(|s| s.bg(theme::element_active()))
-            .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
-            .child(Icon::empty().path(icon).size(rems_from_px(13.)))
-    };
     let run_id = if is_own {
         ("server-own-snippet-run", ix)
     } else {
@@ -422,10 +403,11 @@ fn snippet_row(
                 script: row.script.clone(),
             };
             el.child(
-                icon_button(
+                row_button(
                     ("server-own-snippet-edit", ix),
                     "icons/pen-line.svg",
                     "Edit",
+                    cx,
                 )
                 .opacity(0.)
                 .group_hover(group.clone(), |s| s.opacity(1.))
@@ -436,7 +418,7 @@ fn snippet_row(
             )
         })
         .child(
-            icon_button(run_id, "icons/play.svg", "Run in the terminal").on_click(cx.listener(
+            row_button(run_id, "icons/play.svg", "Run in the terminal", cx).on_click(cx.listener(
                 move |_, _, _, cx| {
                     cx.emit(ServerPanelEvent::RunSnippet(snippet_id));
                 },

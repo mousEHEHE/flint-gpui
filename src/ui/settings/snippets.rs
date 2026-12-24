@@ -9,10 +9,11 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
-use crate::preferences::Preferences;
 use crate::ui::dialog_chrome;
+use crate::ui::snippet_prompt::script_block;
 use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{Snippet, SnippetBody};
+use flint_core::snippet_variables::{Piece, Template};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
@@ -593,71 +594,12 @@ fn render_snippet_view(snippet: &Snippet, cx: &App) -> gpui::Div {
     ))
 }
 
+/// The marked parts are the ones flint asks for when the snippet runs.
 fn code_block(content: &str, cx: &App) -> impl IntoElement {
-    let text_editor = crate::theme::text_editor();
-
-    let lines = content.split('\n').map(|line| {
-        h_flex()
-            .flex_wrap()
-            .items_baseline()
-            .min_h(rems_from_px(18.))
-            .children(split_variables(line).into_iter().map(|(is_var, text)| {
-                if is_var {
-                    div()
-                        .px(rems_from_px(3.))
-                        .rounded(rems_from_px(3.))
-                        .bg(crate::theme::element())
-                        .text_color(crate::theme::text())
-                        .child(SharedString::from(text))
-                } else {
-                    div()
-                        .text_color(text_editor)
-                        .child(SharedString::from(text))
-                }
-            }))
+    let pieces = Template::new(content).pieces.into_iter();
+    let parts = pieces.map(|piece| match piece {
+        Piece::Text(text) => (false, text),
+        Piece::Variable { source, .. } => (true, source),
     });
-
-    v_flex()
-        .text_size(rems_from_px(13.))
-        .line_height(rems_from_px(18.))
-        .font_family(Preferences::terminal_font(cx).family())
-        .children(lines)
-}
-
-/// Split `s` into (is_variable, text) segments. Variables look like `${UPPER_SNAKE}`.
-fn split_variables(s: &str) -> Vec<(bool, String)> {
-    let mut out = Vec::new();
-    let bytes = s.as_bytes();
-    let mut i = 0;
-    let mut buf = String::new();
-    while i < bytes.len() {
-        if i + 1 < bytes.len() && bytes[i] == b'$' && bytes[i + 1] == b'{' {
-            if let Some(end_off) = s[i + 2..].find('}') {
-                let end = i + 2 + end_off;
-                let name = &s[i + 2..end];
-                if !name.is_empty()
-                    && name
-                        .chars()
-                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-                {
-                    if !buf.is_empty() {
-                        out.push((false, std::mem::take(&mut buf)));
-                    }
-                    out.push((true, format!("${{{}}}", name)));
-                    i = end + 1;
-                    continue;
-                }
-            }
-        }
-        let ch = s[i..]
-            .chars()
-            .next()
-            .expect("i stays inside s while the loop runs");
-        buf.push(ch);
-        i += ch.len_utf8();
-    }
-    if !buf.is_empty() {
-        out.push((false, buf));
-    }
-    out
+    script_block(parts, cx)
 }

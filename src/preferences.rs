@@ -110,6 +110,45 @@ impl RememberUnlock {
     }
 }
 
+/// How long the vault stays open without a key press or a mouse move.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LockAfter {
+    #[default]
+    Never,
+    FiveMinutes,
+    FifteenMinutes,
+    OneHour,
+}
+
+impl LockAfter {
+    pub const ALL: [LockAfter; 4] = [
+        Self::Never,
+        Self::FiveMinutes,
+        Self::FifteenMinutes,
+        Self::OneHour,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::FiveMinutes => "5 min",
+            Self::FifteenMinutes => "15 min",
+            Self::OneHour => "60 min",
+        }
+    }
+
+    pub fn duration(self) -> Option<Duration> {
+        let minutes = match self {
+            Self::Never => return None,
+            Self::FiveMinutes => 5,
+            Self::FifteenMinutes => 15,
+            Self::OneHour => 60,
+        };
+        Some(Duration::from_secs(minutes * 60))
+    }
+}
+
 /// The terminal font when `terminal_font_family` is not set: the fixed list
 /// earlier builds offered.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
@@ -443,6 +482,10 @@ pub struct Preferences {
     pub is_touch_id_enabled: bool,
     #[serde(default, deserialize_with = "or_default")]
     pub remember_unlock: RememberUnlock,
+    #[serde(default, deserialize_with = "or_default")]
+    pub lock_after: LockAfter,
+    #[serde(default)]
+    pub is_locked_on_sleep: bool,
     /// Whether a session shows the server panel on its right.
     #[serde(default)]
     pub is_server_panel_shown: bool,
@@ -788,6 +831,8 @@ impl Default for Preferences {
             is_sidebar_shown: true,
             is_touch_id_enabled: false,
             remember_unlock: RememberUnlock::Never,
+            lock_after: LockAfter::Never,
+            is_locked_on_sleep: false,
             is_server_panel_shown: false,
             sidebar_width: None,
             is_inspector_shown: false,
@@ -999,6 +1044,16 @@ impl Preferences {
     pub fn is_touch_id_enabled(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|prefs| prefs.is_touch_id_enabled)
+    }
+
+    pub fn lock_after(cx: &gpui::App) -> LockAfter {
+        cx.try_global::<Self>()
+            .map_or(LockAfter::Never, |prefs| prefs.lock_after)
+    }
+
+    pub fn is_locked_on_sleep(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.is_locked_on_sleep)
     }
 
     pub fn remember_unlock(cx: &gpui::App) -> RememberUnlock {
@@ -1352,6 +1407,8 @@ impl Preferences {
             update_checks: current.update_checks,
             is_touch_id_enabled: current.is_touch_id_enabled,
             remember_unlock: current.remember_unlock,
+            lock_after: current.lock_after,
+            is_locked_on_sleep: current.is_locked_on_sleep,
             pinned_hosts: current.pinned_hosts.clone(),
             open_sidebar_groups: current.open_sidebar_groups.clone(),
             device_id: current.device_id,
@@ -1363,10 +1420,12 @@ impl Preferences {
 }
 
 /// Fields that belong to this computer and its vault, never exported or imported.
-const LOCAL_ONLY: [&str; 8] = [
+const LOCAL_ONLY: [&str; 10] = [
     "update_checks",
     "is_touch_id_enabled",
     "remember_unlock",
+    "lock_after",
+    "is_locked_on_sleep",
     "pinned_hosts",
     "open_sidebar_groups",
     "device_id",
@@ -1980,6 +2039,8 @@ mod tests {
         let current = Preferences {
             is_touch_id_enabled: true,
             remember_unlock: RememberUnlock::Day,
+            lock_after: LockAfter::FiveMinutes,
+            is_locked_on_sleep: true,
             update_checks: Some(UpdateChecks::Manual),
             pinned_hosts: vec![uuid::Uuid::nil()],
             device_id: Some(uuid::Uuid::nil()),
@@ -1991,6 +2052,8 @@ mod tests {
             "terminal_scheme": "no-such-scheme",
             "is_touch_id_enabled": false,
             "remember_unlock": "never",
+            "lock_after": "never",
+            "is_locked_on_sleep": false,
             "update_checks": "on_start",
             "pinned_hosts": [],
             "device_id": "00000000-0000-0000-0000-000000000001"
@@ -2001,6 +2064,8 @@ mod tests {
         assert_eq!(imported.terminal_scheme, TerminalScheme::default());
         assert!(imported.is_touch_id_enabled);
         assert_eq!(imported.remember_unlock, RememberUnlock::Day);
+        assert_eq!(imported.lock_after, LockAfter::FiveMinutes);
+        assert!(imported.is_locked_on_sleep);
         assert_eq!(imported.update_checks, Some(UpdateChecks::Manual));
         assert_eq!(imported.pinned_hosts, vec![uuid::Uuid::nil()]);
         assert_eq!(imported.device_id, Some(uuid::Uuid::nil()));

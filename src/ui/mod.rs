@@ -1,6 +1,7 @@
 pub mod app_menu;
 pub mod app_picker;
 pub mod app_view;
+pub mod auto_lock;
 pub mod closed_tabs;
 pub mod command_palette;
 pub mod confirm_dialog;
@@ -39,6 +40,8 @@ pub mod settings;
 pub mod sftp_browser;
 pub mod shortcut_hints;
 pub mod sidebar;
+pub mod snippet_prompt;
+pub mod sudo_prompt;
 pub mod sync_service;
 pub mod tasks_popover;
 pub mod terminal_element;

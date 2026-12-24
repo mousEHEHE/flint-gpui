@@ -343,6 +343,8 @@ mod tests {
             "ui_scale": 2.0,
             "translucency": 0,
             "remember_unlock": "day",
+            "lock_after": "five_minutes",
+            "is_locked_on_sleep": true,
             "is_settings_auto_applied": true,
             "no_such_key": 1,
             "terminal_font_size": "huge",

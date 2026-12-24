@@ -12,7 +12,7 @@ use gpui_component::{
 use secrecy::{ExposeSecret as _, SecretString};
 
 use crate::account::{self, AccountError, Api};
-use crate::preferences::{Preferences, RememberUnlock};
+use crate::preferences::{LockAfter, Preferences, RememberUnlock};
 use crate::touch_id::METHOD_NAME;
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
@@ -666,6 +666,35 @@ impl VaultPane {
             )),
         )
         .into_any_element()];
+        lock_rows.push(
+            row(
+                "Lock after",
+                Some("Without a key press or a mouse move in flint.".into()),
+                controls::segmented(
+                    "lock-after",
+                    LockAfter::ALL
+                        .map(|choice| (choice, choice.label().into()))
+                        .to_vec(),
+                    Some(Preferences::lock_after(cx)),
+                    |choice, _, cx| Preferences::update(cx, |prefs| prefs.lock_after = choice),
+                ),
+            )
+            .into_any_element(),
+        );
+        lock_rows.push(
+            row(
+                "Lock when the computer sleeps",
+                None,
+                controls::switch(
+                    "lock-on-sleep",
+                    Preferences::is_locked_on_sleep(cx),
+                    |is_on, _, cx| {
+                        Preferences::update(cx, |prefs| prefs.is_locked_on_sleep = is_on)
+                    },
+                ),
+            )
+            .into_any_element(),
+        );
         if self.is_touch_id_available || Preferences::is_touch_id_enabled(cx) {
             lock_rows.push(self.render_touch_id(cx));
         }

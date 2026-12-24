@@ -1,3 +1,4 @@
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 
 use gpui::prelude::*;
@@ -25,6 +26,7 @@ use crate::ssh::{AuthCredential, ForwardState, SshRoute, TransferOutcome};
 use crate::ssh_target::{find_saved_host, find_saved_jump_host, SshTarget};
 use crate::ui::app_menu::{About, SendFeedback, ShowShortcuts};
 use crate::ui::app_picker::{AppPicker, AppPickerEvent};
+use crate::ui::auto_lock::{self, AutoLock};
 use crate::ui::closed_tabs::ClosedTabs;
 use crate::ui::command_palette::{CommandPalette, CommandPaletteEvent, PaletteCommand};
 use crate::ui::confirm_dialog::{self, Question};
@@ -37,13 +39,15 @@ use crate::ui::name_dialog::{self, NameRequest};
 use crate::ui::passphrase_prompt::{PassphrasePromptEvent, PassphrasePromptView};
 use crate::ui::server_form::{FormEvent, FormMode, ServerFormView};
 use crate::ui::server_session::{
-    connect_time_message, ForwardRuntime, ServerSession, ServerSessionEvent, UnsentFiles,
+    carry_forwards, connect_time_message, with_session_only, ForwardRuntime, ServerSession,
+    ServerSessionEvent, UnsentFiles,
 };
 use crate::ui::servers_view::{HostScope, ServersView, ServersViewEvent};
 use crate::ui::settings::{SettingsSection, SettingsView, SettingsViewEvent};
 use crate::ui::sftp_browser::{ReopenedFile, RestorePaths, SftpBrowser, TransferKind};
 use crate::ui::shortcut_hints;
 use crate::ui::sidebar::{HostStatus, Sidebar, SidebarEvent};
+use crate::ui::snippet_prompt::{self, SnippetAnswer, SnippetQuestion};
 use crate::ui::sync_service::SyncService;
 use crate::ui::tasks_popover::TransferBatch;
 use crate::ui::terminal_tabs::running_work;
@@ -57,6 +61,7 @@ use crate::ui::{rems_from_px, scaled_px};
 use crate::ui::{resize_edge, ResizeEdge};
 use crate::vault::{AuthMethod, ServerEntry, SettingsState, VaultError, VaultManager};
 use flint_core::route::{self, CredentialIssue};
+use flint_core::snippet_variables::Template;
 
 actions!(
     app_view,
@@ -166,11 +171,22 @@ pub struct AppView {
     /// Dead sessions that asked for a fresh connection while the vault was
     /// locked (a wake from sleep does this).
     sessions_owed_reconnect: Vec<WeakEntity<ServerSession>>,
+    /// By host: the forwards of a session that is being replaced, so the new
+    /// one starts those the user had running.
+    reconnected_forwards: HashMap<Uuid, Vec<ForwardRuntime>>,
     /// An "open with" request that arrived while the vault was locked.
     picker_owed_after_unlock: Option<(String, PathBuf)>,
     /// The tabs of the last run. They need the vault, so they open on the
     /// first unlock; until then the file must not be written over.
     tabs_owed_after_unlock: Option<OpenTabs>,
+    auto_lock: AutoLock,
+    /// Snippets that wait for the user to fill in their variables.
+    snippet_runs: VecDeque<SnippetRun>,
+    /// The one whose dialog is open.
+    asked_snippet_run: Option<SnippetRun>,
+    /// The last value of each variable, by snippet and name. They may be
+    /// secrets: never written to disk, and gone when the vault locks.
+    snippet_values: HashMap<(Uuid, String), String>,
     /// The synced settings version the banner shows, so it is not pushed again.
     offered_settings_version: Option<Uuid>,
     status: String,
@@ -351,10 +367,40 @@ impl AppView {
         // comes back to a dead link and a backoff timer that was counting down
         // against a network that no longer existed.
         let weak_self = cx.entity().downgrade();
+        let window_handle = window.window_handle();
         cx.on_system_wake(move |cx| {
+            // The lock first: a session may ask for the vault to reconnect.
+            window_handle
+                .update(cx, |_, window, cx| {
+                    weak_self
+                        .update(cx, |this, cx| this.lock_for_sleep(window, cx))
+                        .ok();
+                })
+                .ok();
             weak_self
                 .update(cx, |this, cx| this.retry_sessions_after_wake(cx))
                 .ok();
+        })
+        .detach();
+        let weak_self = cx.weak_entity();
+        cx.on_system_sleep(move |cx| {
+            window_handle
+                .update(cx, |_, window, cx| {
+                    weak_self
+                        .update(cx, |this, cx| this.lock_for_sleep(window, cx))
+                        .ok();
+                })
+                .ok();
+        })
+        .detach();
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor()
+                .timer(auto_lock::CHECK_INTERVAL)
+                .await;
+            let checked = this.update_in(cx, |this, window, cx| this.lock_if_due(window, cx));
+            if checked.is_err() {
+                break;
+            }
         })
         .detach();
 
@@ -420,8 +466,13 @@ impl AppView {
             pending_key_for_server: None,
             sessions_owed_startup_snippet: Vec::new(),
             sessions_owed_reconnect: Vec::new(),
+            reconnected_forwards: HashMap::new(),
             picker_owed_after_unlock: None,
             tabs_owed_after_unlock: Some(OpenTabs::load()),
+            auto_lock: AutoLock::new(cx),
+            snippet_runs: VecDeque::new(),
+            asked_snippet_run: None,
+            snippet_values: HashMap::new(),
             offered_settings_version: None,
             status: String::new(),
             is_status_error: false,
@@ -461,12 +512,32 @@ impl AppView {
         cx.notify();
     }
 
+    /// Runs before the sleep and again after it: the system may not have left
+    /// time for the first.
+    fn lock_for_sleep(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.auto_lock.note_sleep(cx);
+        self.lock_if_due(window, cx);
+    }
+
+    fn lock_if_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_vault_locked(cx) {
+            return;
+        }
+        let has_unsaved_work =
+            self.servers_view.read(cx).has_unsaved_form(cx) || self.has_unsaved_settings(cx);
+        if self.auto_lock.is_due(has_unsaved_work, cx) {
+            tracing::info!("locking the vault by itself");
+            self.lock_vault(window, cx);
+        }
+    }
+
     /// Close what sits on top of the main view. Anything left open would keep
     /// vault data alive (an edit form holds cleartext credentials) and would
     /// be back on screen after the next unlock.
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_settings(cx);
         self.command_palette = None;
+        self.drop_snippet_runs();
         window.close_all_dialogs(cx);
         self.key_share_asked = None;
         self.servers_view.update(cx, |view, cx| view.close_form(cx));
@@ -487,6 +558,7 @@ impl AppView {
         self.pending_key_for_server = None;
         self.sessions_owed_startup_snippet.clear();
         self.sessions_owed_reconnect.clear();
+        self.reconnected_forwards.clear();
         self.picker_owed_after_unlock = None;
         self.tabs_owed_after_unlock = None;
         self.change_active_tab(0, cx);
@@ -500,6 +572,7 @@ impl AppView {
     /// the user works and catch up on what could not be done while locked.
     pub fn resume_after_unlock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.focus_handle.focus(window, cx);
+        self.auto_lock.restart();
 
         if let Some(open_tabs) = self.tabs_owed_after_unlock.take() {
             self.reopen_tabs(open_tabs, window, cx);
@@ -1042,6 +1115,7 @@ impl AppView {
     /// The connect a snippet or key was queued for did not start, so it must
     /// not run on some later connect to the same host.
     fn forget_pending_snippet(&mut self, server_id: Uuid) {
+        self.reconnected_forwards.remove(&server_id);
         let server_id = server_id.to_string();
         let is_key_for_host = self
             .pending_key_for_server
@@ -1235,15 +1309,113 @@ impl AppView {
             tracing::warn!(?snippet_id, "snippet not found for run");
             return;
         };
-        let Some(shell) = session.read(cx).shell_handle(cx) else {
-            tracing::warn!(
-                ?snippet_id,
-                "snippet run requested but the session has no shell"
-            );
+        let run = SnippetRun {
+            session: session.downgrade(),
+            server_id,
+            snippet_id,
+            template: Template::new(&script),
+            is_startup: false,
+        };
+        self.run_or_ask(run, script, cx);
+    }
+
+    /// Send a snippet to its session, or first ask for its variables: the
+    /// shell on the host would read an unknown one as nothing. Every way to
+    /// run a snippet ends here.
+    fn run_or_ask(&mut self, run: SnippetRun, script: String, cx: &mut Context<Self>) {
+        // Not connected: it says so at once instead of asking first.
+        if !run.template.needs_answer() || run.shell(cx).is_none() {
+            self.send_snippet(&run, script, cx);
+            return;
+        }
+        // A session that connected again asks about its startup snippet once.
+        let is_waiting = self
+            .asked_snippet_run
+            .iter()
+            .chain(&self.snippet_runs)
+            .any(|other| other.is_startup && other.session == run.session);
+        if run.is_startup && is_waiting {
+            return;
+        }
+        self.snippet_runs.push_back(run);
+        cx.notify();
+    }
+
+    fn send_snippet(&mut self, run: &SnippetRun, script: String, cx: &mut Context<Self>) {
+        let Some(shell) = run.shell(cx) else {
+            tracing::warn!(snippet_id = %run.snippet_id, "no shell to run the snippet in");
+            self.set_error("The snippet did not run: not connected.".to_string(), cx);
             return;
         };
-        self.record_snippet_used(snippet_id, server_id, cx);
+        self.record_snippet_used(run.snippet_id, run.server_id, cx);
         send_script(shell, script, cx);
+    }
+
+    /// The next snippet to ask about: one of the tab in front, and only while
+    /// nothing else is open.
+    fn next_snippet_run(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<usize> {
+        if self.snippet_runs.is_empty()
+            || self.is_vault_locked(cx)
+            || self.is_overlay_open(window, cx)
+        {
+            return None;
+        }
+        let front = self.tabs.get(self.active_tab)?.downgrade();
+        self.snippet_runs
+            .iter()
+            .position(|run| run.session == front)
+    }
+
+    fn ask_next_snippet(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = self.next_snippet_run(window, cx);
+        let Some(run) = index.and_then(|index| self.snippet_runs.remove(index)) else {
+            return;
+        };
+        let Some(session) = run.session.upgrade() else {
+            return;
+        };
+        let initial = run.template.variables.iter().map(|variable| {
+            let key = (run.snippet_id, variable.name.clone());
+            let last = self.snippet_values.get(&key).cloned();
+            last.or(variable.default.clone()).unwrap_or_default()
+        });
+        let question = SnippetQuestion {
+            template: run.template.clone(),
+            host: session.read(cx).conn_info.display_name().to_string(),
+            initial: initial.collect(),
+            is_asked_for: !run.is_startup,
+        };
+        self.asked_snippet_run = Some(run);
+        let view = cx.weak_entity();
+        snippet_prompt::ask(question, window, cx, move |answer, _, cx| {
+            view.update(cx, |this, cx| this.finish_snippet_run(answer, cx))
+                .ok();
+        });
+    }
+
+    fn finish_snippet_run(&mut self, answer: SnippetAnswer, cx: &mut Context<Self>) {
+        let Some(run) = self.asked_snippet_run.take() else {
+            return;
+        };
+        let SnippetAnswer::Run { script, values } = answer else {
+            return;
+        };
+        for (name, value) in values {
+            self.snippet_values.insert((run.snippet_id, name), value);
+        }
+        self.send_snippet(&run, script, cx);
+    }
+
+    /// Drop the open question, the waiting ones and the values of earlier
+    /// ones. A startup snippet is asked about again after the next unlock.
+    fn drop_snippet_runs(&mut self) {
+        self.snippet_values.clear();
+        let runs = self.asked_snippet_run.take().into_iter();
+        for run in runs.chain(self.snippet_runs.drain(..)) {
+            if run.is_startup && !self.sessions_owed_startup_snippet.contains(&run.session) {
+                self.sessions_owed_startup_snippet.push(run.session);
+            }
+        }
     }
 
     /// Run the host's startup snippet on the session that just connected.
@@ -1266,13 +1438,19 @@ impl AppView {
         let Some((snippet_id, script)) = startup else {
             return;
         };
-        let Some(shell) = session.read(cx).shell_handle(cx) else {
+        if session.read(cx).shell_handle(cx).is_none() {
             return;
-        };
+        }
 
         tracing::info!(%server_id, %snippet_id, "running startup snippet");
-        self.record_snippet_used(snippet_id, server_id, cx);
-        send_script(shell, script, cx);
+        let run = SnippetRun {
+            session: session.downgrade(),
+            server_id,
+            snippet_id,
+            template: Template::new(&script),
+            is_startup: true,
+        };
+        self.run_or_ask(run, script, cx);
     }
 
     /// Give the keys to the terminal of the tab in front. `false` when there
@@ -1710,6 +1888,7 @@ impl AppView {
 
         // Single-open guard: activate existing tab if already open.
         if let Some(idx) = self.tab_index_for_host(&server_id, cx) {
+            self.reconnected_forwards.remove(&entry.id);
             self.change_active_tab(idx, cx);
             return;
         }
@@ -1904,12 +2083,16 @@ impl AppView {
             .read(cx)
             .manager()
             .is_some_and(|vm| vm.is_team_record(entry.id));
-        let forwards = forward_runtimes(&entry, is_team_host);
+        let mut forwards = forward_runtimes(&entry, is_team_host);
+        if let Some(previous) = self.reconnected_forwards.remove(&entry.id) {
+            forwards = with_session_only(forwards, &previous);
+            carry_forwards(&mut forwards, &previous);
+        }
         drop(entry);
 
         let file_associations = self.file_associations.clone();
         let session = cx.new(|cx| {
-            ServerSession::start_connect(
+            let mut session = ServerSession::start_connect(
                 conn_info,
                 route,
                 initial_restore,
@@ -1917,7 +2100,9 @@ impl AppView {
                 file_associations,
                 self.vault_state.clone(),
                 cx,
-            )
+            );
+            session.can_offer_password = !is_team_host;
+            session
         });
 
         self.add_session_tab(session, window, cx);
@@ -2167,10 +2352,12 @@ impl AppView {
         // is required: open_server's single-open guard would otherwise just
         // re-activate this dead tab instead of connecting.
         let server_id = session.read(cx).server_id.clone();
+        let forwards = session.read(cx).forwards.clone();
         if let Some(idx) = self.tabs.iter().position(|s| s == session) {
             self.close_tab(idx, cx);
         }
         if let Ok(id) = Uuid::parse_str(&server_id) {
+            self.reconnected_forwards.insert(id, forwards);
             self.open_server_by_id(id, window, cx);
         }
     }
@@ -3798,6 +3985,9 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus_front_tab_if_changed(window, cx);
+        if self.next_snippet_run(window, cx).is_some() {
+            cx.defer_in(window, |this, window, cx| this.ask_next_snippet(window, cx));
+        }
         // The keys came back here (a closed palette, a start with no tabs)
         // while the host list shows: they belong to the list.
         if self.active_tab >= self.tabs.len() && self.focus_handle.is_focused(window) {
@@ -4017,7 +4207,27 @@ impl Render for AppView {
             }))
             .children(sidebar_column)
             .child(main_column)
+            .child(self.auto_lock.mouse_watch())
             .when_some(self.command_palette.as_ref(), |el, sl| el.child(sl.clone()))
+    }
+}
+
+/// A snippet on its way to a session's shell.
+struct SnippetRun {
+    session: WeakEntity<ServerSession>,
+    server_id: Uuid,
+    snippet_id: Uuid,
+    template: Template,
+    /// The host's startup snippet: nobody pressed Run for it.
+    is_startup: bool,
+}
+
+impl SnippetRun {
+    /// The shell it goes to, while the session is connected.
+    fn shell(&self, cx: &App) -> Option<crate::shell::ShellHandle> {
+        let session = self.session.upgrade()?;
+        let session = session.read(cx);
+        session.shell_handle(cx).filter(|_| session.is_connected())
     }
 }
 
@@ -4110,7 +4320,10 @@ fn forward_runtimes(entry: &ServerEntry, is_team_host: bool) -> Vec<ForwardRunti
             spec: forward.spec(),
             name: forward.name.clone(),
             auto_start: forward.auto_start && !is_team_host,
+            is_session_only: false,
             state: ForwardState::Stopped { reason: None },
+            is_wanted: forward.auto_start && !is_team_host,
+            bind_tries_left: 0,
         })
         .collect()
 }

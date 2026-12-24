@@ -356,7 +356,7 @@ pub fn fill_bytes(current: &str, target: &str) -> Vec<u8> {
 /// cursor visible, not in an alt-screen app (vim/htop/less), not mouse-reporting,
 /// and the cursor sitting at the end of its line (nothing but blanks to its
 /// right). Returns `None` otherwise.
-fn readable_line(snap: &TermSnapshot) -> Option<String> {
+pub(crate) fn readable_line(snap: &TermSnapshot) -> Option<String> {
     if snap.display_offset != 0
         || !snap.cursor_visible
         || snap.alt_screen
@@ -376,16 +376,16 @@ fn readable_line(snap: &TermSnapshot) -> Option<String> {
 
 /// A wide character takes two cells; the spacer after it is not a real blank.
 fn row_text(cells: &[SnapshotCell]) -> String {
-    cells
-        .iter()
-        .filter(|cell| !cell.wide_char_spacer)
-        .map(|cell| cell.c)
-        .collect()
+    let mut text = String::with_capacity(cells.len());
+    for cell in cells.iter().filter(|cell| !cell.wide_char_spacer) {
+        cell.push_to(&mut text);
+    }
+    text
 }
 
 /// Full text of every grid row from the top down to the cursor row, for
 /// [`resolve_learn`]. `None` while the grid is not the live shell screen.
-fn rows_to_cursor(snap: &TermSnapshot) -> Option<Vec<String>> {
+pub(crate) fn rows_to_cursor(snap: &TermSnapshot) -> Option<Vec<String>> {
     if snap.display_offset != 0 || snap.alt_screen {
         return None;
     }

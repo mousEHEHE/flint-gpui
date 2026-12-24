@@ -864,8 +864,8 @@ fn host_label(entry: &ServerEntrySummary) -> SharedString {
     .into()
 }
 
-/// Marks an open session that printed something while it was not in front.
-fn unseen_dot() -> gpui::Div {
+/// Marks an open session, or a terminal's tab, that printed something out of sight.
+pub(crate) fn unseen_dot() -> gpui::Div {
     div()
         .flex_none()
         .size(rems_from_px(6.))

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::connection::{Connection, ForwardSpec};
+use crate::connection::{Connection, ForwardKind, ForwardSpec};
 use crate::file_associations::SharedFileAssociations;
 use crate::preferences::{Preferences, TerminalPosition};
 use crate::shell::ShellHandle;
@@ -46,14 +46,15 @@ pub struct DisconnectedState {
     pub preserved: PreservedFiles,
     /// Why the last attempt failed, shown under the title.
     pub reason: String,
-    is_stopped_by_user: bool,
+    is_transient: bool,
 }
 
 impl DisconnectedState {
-    /// Reconnecting would take away the note about unsaved files, and a
-    /// session the user stopped must stay stopped.
+    /// Reconnecting would take away the note about unsaved files. A session
+    /// the user stopped must stay stopped, and one that was refused or needs
+    /// a typed code would only fail again.
     fn is_reconnected_after_wake(&self) -> bool {
-        self.preserved.count == 0 && !self.is_stopped_by_user
+        self.preserved.count == 0 && self.is_transient
     }
 }
 
@@ -110,18 +111,35 @@ impl TransferTask {
 
 /// One of the host's saved forwards plus how it is doing right now. The
 /// session owns these, not the SSH thread: forwards die with the connection and
-/// the auto-start ones are re-armed on every reconnect.
+/// the wanted ones are started again on every reconnect.
 #[derive(Clone)]
 pub struct ForwardRuntime {
     pub spec: ForwardSpec,
     pub name: String,
     pub auto_start: bool,
+    /// Started from the Tools tab: not in the vault, and gone once stopped.
+    pub is_session_only: bool,
     pub state: ForwardState,
+    /// Runs whenever the session is connected: `auto_start` until the user
+    /// starts or stops it by hand. Never saved.
+    pub is_wanted: bool,
+    /// How many times a failed bind is still tried again.
+    pub bind_tries_left: usize,
 }
 
 impl ForwardRuntime {
     pub fn is_bound(&self) -> bool {
         matches!(self.state, ForwardState::Bound { .. })
+    }
+
+    /// Take one of the tries left, if the bind failed and there is one.
+    fn next_bind_retry(&mut self) -> Option<Duration> {
+        if self.failure().is_none() || !self.is_wanted || self.bind_tries_left == 0 {
+            return None;
+        }
+        let delay = REMOTE_BIND_RETRIES[REMOTE_BIND_RETRIES.len() - self.bind_tries_left];
+        self.bind_tries_left -= 1;
+        Some(Duration::from_secs(delay))
     }
 
     /// The reason it stopped, when it stopped by itself rather than on request.
@@ -407,8 +425,8 @@ pub(crate) struct ConnectFailure {
 
 /// How the active connection ended, telling the reconnect loop what to do next.
 enum SessionOutcome {
-    /// The connection is over. `None` is a plain drop with nothing to report.
-    Ended(Option<ConnectFailure>),
+    /// The connection is over.
+    Ended(ConnectFailure),
     /// The session entity is gone. Stop.
     Gone,
 }
@@ -563,6 +581,7 @@ async fn drive_connection(
 ) -> SessionOutcome {
     let event_rx = conn.subscribe_events();
     let mut has_waited_on_user = false;
+    let mut is_ready = false;
     while let Ok(event) = event_rx.recv().await {
         match event {
             SshConnectionEvent::Connected => {
@@ -629,21 +648,14 @@ async fn drive_connection(
                         if built.is_err() {
                             return SessionOutcome::Gone;
                         }
+                        is_ready = true;
 
                         // Forwards die with the connection, so every connect
-                        // re-arms the ones marked auto-start. A forward the
-                        // user started by hand is deliberately not persisted.
-                        let auto_start = this
-                            .update(cx, |session, _| {
-                                session
-                                    .forwards
-                                    .iter()
-                                    .filter(|f| f.auto_start)
-                                    .map(|f| f.spec.clone())
-                                    .collect::<Vec<_>>()
-                            })
+                        // starts the wanted ones again.
+                        let wanted = this
+                            .update(cx, |session, _| session.arm_forwards())
                             .unwrap_or_default();
-                        for spec in auto_start {
+                        for spec in wanted {
                             conn.start_forward(spec).await;
                         }
 
@@ -663,12 +675,12 @@ async fn drive_connection(
                         else {
                             return SessionOutcome::Gone;
                         };
-                        return SessionOutcome::Ended(Some(ConnectFailure {
+                        return SessionOutcome::Ended(ConnectFailure {
                             entry_id,
                             message,
                             is_password_rejected: false,
-                            is_transient: true,
-                        }));
+                            is_transient: !has_waited_on_user,
+                        });
                     }
                 }
             }
@@ -681,12 +693,15 @@ async fn drive_connection(
                         is_password_rejected: matches!(error, AuthError::WrongPassword),
                         // A failed TCP connect is transient (server still
                         // booting, flaky network). A rejected credential is not.
-                        is_transient: matches!(error, AuthError::ConnectionFailed(_)),
+                        // Nor is one that waited for a typed answer: another
+                        // try would only ask again.
+                        is_transient: matches!(error, AuthError::ConnectionFailed(_))
+                            && !has_waited_on_user,
                         entry_id,
                     }
                 });
                 return match failure {
-                    Ok(failure) => SessionOutcome::Ended(Some(failure)),
+                    Ok(failure) => SessionOutcome::Ended(failure),
                     Err(_) => SessionOutcome::Gone,
                 };
             }
@@ -741,13 +756,21 @@ async fn drive_connection(
                     return SessionOutcome::Gone;
                 }
             }
-            SshConnectionEvent::Disconnected => {
-                return SessionOutcome::Ended(None);
-            }
+            SshConnectionEvent::Disconnected => break,
         }
     }
-    // The event channel closed without a Disconnected event. Treat it as a loss.
-    SessionOutcome::Ended(None)
+    // Also when the event channel closed without a Disconnected event.
+    let lost = this.update(cx, |session, _| ConnectFailure {
+        entry_id: session.server_id.clone(),
+        message: CONNECTION_CLOSED.to_string(),
+        is_password_rejected: false,
+        // As above: a prompt nobody answered would come up again.
+        is_transient: is_ready || !has_waited_on_user,
+    });
+    match lost {
+        Ok(failure) => SessionOutcome::Ended(failure),
+        Err(_) => SessionOutcome::Gone,
+    }
 }
 
 pub struct ServerSession {
@@ -788,6 +811,9 @@ pub struct ServerSession {
     /// connects. A jumped session can ask for the bastion's and then the
     /// target's, so an earlier one must outlive a later failure.
     passwords_to_save: Vec<(String, Zeroizing<String>)>,
+    /// Whether the terminals may offer the saved login password to `sudo`.
+    /// Off for a team host: its password is not the user's own.
+    pub(crate) can_offer_password: bool,
     /// `Some(attempt)` while an automatic reconnect is in flight (drives the
     /// "Reconnecting" banner). `None` once connected or permanently given up.
     pub reconnecting: Option<u32>,
@@ -809,7 +835,7 @@ pub struct ServerSession {
     /// the host itself, and the fingerprints to trust silently. Shared with the
     /// reconnect loop, which respawns from it: accepting a key mid-session
     /// updates the matching hop so later reconnects don't re-prompt.
-    route: Arc<Mutex<SshRoute>>,
+    pub(crate) route: Arc<Mutex<SshRoute>>,
     /// Edited files that differ from the host, in the order they are asked about.
     /// With a `ReopenedFile` the user was opening it; without, a sync found it.
     pub pending_conflict: VecDeque<(PathBuf, Option<ReopenedFile>)>,
@@ -918,10 +944,9 @@ impl ServerSession {
             let first_conn = ssh_conn.clone();
             let route = route.clone();
             let retry_rx = retry_rx.clone();
-            let target_id = server_id.clone();
             cx.spawn(async move |this, cx| {
                 let mut conn = first_conn;
-                let mut attempt: u32 = 0;
+                let mut ladder = ReconnectLadder::default();
                 loop {
                     // Publish the active connection (and any reconnect status) so the
                     // UI and snippet runs see the live handle.
@@ -930,7 +955,7 @@ impl ServerSession {
                             session.connection = Some(conn.clone());
                             session.connection_generation =
                                 session.connection_generation.wrapping_add(1);
-                            session.reconnecting = (attempt > 0).then_some(attempt);
+                            session.reconnecting = (ladder.attempt > 0).then_some(ladder.attempt);
                             // Prompts from a dead connection cannot be
                             // answered. Drop them so a stale modal does not
                             // stay over the reconnect or lost screen.
@@ -951,14 +976,7 @@ impl ServerSession {
                     let failure =
                         match drive_connection(conn.clone(), connect_started, &this, cx).await {
                             SessionOutcome::Gone => break,
-                            SessionOutcome::Ended(failure) => {
-                                failure.unwrap_or_else(|| ConnectFailure {
-                                    entry_id: target_id.clone(),
-                                    message: CONNECTION_CLOSED.to_string(),
-                                    is_password_rejected: false,
-                                    is_transient: true,
-                                })
-                            }
+                            SessionOutcome::Ended(failure) => failure,
                         };
                     // The workers of this connection went down without a final
                     // report. The left server stays connected, and so does a
@@ -976,19 +994,38 @@ impl ServerSession {
                     }) else {
                         break;
                     };
-                    // The retries are counted per drop. Without this a tab
-                    // that recovered five times would give up on the sixth
-                    // drop without a single try.
+                    // A nudge that came during a retry (a wake, "Try now")
+                    // starts the wait over. One that came while the link was
+                    // healthy says nothing about it.
+                    let was_nudged = retry_rx.try_recv().is_ok();
                     if has_recovered {
-                        attempt = 0;
+                        ladder = ReconnectLadder::default();
+                    } else if was_nudged {
+                        ladder.restart();
                     }
 
                     // The retry ladder is for a link that dropped. A host that
                     // never connected is more likely mistyped than flaky, so
                     // the user gets the reason at once instead of a long wait.
-                    let is_retrying =
-                        has_connected && failure.is_transient && attempt < MAX_RECONNECT_ATTEMPTS;
-                    if !is_retrying {
+                    let delay = (has_connected && failure.is_transient)
+                        .then(|| ladder.next_delay(Instant::now()))
+                        .flatten();
+                    if let Some(delay) = delay {
+                        if this
+                            .update(cx, |session, cx| {
+                                session.reconnecting = Some(ladder.attempt);
+                                cx.notify();
+                            })
+                            .is_err()
+                        {
+                            break;
+                        }
+                        let timer = cx.background_executor().timer(delay);
+                        let nudge = finish_within(retry_rx.recv(), timer).await;
+                        if nudge.is_some() {
+                            ladder.restart();
+                        }
+                    } else {
                         if this
                             .update(cx, |session, cx| session.give_up(failure, cx))
                             .is_err()
@@ -1006,24 +1043,6 @@ impl ServerSession {
                         if retry_rx.recv().await.is_err() {
                             break;
                         }
-                    } else {
-                        attempt += 1;
-                        // Back off 1s, 2s, 4s, then 8s between tries.
-                        if this
-                            .update(cx, |session, cx| {
-                                session.reconnecting = Some(attempt);
-                                cx.notify();
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                        // A nudge that arrived while the link was healthy says
-                        // nothing about this wait. Drop it before listening.
-                        while retry_rx.try_recv().is_ok() {}
-                        let backoff = Duration::from_secs(1u64 << (attempt - 1).min(3));
-                        let timer = cx.background_executor().timer(backoff);
-                        futures::future::select(Box::pin(timer), Box::pin(retry_rx.recv())).await;
                     }
                     connect_started = Instant::now();
                     // Clone out of the mutex in one statement: the guard must
@@ -1052,6 +1071,7 @@ impl ServerSession {
             password_input: None,
             is_saving_password: true,
             passwords_to_save: Vec::new(),
+            can_offer_password: false,
             reconnecting: None,
             host_key_prompt: None,
             auth_prompt: None,
@@ -1140,6 +1160,7 @@ impl ServerSession {
             password_input: None,
             is_saving_password: false,
             passwords_to_save: Vec::new(),
+            can_offer_password: false,
             reconnecting: None,
             host_key_prompt: None,
             auth_prompt: None,
@@ -1599,7 +1620,7 @@ impl ServerSession {
                 host: self.conn_info.display_name().to_string(),
                 preserved,
                 reason: failure.message,
-                is_stopped_by_user: false,
+                is_transient: failure.is_transient,
             });
         }
         cx.emit(ServerSessionEvent::ConnectionStateChanged);
@@ -1622,9 +1643,6 @@ impl ServerSession {
             is_transient: false,
         };
         self.give_up(failure, cx);
-        if let Some(state) = &mut self.disconnected {
-            state.is_stopped_by_user = true;
-        }
     }
 
     /// Leave the error card and let the parked reconnect loop try again with
@@ -1754,7 +1772,24 @@ impl ServerSession {
         let Some(forward) = self.forwards.iter_mut().find(|f| f.spec.id == id) else {
             return;
         };
+        let is_stopped = matches!(state, ForwardState::Stopped { reason: None });
+        // A dropped link stops it too, but then it is still wanted.
+        if forward.is_session_only && is_stopped && !forward.is_wanted {
+            self.forwards.retain(|forward| forward.spec.id != id);
+            cx.notify();
+            return;
+        }
         forward.state = state;
+        if forward.is_bound() {
+            forward.bind_tries_left = 0;
+        }
+        if let Some(delay) = forward.next_bind_retry() {
+            tracing::info!(forward = %forward.name, ?delay, "remote port not free yet, trying again");
+            let tries_left = forward.bind_tries_left;
+            self.retry_forward_later(id.to_string(), tries_left, delay, cx);
+            cx.notify();
+            return;
+        }
         // An auto-start that failed has no other way to reach the user: the
         // popover may well be closed.
         if let Some(reason) = forward.failure() {
@@ -1764,11 +1799,53 @@ impl ServerSession {
         cx.notify();
     }
 
+    /// The forwards to start on a new connection.
+    fn arm_forwards(&mut self) -> Vec<ForwardSpec> {
+        let wanted = self.forwards.iter_mut().filter(|f| f.is_wanted);
+        wanted
+            .map(|forward| {
+                forward.bind_tries_left = match forward.spec.kind {
+                    ForwardKind::Remote => REMOTE_BIND_RETRIES.len(),
+                    ForwardKind::Local | ForwardKind::Dynamic => 0,
+                };
+                forward.spec.clone()
+            })
+            .collect()
+    }
+
+    fn retry_forward_later(
+        &self,
+        id: String,
+        tries_left: usize,
+        delay: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let generation = self.connection_generation;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            let start = this.update(cx, |session, _| {
+                // Another connection, or the user took over in the meantime.
+                let forward = session.forwards.iter().find(|f| f.spec.id == id)?;
+                let is_due = session.connection_generation == generation
+                    && forward.is_wanted
+                    && !forward.is_bound()
+                    && forward.bind_tries_left == tries_left;
+                let conn = session.connection.clone().filter(|_| is_due)?;
+                Some((conn, forward.spec.clone()))
+            });
+            if let Ok(Some((conn, spec))) = start {
+                conn.start_forward(spec).await;
+            }
+        })
+        .detach();
+    }
+
     /// Adopt the host's forwards after the server form saved them. A row the
     /// user deleted or re-pointed is stopped on the live connection first, so a
     /// session never keeps running a spec that no longer exists; it stays
     /// stopped until the user starts it again or the session reconnects.
     pub fn update_forwards(&mut self, saved: Vec<ForwardRuntime>, cx: &mut Context<Self>) {
+        let saved = with_session_only(saved, &self.forwards);
         // Stopped whether or not the row looks bound here: a forward started a
         // moment ago is still stopped in this list until its event lands, and
         // skipping it would leave it listening with no row to stop it from.
@@ -1780,15 +1857,7 @@ impl ServerSession {
             .collect();
 
         let mut next = saved;
-        for forward in next.iter_mut() {
-            let previous = self
-                .forwards
-                .iter()
-                .find(|old| is_same_route(&forward.spec, &old.spec));
-            if let Some(previous) = previous {
-                forward.state = previous.state.clone();
-            }
-        }
+        carry_forwards(&mut next, &self.forwards);
         self.forwards = next;
         cx.notify();
 
@@ -2169,7 +2238,10 @@ impl ServerSession {
                 div()
                     .flex_none()
                     .text_color(theme.muted_foreground)
-                    .child(format!("Attempt {attempt} of {MAX_RECONNECT_ATTEMPTS}")),
+                    .child(format!(
+                        "Attempt {attempt}, stops after {} min",
+                        RECONNECT_WINDOW.as_secs() / 60
+                    )),
             )
             .child(
                 Button::new("reconnect-now")
@@ -2661,6 +2733,32 @@ fn is_hop_password_empty(route: &SshRoute, entry_id: &str) -> bool {
     })
 }
 
+/// The saved forwards, and after them the ones only this session knows.
+pub fn with_session_only(
+    mut saved: Vec<ForwardRuntime>,
+    current: &[ForwardRuntime],
+) -> Vec<ForwardRuntime> {
+    saved.extend(current.iter().filter(|f| f.is_session_only).cloned());
+    saved
+}
+
+/// Keep the state of forwards that stay the same tunnel, and whether the user
+/// started or stopped them. A changed auto-start switch is the newer wish.
+pub fn carry_forwards(next: &mut [ForwardRuntime], previous: &[ForwardRuntime]) {
+    for forward in next {
+        let old = previous
+            .iter()
+            .find(|old| is_same_route(&forward.spec, &old.spec));
+        let Some(old) = old else { continue };
+        forward.state = old.state.clone();
+        forward.bind_tries_left = old.bind_tries_left;
+        forward.is_wanted = match forward.auto_start == old.auto_start {
+            true => old.is_wanted,
+            false => forward.auto_start || old.is_bound(),
+        };
+    }
+}
+
 /// Two specs describe the same tunnel: only the display name or the
 /// auto-start flag may differ.
 fn is_same_route(a: &ForwardSpec, b: &ForwardSpec) -> bool {
@@ -2683,9 +2781,44 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// a healthy session loses the user's shell.
 const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// How many times to silently retry a dropped connection before giving up and
-/// showing the permanent "connection lost" modal.
-const MAX_RECONNECT_ATTEMPTS: u32 = 5;
+/// How long to retry a dropped connection before giving up and showing the
+/// permanent "connection lost" modal.
+const RECONNECT_WINDOW: Duration = Duration::from_secs(10 * 60);
+
+/// The tries since a link dropped.
+#[derive(Default)]
+struct ReconnectLadder {
+    attempt: u32,
+    started_at: Option<Instant>,
+}
+
+impl ReconnectLadder {
+    /// The wait before the next try: 1, 2, 4, 8, then 15 seconds. `None` once
+    /// the window is over.
+    fn next_delay(&mut self, now: Instant) -> Option<Duration> {
+        let started_at = *self.started_at.get_or_insert(now);
+        if now.duration_since(started_at) >= RECONNECT_WINDOW {
+            return None;
+        }
+        self.attempt += 1;
+        let seconds = match self.attempt {
+            attempt @ 1..=4 => 1 << (attempt - 1),
+            _ => 15,
+        };
+        Some(Duration::from_secs(seconds))
+    }
+
+    /// Short waits and a full window again. The try that runs now counts as
+    /// the first.
+    fn restart(&mut self) {
+        self.attempt = 1;
+        self.started_at = None;
+    }
+}
+
+/// After a drop the server may hold a `-R` port until it notices, so a bind
+/// that failed right after a connect is tried again after these seconds.
+const REMOTE_BIND_RETRIES: [u64; 4] = [2, 5, 15, 30];
 
 impl ServerSession {
     fn on_server_panel_event(
@@ -2947,9 +3080,7 @@ impl Render for ServerSession {
                         .text_size(rems_from_px(11.5))
                         .text_color(theme.muted_foreground)
                         .child(match self.reconnecting {
-                            Some(n) => {
-                                format!("Reconnecting… (attempt {n} of {MAX_RECONNECT_ATTEMPTS})")
-                            }
+                            Some(n) => format!("Reconnecting… (attempt {n})"),
                             None => "Connecting…".to_string(),
                         }),
                 )
@@ -3032,6 +3163,34 @@ mod tests {
             username: "deploy".to_string(),
             is_jump,
         }
+    }
+
+    #[test]
+    fn saving_the_host_keeps_the_forwards_of_this_session() {
+        let forward = |id: &str, is_session_only| ForwardRuntime {
+            spec: ForwardSpec {
+                id: id.to_string(),
+                kind: crate::connection::ForwardKind::Local,
+                bind_address: "127.0.0.1".to_string(),
+                bind_port: 3000,
+                target_host: "127.0.0.1".to_string(),
+                target_port: 3000,
+            },
+            name: id.to_string(),
+            auto_start: false,
+            is_session_only,
+            state: ForwardState::Bound {
+                bound_port: 3000,
+                active: 1,
+            },
+            is_wanted: is_session_only,
+            bind_tries_left: 0,
+        };
+        let current = [forward("deleted", false), forward("from the tools", true)];
+        let next = with_session_only(vec![forward("saved", false)], &current);
+        let ids: Vec<_> = next.iter().map(|f| f.spec.id.as_str()).collect();
+        assert_eq!(ids, ["saved", "from the tools"]);
+        assert!(next[1].is_bound());
     }
 
     #[test]
@@ -3149,6 +3308,119 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_link_is_retried_for_ten_minutes() {
+        let dropped_at = Instant::now();
+        let after = |seconds| dropped_at + Duration::from_secs(seconds);
+        let mut ladder = ReconnectLadder::default();
+        let delays: Vec<_> = (0..7)
+            .map(|second| ladder.next_delay(after(second)).unwrap().as_secs())
+            .collect();
+        assert_eq!(delays, [1, 2, 4, 8, 15, 15, 15]);
+        assert_eq!(ladder.attempt, 7);
+        assert!(ladder.next_delay(after(599)).is_some());
+        assert!(ladder.next_delay(after(600)).is_none());
+
+        // A nudge opens a new window, counted from the next failure.
+        ladder.restart();
+        assert_eq!(ladder.next_delay(after(9000)), Some(Duration::from_secs(2)));
+        assert!(ladder.next_delay(after(9599)).is_some());
+        assert!(ladder.next_delay(after(9600)).is_none());
+    }
+
+    #[test]
+    fn attempts_that_only_fail_fast_stay_bounded() {
+        let mut now = Instant::now();
+        let mut ladder = ReconnectLadder::default();
+        while let Some(delay) = ladder.next_delay(now) {
+            now += delay;
+        }
+        assert_eq!(ladder.attempt, 43);
+    }
+
+    fn forward(id: &str, kind: ForwardKind, auto_start: bool) -> ForwardRuntime {
+        ForwardRuntime {
+            spec: ForwardSpec {
+                id: id.to_string(),
+                kind,
+                bind_address: "127.0.0.1".to_string(),
+                bind_port: 8080,
+                target_host: "db".to_string(),
+                target_port: 5432,
+            },
+            name: id.to_string(),
+            auto_start,
+            is_session_only: false,
+            state: ForwardState::Stopped { reason: None },
+            is_wanted: auto_start,
+            bind_tries_left: 0,
+        }
+    }
+
+    #[test]
+    fn a_hand_started_or_stopped_forward_stays_that_way() {
+        let mut started = forward("a", ForwardKind::Local, false);
+        started.is_wanted = true;
+        let mut stopped = forward("b", ForwardKind::Local, true);
+        stopped.is_wanted = false;
+        let previous = [started, stopped];
+
+        let mut next = [
+            forward("a", ForwardKind::Local, false),
+            forward("b", ForwardKind::Local, true),
+            forward("c", ForwardKind::Local, true),
+        ];
+        carry_forwards(&mut next, &previous);
+        assert_eq!(next.each_ref().map(|f| f.is_wanted), [true, false, true]);
+    }
+
+    #[test]
+    fn an_edited_forward_follows_the_edit() {
+        let mut previous = forward("a", ForwardKind::Local, false);
+        previous.is_wanted = true;
+
+        // Another port is another tunnel.
+        let mut next = [forward("a", ForwardKind::Local, false)];
+        next[0].spec.bind_port = 9090;
+        carry_forwards(&mut next, std::slice::from_ref(&previous));
+        assert!(!next[0].is_wanted);
+
+        // Auto-start was switched on for one the user had stopped.
+        previous.is_wanted = false;
+        let mut next = [forward("a", ForwardKind::Local, true)];
+        carry_forwards(&mut next, std::slice::from_ref(&previous));
+        assert!(next[0].is_wanted);
+
+        // Switched off, but it runs: it goes on until the user stops it.
+        let mut running = forward("a", ForwardKind::Local, true);
+        running.state = ForwardState::Bound {
+            bound_port: 8080,
+            active: 0,
+        };
+        let mut next = [forward("a", ForwardKind::Local, false)];
+        carry_forwards(&mut next, &[running]);
+        assert!(next[0].is_wanted && next[0].is_bound());
+    }
+
+    #[test]
+    fn a_failed_remote_bind_is_tried_again_a_few_times() {
+        let mut remote = forward("a", ForwardKind::Remote, true);
+        remote.bind_tries_left = REMOTE_BIND_RETRIES.len();
+        assert_eq!(remote.next_bind_retry(), None, "stopped on request");
+
+        remote.state = ForwardState::Stopped {
+            reason: Some("port in use".to_string()),
+        };
+        let delays: Vec<_> = std::iter::from_fn(|| remote.next_bind_retry())
+            .map(|delay| delay.as_secs())
+            .collect();
+        assert_eq!(delays, REMOTE_BIND_RETRIES);
+
+        remote.bind_tries_left = 1;
+        remote.is_wanted = false;
+        assert_eq!(remote.next_bind_retry(), None, "the user stopped it");
+    }
+
+    #[test]
     fn finish_within_gives_the_result_or_none_when_the_limit_ends_first() {
         use std::future::{pending, ready};
 
@@ -3161,7 +3433,7 @@ mod tests {
 
     #[test]
     fn a_wake_leaves_a_stopped_session_and_unsaved_files_alone() {
-        let is_reconnected = |count, is_stopped_by_user| {
+        let is_reconnected = |count, is_transient| {
             DisconnectedState {
                 host: "web".to_string(),
                 preserved: PreservedFiles {
@@ -3169,13 +3441,13 @@ mod tests {
                     cache_root: PathBuf::new(),
                 },
                 reason: String::new(),
-                is_stopped_by_user,
+                is_transient,
             }
             .is_reconnected_after_wake()
         };
-        assert!(is_reconnected(0, false));
-        assert!(!is_reconnected(0, true));
-        assert!(!is_reconnected(1, false));
+        assert!(is_reconnected(0, true));
+        assert!(!is_reconnected(0, false));
+        assert!(!is_reconnected(1, true));
     }
 
     #[test]

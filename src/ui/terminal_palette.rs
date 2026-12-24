@@ -1,4 +1,5 @@
-use gpui::Hsla;
+use flint_core::term_emulator::{set_query_colors, QueryColors};
+use gpui::{App, Hsla};
 
 use crate::preferences::{Preferences, TerminalScheme};
 use crate::shell::SnapshotColor;
@@ -293,7 +294,7 @@ pub struct TerminalColors {
 }
 
 impl TerminalColors {
-    pub fn current(cx: &gpui::App) -> Self {
+    pub fn current(cx: &App) -> Self {
         Self::for_scheme(Preferences::terminal_scheme(cx))
     }
 
@@ -371,6 +372,31 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
+/// Keeps the answers to colour queries (OSC 4, 10, 11 and 12) in step with the theme and
+/// the terminal's scheme.
+pub fn init(cx: &mut App) {
+    cx.observe_global::<Preferences>(share_colors).detach();
+    cx.observe_global::<gpui_component::Theme>(share_colors)
+        .detach();
+}
+
+fn share_colors(cx: &mut App) {
+    let colors = TerminalColors::current(cx);
+    let cursor = crate::theme::terminal_cursor().unwrap_or(colors.fg);
+    set_query_colors(QueryColors {
+        xterm: colors.xterm,
+        foreground: rgb_of(colors.fg),
+        background: rgb_of(colors.bg),
+        cursor: rgb_of(cursor),
+    });
+}
+
+fn rgb_of(color: Hsla) -> (u8, u8, u8) {
+    let rgba = gpui::Rgba::from(color);
+    let channel = |v: f32| (v * 255.0).round() as u8;
+    (channel(rgba.r), channel(rgba.g), channel(rgba.b))
+}
+
 fn tuple_to_hsla((r, g, b): (u8, u8, u8)) -> Hsla {
     rgb_to_hsla(r, g, b)
 }
@@ -407,12 +433,6 @@ fn rgb_to_hsla(r: u8, g: u8, b: u8) -> Hsla {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn rgb_of(color: Hsla) -> (u8, u8, u8) {
-        let rgba = gpui::Rgba::from(color);
-        let channel = |v: f32| (v * 255.0).round() as u8;
-        (channel(rgba.r), channel(rgba.g), channel(rgba.b))
-    }
 
     #[test]
     fn a_named_scheme_resolves_its_own_default_and_ansi_colours() {

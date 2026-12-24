@@ -16,6 +16,7 @@ mod avatar;
 mod file_associations;
 mod file_edit;
 mod file_open;
+mod host_tools;
 mod import;
 mod logging;
 mod open_tabs;

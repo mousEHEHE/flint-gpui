@@ -20,13 +20,16 @@ use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::keyboard_layout::bind_chord;
 use crate::ui::mouse_report::{encode_mouse_event, MouseButton as ReportButton, MouseEventKind};
 use crate::ui::rems_from_px;
+use crate::ui::server_session::UnseenOutput;
+use crate::ui::sudo_prompt::SudoOffer;
 use crate::ui::terminal_element::{
     clamp_to_grid, pixel_to_grid, CachedGrid, ShapedLines, TerminalElement,
 };
 use crate::ui::terminal_keymap;
 use crate::ui::terminal_link::{self, TerminalLink};
+use crate::ui::terminal_palette;
 use crate::ui::terminal_search::{self, SearchState};
-use crate::ui::terminal_suggestions::{NavAction, SuggestionState};
+use crate::ui::terminal_suggestions::{readable_line, rows_to_cursor, NavAction, SuggestionState};
 
 actions!(
     terminal_view,
@@ -44,6 +47,7 @@ actions!(
         ScrollPageDown,
         ScrollToTop,
         ScrollToBottom,
+        FillPassword,
     ]
 );
 
@@ -55,6 +59,7 @@ const BELL_FLASH_DURATION: Duration = Duration::from_millis(150);
 
 pub fn init(cx: &mut App) {
     terminal_search::init(cx);
+    terminal_palette::init(cx);
     cx.bind_keys([
         KeyBinding::new("tab", Tab, Some("Terminal")),
         KeyBinding::new("shift-tab", ShiftTab, Some("Terminal")),
@@ -106,10 +111,14 @@ pub(crate) struct ScrollbarGeom {
 pub struct TerminalView {
     _event_task: Task<()>,
     pub(crate) shell: ShellHandle,
-    /// The remote file this tab was opened to edit. Its name goes on the tab.
+    /// The remote file this tab was opened to edit.
     pub(crate) edited_file: Option<String>,
+    /// Names the tab after what it was opened to run, like the logs of a container.
+    pub(crate) startup_label: Option<String>,
     /// A name the user gave the tab; it wins over every default label.
     pub(crate) title: Option<String>,
+    /// The title the program in the terminal set.
+    pub(crate) program_title: Option<String>,
     /// A shell on this computer, also when it sits in a server's tab.
     pub(crate) is_local: bool,
     pub last_snapshot: Option<TermSnapshot>,
@@ -183,6 +192,28 @@ pub struct TerminalView {
     seen_bell_count: u64,
     /// The bell rang while this terminal was out of sight; its tab shows a dot.
     pub(crate) has_unseen_bell: bool,
+    /// Set on a server's terminal whose login password is saved.
+    pub(crate) sudo_offer: Option<SudoOffer>,
+    pub(crate) unseen: UnseenOutput,
+    focus_report: FocusReport,
+    _focus_subscriptions: Vec<Subscription>,
+}
+
+/// The keyboard focus as the program in the terminal was last told.
+#[derive(Default)]
+struct FocusReport {
+    has_key_focus: bool,
+    is_reported: bool,
+}
+
+impl FocusReport {
+    /// What to report now, `None` when it was reported already.
+    fn update(&mut self, is_window_active: bool) -> Option<bool> {
+        let is_focused = self.has_key_focus && is_window_active;
+        let is_changed = self.is_reported != is_focused;
+        self.is_reported = is_focused;
+        is_changed.then_some(is_focused)
+    }
 }
 
 pub enum TerminalEvent {
@@ -192,8 +223,10 @@ pub enum TerminalEvent {
     FilesDropped(Vec<std::path::PathBuf>),
     /// Output came in while this terminal was hidden.
     HiddenOutput,
-    /// `has_unseen_bell` changed.
-    UnseenBellChanged,
+    /// The label or the mark on this terminal's tab changed.
+    TabChanged,
+    /// The user asked to answer the `sudo` prompt with the saved password.
+    FillPasswordRequested,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -276,7 +309,9 @@ impl TerminalView {
             _event_task: event_task,
             shell,
             edited_file: None,
+            startup_label: None,
             title: None,
+            program_title: None,
             is_local: false,
             last_snapshot: None,
             has_exited: false,
@@ -312,6 +347,10 @@ impl TerminalView {
             bell_flash_task: None,
             seen_bell_count: 0,
             has_unseen_bell: false,
+            unseen: UnseenOutput::default(),
+            focus_report: FocusReport::default(),
+            _focus_subscriptions: Vec::new(),
+            sudo_offer: None,
         }
     }
 
@@ -337,7 +376,7 @@ impl TerminalView {
         if is_hidden {
             if !self.has_unseen_bell {
                 self.has_unseen_bell = true;
-                cx.emit(TerminalEvent::UnseenBellChanged);
+                cx.emit(TerminalEvent::TabChanged);
             }
             return;
         }
@@ -351,6 +390,48 @@ impl TerminalView {
             .ok();
         }));
         cx.notify();
+    }
+
+    /// Shells set the title again on every prompt: only a new label redraws the tabs, in the
+    /// frame the output itself needs.
+    fn note_program_title(&mut self, cx: &mut Context<Self>) {
+        let title = self.shell.title();
+        if title == self.program_title {
+            return;
+        }
+        self.program_title = title;
+        if self.title.is_none() && self.startup_label.is_none() {
+            cx.emit(TerminalEvent::TabChanged);
+        }
+    }
+
+    /// gpui tells of a focus change when it draws the next frame, and a window that is hidden
+    /// draws none, so the window's own state is watched too.
+    fn watch_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus_handle = self.focus_handle.clone();
+        self._focus_subscriptions = vec![
+            cx.on_focus(&focus_handle, window, |view, window, cx| {
+                view.focus_report.has_key_focus = true;
+                view.report_focus(window, cx);
+            }),
+            cx.on_blur(&focus_handle, window, |view, window, cx| {
+                view.focus_report.has_key_focus = false;
+                view.report_focus(window, cx);
+            }),
+            cx.observe_window_activation(window, Self::report_focus),
+        ];
+        // The listeners start after this frame, which may be the one that takes the focus.
+        self.focus_report.has_key_focus = focus_handle.is_focused(window);
+        self.report_focus(window, cx);
+    }
+
+    fn report_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(is_focused) = self.focus_report.update(window.is_window_active()) else {
+            return;
+        };
+        let shell = self.shell.clone();
+        cx.spawn(async move |_, _| shell.report_focus(is_focused).await)
+            .detach();
     }
 
     fn on_increase_font_size(
@@ -559,20 +640,90 @@ impl TerminalView {
     }
 
     /// Only the shown tab copies its screen while output streams in.
-    pub fn set_visible(&self, is_visible: bool) {
+    pub fn set_visible(&mut self, is_visible: bool) {
+        self.unseen.set_shown(is_visible);
         self.shell.set_visible(is_visible);
     }
 
     /// Write raw bytes to the shell on a detached task. Empty input is a no-op.
-    pub(crate) fn send_input(&self, bytes: Vec<u8>, cx: &mut Context<Self>) {
+    pub(crate) fn send_input(&mut self, bytes: Vec<u8>, cx: &mut Context<Self>) {
         if bytes.is_empty() {
             return;
         }
+        self.note_sudo_input(cx);
         let shell = self.shell.clone();
         cx.spawn(async move |_, _| {
             shell.send_input(bytes).await;
         })
         .detach();
+    }
+
+    /// Whatever reaches the shell answers the `sudo` prompt on screen.
+    fn note_sudo_input(&mut self, cx: &mut Context<Self>) {
+        let Some(offer) = &mut self.sudo_offer else {
+            return;
+        };
+        if offer.is_shown() {
+            cx.notify();
+        }
+        offer.note_input();
+    }
+
+    fn on_fill_password(&mut self, _: &FillPassword, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_terminal_focused(window) {
+            self.request_password_fill(cx);
+        }
+    }
+
+    /// The session holds the password; this view only asks it to send it.
+    fn request_password_fill(&mut self, cx: &mut Context<Self>) {
+        if self.sudo_offer.as_ref().is_some_and(SudoOffer::is_shown) {
+            cx.emit(TerminalEvent::FillPasswordRequested);
+        }
+    }
+
+    fn render_sudo_chip(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        let offer = self.sudo_offer.as_ref().filter(|offer| offer.is_shown())?;
+        // Above the "Copied" note while that one is up.
+        let bottom = match self.copied_line_count {
+            Some(_) => 40.,
+            None => 8.,
+        };
+        let shortcut = crate::ui::keymap::label("terminal.fill_password", cx);
+        Some(
+            div()
+                .id("fill-password")
+                .occlude()
+                .absolute()
+                .bottom(rems_from_px(bottom))
+                .right(px(20. + Preferences::terminal_padding(cx)))
+                .max_w(gpui::relative(0.8))
+                .flex()
+                .gap(rems_from_px(8.))
+                .px(rems_from_px(10.))
+                .py(rems_from_px(4.))
+                .map(crate::ui::float_chrome)
+                .cursor_pointer()
+                .hover(|style| style.text_color(flint_theme::text()))
+                .text_size(rems_from_px(12.))
+                .text_color(flint_theme::muted_gray())
+                .on_click(cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle, cx);
+                    this.request_password_fill(cx);
+                }))
+                .child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .child(format!("Fill password of {}", offer.host_name)),
+                )
+                .children(shortcut.map(|keys| {
+                    div()
+                        .flex_none()
+                        .text_color(flint_theme::text_dim())
+                        .child(keys)
+                })),
+        )
     }
 
     /// The http/https link under a window position, if there is one.
@@ -703,14 +854,18 @@ impl TerminalView {
                 } else {
                     self.suggestions.reset();
                 }
+                if let Some(offer) = &mut self.sudo_offer {
+                    follow_sudo_prompt(offer, &snap);
+                }
                 self.last_snapshot = Some(snap);
                 self.snapshot_version = self.snapshot_version.wrapping_add(1);
                 // Snapshots come only while the terminal is in sight.
                 if self.has_unseen_bell {
                     self.has_unseen_bell = false;
-                    cx.emit(TerminalEvent::UnseenBellChanged);
+                    cx.emit(TerminalEvent::TabChanged);
                 }
                 self.note_bells(false, cx);
+                self.note_program_title(cx);
                 cx.notify();
             }
             ShellEvent::Exited => {
@@ -727,6 +882,10 @@ impl TerminalView {
             ShellEvent::Copy(text) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             ShellEvent::HiddenOutput => {
                 self.note_bells(true, cx);
+                self.note_program_title(cx);
+                if self.unseen.note_output() {
+                    cx.emit(TerminalEvent::TabChanged);
+                }
                 cx.emit(TerminalEvent::HiddenOutput);
             }
         }
@@ -1025,6 +1184,7 @@ impl TerminalView {
             .last_snapshot
             .as_ref()
             .is_some_and(|snap| snap.bracketed_paste);
+        self.note_sudo_input(cx);
         let shell = self.shell.clone();
         // On X11/Wayland the clipboard lives in the app that owns it, so a
         // synchronous read stalls the frame until that app answers.
@@ -1091,7 +1251,7 @@ impl TerminalView {
     }
 
     /// Type already quoted paths at the prompt, with a space after them.
-    pub(crate) fn type_paths(&self, quoted: &[String], cx: &mut Context<Self>) {
+    pub(crate) fn type_paths(&mut self, quoted: &[String], cx: &mut Context<Self>) {
         if quoted.is_empty() {
             return;
         }
@@ -1314,7 +1474,7 @@ impl TerminalView {
     /// Reports go out on the same path as keys, so the app gets a press, its
     /// drag, its release and any typing in the order they happened.
     fn send_mouse_report(
-        &self,
+        &mut self,
         kind: MouseEventKind,
         button: ReportButton,
         position: Point<Pixels>,
@@ -1485,6 +1645,7 @@ impl Render for TerminalView {
         }
         if !self.has_auto_focused {
             self.has_auto_focused = true;
+            self.watch_focus(window, cx);
             let fh = self.focus_handle.clone();
             cx.on_next_frame(window, move |_, window, cx| {
                 window.focus(&fh, cx);
@@ -1542,6 +1703,7 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::on_scroll_to_top))
             .on_action(cx.listener(Self::on_scroll_to_bottom))
             .on_action(cx.listener(Self::on_toggle_search))
+            .on_action(cx.listener(Self::on_fill_password))
             .on_key_down(cx.listener(Self::on_key_down))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
@@ -1554,9 +1716,25 @@ impl Render for TerminalView {
             .child(TerminalElement::new(cx.entity()))
             .children(search_bar)
             .children(self.render_copied_hint(cx))
+            .children(self.render_sudo_chip(cx))
             .children(popup)
             .children(context_menu)
     }
+}
+
+fn follow_sudo_prompt(offer: &mut SudoOffer, snap: &TermSnapshot) {
+    let row = snap.cursor.0 as usize;
+    // A row that runs on from the one above is not the whole line.
+    let is_continued = row
+        .checked_sub(1)
+        .and_then(|above| snap.is_row_wrapped.get(above))
+        .is_some_and(|is_wrapped| *is_wrapped);
+    let line = readable_line(snap).filter(|_| !is_continued);
+    offer.on_screen(line.as_deref(), || {
+        let mut rows = rows_to_cursor(snap).unwrap_or_default();
+        rows.pop();
+        rows
+    });
 }
 
 /// The button to name in a mouse report. `None` for the buttons the protocol
@@ -1654,9 +1832,67 @@ fn paste_bytes(text: &str, is_bracketed: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        copied_hint_text, paste_bytes, paste_preview, runs_several_lines, shell_quote,
-        take_whole_lines,
+        copied_hint_text, follow_sudo_prompt, paste_bytes, paste_preview, runs_several_lines,
+        shell_quote, take_whole_lines, FocusReport, SudoOffer,
     };
+    use flint_core::term_emulator::TermEmulator;
+
+    /// Whether the chip shows on a 40-column terminal that printed `output`.
+    fn is_password_offered(output: &str) -> bool {
+        let mut emulator = TermEmulator::new(6, 40);
+        emulator.advance(output.as_bytes());
+        let mut offer = SudoOffer::new("bob".to_string(), "web".to_string());
+        follow_sudo_prompt(&mut offer, &emulator.snapshot());
+        offer.is_shown()
+    }
+
+    #[test]
+    fn the_password_is_offered_only_on_a_plain_live_prompt() {
+        const PROMPT: &str = "[sudo] password for bob: ";
+        assert!(is_password_offered(&format!("$ sudo ls\r\n{PROMPT}")));
+        assert!(is_password_offered(
+            "$ sudo ls\r\n[sudo] bob のパスワード: "
+        ));
+
+        const RS_PROMPT: &str = "[sudo: authenticate] Password: ";
+        assert!(is_password_offered(&format!("$ sudo ls\r\n{RS_PROMPT}")));
+        assert!(!is_password_offered(&format!("\x1b[?1049h{RS_PROMPT}")));
+
+        let refused = [
+            ("typed text", format!("{PROMPT}x")),
+            ("the alternate screen", format!("\x1b[?1049h{PROMPT}")),
+            ("a hidden cursor", format!("{PROMPT}\x1b[?25l")),
+            ("mouse reporting", format!("{PROMPT}\x1b[?1000h")),
+            ("text after the cursor", format!("{PROMPT}x\x1b[D")),
+            ("a wrapped line", format!("{}{PROMPT}", "x".repeat(40))),
+            ("a rejection", format!("Sorry, try again.\r\n{PROMPT}")),
+            ("another line", format!("{PROMPT}\r\n")),
+        ];
+        for (case, output) in refused {
+            assert!(!is_password_offered(&output), "{case}");
+        }
+    }
+
+    #[test]
+    fn focus_is_reported_once_per_change_of_the_terminal_or_the_window() {
+        let mut report = FocusReport::default();
+        assert_eq!(report.update(true), None, "never had it");
+        report.has_key_focus = true;
+        assert_eq!(report.update(true), Some(true));
+        assert_eq!(report.update(true), None);
+
+        // The window goes first, then gpui blurs the terminal in the next frame.
+        assert_eq!(report.update(false), Some(false));
+        report.has_key_focus = false;
+        assert_eq!(report.update(false), None);
+        assert_eq!(report.update(true), None, "gpui gives the focus back later");
+        report.has_key_focus = true;
+        assert_eq!(report.update(true), Some(true));
+
+        // A hidden window draws no frame, so there is no blur in between.
+        assert_eq!(report.update(false), Some(false));
+        assert_eq!(report.update(true), Some(true));
+    }
 
     #[test]
     fn only_a_break_before_the_end_makes_a_paste_several_lines() {

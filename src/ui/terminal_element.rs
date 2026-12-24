@@ -12,8 +12,8 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::preferences::{Preferences, TerminalCursorShape, TerminalFont};
-use crate::shell::SnapshotColor;
 use crate::shell::{AppCursorShape, GridPoint, GridSelectionRange, SelectionSide, TermSnapshot};
+use crate::shell::{SnapshotCell, SnapshotColor};
 use crate::theme as flint_theme;
 use crate::ui::terminal_link::TerminalLink;
 use crate::ui::terminal_palette::{self, ColorKey, TerminalColors};
@@ -100,7 +100,9 @@ pub struct BatchedTextRun {
     text: SharedString,
     font_size: Pixels,
     style: TextRun,
-    is_wide: bool,
+    /// The grid step each glyph is put on. `None` keeps the font's own positions: a mark
+    /// beside its letter would be taken for the next character.
+    glyph_cells: Option<u8>,
 }
 
 #[derive(Clone)]
@@ -109,7 +111,7 @@ pub struct CursorLayout {
     col: i32,
     fg_under: Hsla,
     bg_under: Hsla,
-    char_under: char,
+    text_under: SharedString,
 }
 
 /// Cell-grid geometry derived from a `TermSnapshot`. Building this walks every
@@ -128,7 +130,7 @@ pub struct ShapedLines(HashMap<SharedString, Vec<ShapedEntry>>);
 struct ShapedEntry {
     style: TextRun,
     font_size: Pixels,
-    is_wide: bool,
+    glyph_cells: Option<u8>,
     shaped: ShapedLine,
 }
 
@@ -137,7 +139,7 @@ impl ShapedLines {
         self.0.get(&run.text)?.iter().find_map(|entry| {
             let is_same = entry.style == run.style
                 && entry.font_size == run.font_size
-                && entry.is_wide == run.is_wide;
+                && entry.glyph_cells == run.glyph_cells;
             is_same.then(|| entry.shaped.clone())
         })
     }
@@ -149,7 +151,7 @@ impl ShapedLines {
             .push(ShapedEntry {
                 style: run.style.clone(),
                 font_size: run.font_size,
-                is_wide: run.is_wide,
+                glyph_cells: run.glyph_cells,
                 shaped,
             });
     }
@@ -441,6 +443,20 @@ fn is_symbol(c: char) -> bool {
     matches!(c, '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{FFFFD}')
 }
 
+fn cell_text(cell: &SnapshotCell) -> SharedString {
+    let mut text = String::new();
+    cell.push_to(&mut text);
+    text.into()
+}
+
+/// Whether `next` belongs to the emoji in `text`: 👩, a joiner and 💻 are one picture, but
+/// each part has cells of its own. The font draws it once and the later cells stay empty.
+/// Letters are left out: in Persian and Hindi a joiner stands between them.
+fn joins_emoji(text: &str, next: char) -> bool {
+    let is_skin_tone = matches!(next, '\u{1F3FB}'..='\u{1F3FF}');
+    is_skin_tone || (text.ends_with('\u{200D}') && !next.is_alphabetic())
+}
+
 /// The default face is the one the rest of the app uses. A system monospace
 /// such as Menlo has a larger x-height and a wider advance, so it reads as a
 /// size up from the file panes right above it at the same point size. The
@@ -502,6 +518,8 @@ fn layout_grid(
     let mut txt_font = term_font.clone();
     let mut txt_underline: Option<UnderlineStyle> = None;
     let mut txt_strikethrough: Option<StrikethroughStyle> = None;
+    // The cell right after the last run that holds one character.
+    let mut own_run_end: Option<(i32, i32)> = None;
 
     let cursor_row = snapshot.cursor.0 as i32;
     let cursor_col = snapshot.cursor.1 as i32;
@@ -533,7 +551,7 @@ fn layout_grid(
                     underline: txt_underline,
                     strikethrough: txt_strikethrough,
                 },
-                is_wide: false,
+                glyph_cells: Some(1),
             });
             txt_buf.clear();
             txt_active = false;
@@ -627,21 +645,18 @@ fn layout_grid(
                     col,
                     fg_under: fg,
                     bg_under: bg,
-                    char_under: cell.c,
+                    text_under: cell_text(cell),
                 });
             }
 
-            // Wide char: flush current batches, emit separate runs spanning 2 cells.
-            if cell.wide_char {
-                if bg_active {
-                    bg_rects.push(LayoutRect {
-                        line: bg_line,
-                        start_col: bg_start,
-                        num_cells: bg_count,
-                        color: bg_color,
-                    });
-                    bg_active = false;
-                }
+            let joins_run = own_run_end == Some((line, col))
+                && text_runs
+                    .last()
+                    .is_some_and(|run| joins_emoji(&run.text, cell.c));
+            // A run of its own, so marks and wide glyphs cannot push the text after them
+            // off the grid.
+            let has_own_run = cell.wide_char || cell.zerowidth.is_some() || joins_run;
+            if has_own_run {
                 if txt_active && !txt_buf.is_empty() {
                     text_runs.push(BatchedTextRun {
                         line: txt_line,
@@ -656,29 +671,48 @@ fn layout_grid(
                             underline: txt_underline,
                             strikethrough: txt_strikethrough,
                         },
-                        is_wide: false,
+                        glyph_cells: Some(1),
                     });
                     txt_buf.clear();
                     txt_active = false;
                 }
+                let text = cell_text(cell);
+                match text_runs.last_mut().filter(|_| joins_run) {
+                    Some(run) => {
+                        run.text = format!("{}{text}", run.text).into();
+                        run.style.len = run.text.len();
+                        run.glyph_cells = Some(2);
+                    }
+                    None => text_runs.push(BatchedTextRun {
+                        line,
+                        start_col: col,
+                        font_size,
+                        style: TextRun {
+                            len: text.len(),
+                            font: cell_font.clone(),
+                            color: fg,
+                            background_color: None,
+                            underline: cell_underline,
+                            strikethrough: cell_strikethrough,
+                        },
+                        text,
+                        glyph_cells: cell.zerowidth.is_none().then_some(2),
+                    }),
+                }
+                own_run_end = Some((line, col + if cell.wide_char { 2 } else { 1 }));
+            }
 
-                let char_str = cell.c.to_string();
-                let char_len = char_str.len();
-                text_runs.push(BatchedTextRun {
-                    line,
-                    start_col: col,
-                    text: SharedString::from(char_str),
-                    font_size,
-                    style: TextRun {
-                        len: char_len,
-                        font: cell_font,
-                        color: fg,
-                        background_color: None,
-                        underline: cell_underline,
-                        strikethrough: cell_strikethrough,
-                    },
-                    is_wide: true,
-                });
+            // Wide char: a background of its own, two cells wide.
+            if cell.wide_char {
+                if bg_active {
+                    bg_rects.push(LayoutRect {
+                        line: bg_line,
+                        start_col: bg_start,
+                        num_cells: bg_count,
+                        color: bg_color,
+                    });
+                    bg_active = false;
+                }
                 bg_rects.push(LayoutRect {
                     line,
                     start_col: col,
@@ -710,6 +744,11 @@ fn layout_grid(
                 bg_color = bg;
             }
 
+            if has_own_run {
+                col_idx += 1;
+                continue;
+            }
+
             // Normal cell: text batch.
             if txt_active && txt_key == cell_txt_key && txt_start + txt_cells == col {
                 txt_buf.push(cell.c);
@@ -729,7 +768,7 @@ fn layout_grid(
                             underline: txt_underline,
                             strikethrough: txt_strikethrough,
                         },
-                        is_wide: false,
+                        glyph_cells: Some(1),
                     });
                     txt_buf.clear();
                 }
@@ -773,7 +812,7 @@ fn layout_grid(
                 underline: txt_underline,
                 strikethrough: txt_strikethrough,
             },
-            is_wide: false,
+            glyph_cells: Some(1),
         });
     }
 
@@ -962,11 +1001,7 @@ impl Element for TerminalElement {
                             && run.text.bytes().all(|b| b == b' '))
                     })
                     .map(|run| {
-                        let force_w = if run.is_wide {
-                            Some(cell_width * 2.0)
-                        } else {
-                            Some(cell_width)
-                        };
+                        let force_w = run.glyph_cells.map(|cells| cell_width * f32::from(cells));
                         // A run repeated on screen is shaped once.
                         let shaped = match current.get(run) {
                             Some(shaped) => shaped,
@@ -1282,10 +1317,8 @@ impl Element for TerminalElement {
             // Block cursor: fill in fg color, draw character in bg color (swap).
             window.paint_quad(fill(cur_bounds, themed_cursor.unwrap_or(cur.fg_under)));
 
-            let char_str = cur.char_under.to_string();
-            let char_len = char_str.len();
             let cursor_style = TextRun {
-                len: char_len,
+                len: cur.text_under.len(),
                 font: layout.term_font.clone(),
                 color: cur.bg_under,
                 background_color: None,
@@ -1293,10 +1326,10 @@ impl Element for TerminalElement {
                 strikethrough: None,
             };
             let shaped = window.text_system().shape_line(
-                SharedString::from(char_str),
+                cur.text_under.clone(),
                 layout.font_size,
                 std::slice::from_ref(&cursor_style),
-                Some(cell_width),
+                None,
             );
             let _ = shaped.paint(
                 cur_bounds.origin,
@@ -1433,7 +1466,6 @@ impl Element for TerminalElement {
 mod tests {
     use super::*;
     use crate::preferences::TerminalScheme;
-    use crate::shell::SnapshotCell;
 
     fn snapshot_of(row: Vec<SnapshotCell>) -> TermSnapshot {
         TermSnapshot {
@@ -1503,6 +1535,80 @@ mod tests {
         assert_eq!(utf16_to_byte_offset("a😀b", 2), 1);
         assert_eq!(utf16_to_byte_offset("a😀b", 3), 5);
         assert_eq!(utf16_len("a😀b"), 4);
+    }
+
+    /// Where each run starts, its text and its glyph step.
+    fn runs_of(line: &str) -> Vec<(i32, String, Option<u8>)> {
+        let mut emulator = flint_core::term_emulator::TermEmulator::new(1, 40);
+        emulator.advance(line.as_bytes());
+        let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
+        layout_grid(&emulator.snapshot(), &gpui::font("Menlo"), px(13.), &colors)
+            .text_runs
+            .into_iter()
+            .map(|run| {
+                assert_eq!(run.style.len, run.text.len());
+                (
+                    run.start_col,
+                    run.text.trim_end().to_string(),
+                    run.glyph_cells,
+                )
+            })
+            .filter(|(_, text, _)| !text.is_empty())
+            .collect()
+    }
+
+    fn run(start_col: i32, text: &str, glyph_cells: Option<u8>) -> (i32, String, Option<u8>) {
+        (start_col, text.to_string(), glyph_cells)
+    }
+
+    #[test]
+    fn a_letter_with_a_mark_is_a_run_of_its_own_and_the_text_after_it_keeps_its_column() {
+        assert_eq!(
+            runs_of("мои\u{306} файл"),
+            [
+                run(0, "мо", Some(1)),
+                run(2, "и\u{306}", None),
+                run(3, " файл", Some(1)),
+            ]
+        );
+        // Plain text is still one run.
+        assert_eq!(runs_of("мой файл"), [run(0, "мой файл", Some(1))]);
+    }
+
+    #[test]
+    fn the_parts_of_one_emoji_are_drawn_together_in_the_first_cells() {
+        assert_eq!(
+            runs_of("\u{1F469}\u{200D}\u{1F4BB}x"),
+            [
+                run(0, "\u{1F469}\u{200D}\u{1F4BB}", Some(2)),
+                run(4, "x", Some(1)),
+            ]
+        );
+        assert_eq!(
+            runs_of("\u{1F937}\u{1F3FD}\u{200D}\u{2642}\u{FE0F}!"),
+            [
+                run(0, "\u{1F937}\u{1F3FD}\u{200D}\u{2642}\u{FE0F}", Some(2)),
+                run(5, "!", Some(1)),
+            ]
+        );
+        // Two emoji side by side stay two, and a joiner between letters joins nothing.
+        assert_eq!(
+            runs_of("\u{1F600}\u{1F600}"),
+            [run(0, "\u{1F600}", Some(2)), run(2, "\u{1F600}", Some(2)),]
+        );
+        assert_eq!(
+            runs_of("\u{645}\u{200D}\u{6CC}"),
+            [run(0, "\u{645}\u{200D}", None), run(1, "\u{6CC}", Some(1)),]
+        );
+    }
+
+    #[test]
+    fn the_block_cursor_draws_the_letter_with_its_mark() {
+        let mut emulator = flint_core::term_emulator::TermEmulator::new(1, 10);
+        emulator.advance("и\u{306}\r".as_bytes());
+        let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
+        let grid = layout_grid(&emulator.snapshot(), &gpui::font("Menlo"), px(13.), &colors);
+        assert_eq!(grid.cursor.unwrap().text_under.as_ref(), "и\u{306}");
     }
 
     /// bash and zsh show pasted text in reverse video. With default colours

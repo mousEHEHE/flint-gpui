@@ -20,6 +20,7 @@ use gpui_component::{
 
 use crate::preferences::{Preferences, TerminalPosition};
 use crate::shell::ShellHandle;
+use crate::ssh::AuthCredential;
 use crate::theme;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
@@ -29,6 +30,8 @@ use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::server_session::{ServerSession, ServerSessionEvent};
 use crate::ui::shortcut_hints;
+use crate::ui::sidebar::unseen_dot;
+use crate::ui::sudo_prompt::SudoOffer;
 use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 
@@ -49,6 +52,15 @@ fn full_or_offline_status(terminal_count: usize, name: &str) -> String {
     } else {
         format!("Can't open {name}: not connected")
     }
+}
+
+/// What a new terminal starts with.
+struct Startup {
+    /// Typed into the shell.
+    input: Vec<u8>,
+    /// Names the tab.
+    label: String,
+    edited_file: Option<String>,
 }
 
 fn file_name(path: &str) -> &str {
@@ -172,9 +184,14 @@ impl ServerSession {
         } else {
             self.shell_history.clone()
         };
+        let sudo_offer = match is_local {
+            true => None,
+            false => self.sudo_offer(),
+        };
         let terminal = cx.new(|cx| {
             let mut view = TerminalView::new(shell, cx);
             view.is_local = is_local;
+            view.sudo_offer = sudo_offer;
             if !history.is_empty() {
                 view.set_history(history, cx);
             }
@@ -192,11 +209,41 @@ impl ServerSession {
                         cx.emit(ServerSessionEvent::UnseenOutput);
                     }
                 }
-                TerminalEvent::UnseenBellChanged => cx.notify(),
+                TerminalEvent::TabChanged => cx.notify(),
+                TerminalEvent::FillPasswordRequested => this.fill_password(&terminal, cx),
             },
         )
         .detach();
         self.terminals.push(terminal);
+    }
+
+    /// Only for a host the user signs in to with a password of their own.
+    fn sudo_offer(&self) -> Option<SudoOffer> {
+        if !self.can_offer_password {
+            return None;
+        }
+        let route = self.route.lock().expect("route mutex");
+        fillable_password(&route.target.credential)?;
+        Some(SudoOffer::new(
+            route.target.username.clone(),
+            self.conn_info.display_name().to_string(),
+        ))
+    }
+
+    /// The user pressed the chip or its shortcut at the `sudo` prompt.
+    fn fill_password(&self, terminal: &Entity<TerminalView>, cx: &mut Context<Self>) {
+        let offer = terminal.read(cx).sudo_offer.as_ref();
+        if !self.is_connected() || !offer.is_some_and(SudoOffer::is_shown) {
+            return;
+        }
+        let line = {
+            let route = self.route.lock().expect("route mutex");
+            fillable_password(&route.target.credential).map(password_line)
+        };
+        let Some(line) = line else { return };
+        tracing::info!(host = %self.conn_info.display_name(), "filling the saved password at a sudo prompt");
+        // The worker wipes the bytes once they are sent.
+        terminal.update(cx, |terminal, cx| terminal.send_input(line, cx));
     }
 
     /// Upload files dropped on a server shell into the folder the file pane
@@ -339,11 +386,50 @@ impl ServerSession {
             command,
             "editing a file in the terminal",
         );
-        self.open_terminal(Some((input, path)), cx);
+        let startup = Startup {
+            input,
+            label: name,
+            edited_file: Some(path),
+        };
+        self.open_terminal(Some(startup), cx);
     }
 
-    /// `startup` is typed into the new shell, and its path names the tab.
-    fn open_terminal(&mut self, startup: Option<(Vec<u8>, String)>, cx: &mut Context<Self>) {
+    /// Runs `command` in a new tab. The login shell parses it, and that may be
+    /// fish or csh: use plain words and `shell_quote`d ones only.
+    pub(crate) fn run_in_new_terminal(
+        &mut self,
+        command: &str,
+        label: String,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.can_open_terminal() {
+            cx.emit(ServerSessionEvent::Failed(full_or_offline_status(
+                self.terminals.len(),
+                &label,
+            )));
+            return;
+        }
+        // The line editor acts on control characters even in quotes.
+        if command.chars().any(char::is_control) {
+            cx.emit(ServerSessionEvent::Failed(format!(
+                "Can't open {label}: the command has a control character"
+            )));
+            return;
+        }
+        tracing::info!(
+            host = %self.conn_info.display_name(),
+            command,
+            "running a command in a new terminal",
+        );
+        let startup = Startup {
+            input: format!(" {command}\r").into_bytes(),
+            label,
+            edited_file: None,
+        };
+        self.open_terminal(Some(startup), cx);
+    }
+
+    fn open_terminal(&mut self, startup: Option<Startup>, cx: &mut Context<Self>) {
         if !self.can_open_terminal() {
             return;
         }
@@ -372,25 +458,24 @@ impl ServerSession {
                 }
                 Ok(_) if !session.can_open_terminal() => {
                     session.is_split_pending = false;
-                    if let Some((_, path)) = startup {
+                    if let Some(startup) = startup {
                         cx.emit(ServerSessionEvent::Failed(full_or_offline_status(
                             session.terminals.len(),
-                            file_name(&path),
+                            &startup.label,
                         )));
                     }
                 }
                 Ok(shell) => {
-                    // The shell is not ready to read yet. The keys wait in the
-                    // terminal's input buffer until it is.
-                    let edited_file = startup.map(|(input, path)| {
-                        let shell = shell.clone();
-                        cx.background_spawn(async move { shell.send_input(input).await })
+                    session.add_terminal(shell.clone(), false, cx);
+                    if let (Some(startup), Some(terminal)) = (startup, session.terminals.last()) {
+                        terminal.update(cx, |view, _| {
+                            view.startup_label = Some(startup.label);
+                            view.edited_file = startup.edited_file;
+                        });
+                        // The shell is not ready to read yet. The keys wait in the
+                        // terminal's input buffer until it is.
+                        cx.background_spawn(async move { shell.send_input(startup.input).await })
                             .detach();
-                        path
-                    });
-                    session.add_terminal(shell, false, cx);
-                    if let Some(terminal) = session.terminals.last() {
-                        terminal.update(cx, |view, _| view.edited_file = edited_file);
                     }
                     session.show_new_terminal();
                     tracing::info!(
@@ -911,14 +996,13 @@ impl ServerSession {
     }
 
     /// Only the terminal on screen takes snapshots: none while another app tab is in front.
-    pub(crate) fn set_in_front(&self, is_front: bool, cx: &App) {
+    pub(crate) fn set_in_front(&self, is_front: bool, cx: &mut App) {
         for (ix, terminal) in self.terminals.iter().enumerate() {
             let is_in_pane = self
                 .split
                 .is_some_and(|(left, right)| ix == left || ix == right);
-            terminal
-                .read(cx)
-                .set_visible(is_front && (ix == self.active_terminal || is_in_pane));
+            let is_visible = is_front && (ix == self.active_terminal || is_in_pane);
+            terminal.update(cx, |view, _| view.set_visible(is_visible));
         }
     }
 
@@ -1178,7 +1262,8 @@ impl ServerSession {
         strip.into_any_element()
     }
 
-    /// The user's name for the tab, else the edited file, else what runs there.
+    /// The user's name for the tab, else what it was opened for, else the program's title,
+    /// else its kind.
     fn tab_label(&self, ix: usize, cx: &App) -> String {
         let Some(terminal) = self.terminals.get(ix).map(|terminal| terminal.read(cx)) else {
             return String::new();
@@ -1186,8 +1271,11 @@ impl ServerSession {
         if let Some(title) = &terminal.title {
             return title.clone();
         }
-        if let Some(path) = &terminal.edited_file {
-            return file_name(path).to_string();
+        if let Some(label) = &terminal.startup_label {
+            return label.clone();
+        }
+        if let Some(title) = &terminal.program_title {
+            return title.clone();
         }
         let kind = if terminal.is_local && !self.is_local {
             "Local"
@@ -1263,18 +1351,16 @@ impl ServerSession {
             Some(input) => tab.child(self.render_tab_rename_field(&input, cx)),
             None => self.with_tab_label(tab, ix, label, cx),
         };
-        let has_unseen_bell = self
+        let (has_unseen_bell, has_unseen_output) = self
             .terminals
             .get(ix)
-            .is_some_and(|terminal| terminal.read(cx).has_unseen_bell);
-        tab.when(has_unseen_bell, |el| {
-            el.child(
-                div()
-                    .flex_none()
-                    .size(rems_from_px(6.))
-                    .rounded_full()
-                    .bg(theme::accent()),
-            )
+            .map(|terminal| terminal.read(cx))
+            .map_or((false, false), |view| {
+                (view.has_unseen_bell, view.unseen.has_unseen)
+            });
+        tab.when(has_unseen_bell || has_unseen_output, |el| {
+            // Fainter for plain output: a bell asks for a look.
+            el.child(unseen_dot().when(!has_unseen_bell, |dot| dot.opacity(0.5)))
         })
         .when(is_closable, |el| {
             el.child(self.render_tab_close(ix, is_active, group, cx))
@@ -1406,17 +1492,17 @@ impl ServerSession {
         let label = self.tab_label(ix, cx);
         let input = cx.new(|cx| InputState::new(window, cx));
         input.update(cx, |state, cx| {
-            state.set_value(label, window, cx);
+            state.set_value(label.clone(), window, cx);
             state.select_all(window, cx);
             state.focus(window, cx);
         });
-        cx.subscribe(&input, |this, _, event: &InputEvent, cx| match event {
+        cx.subscribe(&input, move |this, _, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => {
-                this.finish_tab_rename(cx);
+                this.finish_tab_rename(&label, cx);
                 this.is_terminal_focus_pending = true;
             }
             // A click elsewhere keeps the new name, as in Finder.
-            InputEvent::Blur => this.finish_tab_rename(cx),
+            InputEvent::Blur => this.finish_tab_rename(&label, cx),
             // The field grows with the text.
             InputEvent::Change => cx.notify(),
             _ => {}
@@ -1426,15 +1512,18 @@ impl ServerSession {
         cx.notify();
     }
 
-    /// An empty name goes back to the default label.
-    fn finish_tab_rename(&mut self, cx: &mut Context<Self>) {
+    /// An empty name goes back to the default label. Leaving `old_label` as it was is no
+    /// rename: it would pin a program's title to the tab.
+    fn finish_tab_rename(&mut self, old_label: &str, cx: &mut Context<Self>) {
         let Some((terminal, input)) = self.tab_rename.take() else {
             return;
         };
         let name = input.read(cx).value().trim().to_string();
-        terminal.update(cx, |view, _| {
-            view.title = (!name.is_empty()).then_some(name)
-        });
+        if name != old_label {
+            terminal.update(cx, |view, _| {
+                view.title = (!name.is_empty()).then_some(name)
+            });
+        }
         cx.notify();
     }
 
@@ -1673,6 +1762,24 @@ fn segmented() -> gpui::Div {
         .bg(theme::field())
 }
 
+/// A password with a control character in it would press other keys too.
+fn fillable_password(credential: &AuthCredential) -> Option<&str> {
+    let AuthCredential::Password(password) = credential else {
+        return None;
+    };
+    let is_fillable = !password.is_empty() && !password.chars().any(char::is_control);
+    is_fillable.then_some(password.as_str())
+}
+
+/// The password as typed at a prompt, with Enter.
+fn password_line(password: &str) -> Vec<u8> {
+    // The exact size: growing would leave a copy behind.
+    let mut line = Vec::with_capacity(password.len() + 1);
+    line.extend_from_slice(password.as_bytes());
+    line.push(b'\r');
+    line
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1761,5 +1868,21 @@ mod tests {
     fn closing_the_last_active_tab_moves_to_the_new_last_one() {
         assert_eq!(active_after_close(3, 3, 3), 2);
         assert_eq!(active_after_close(1, 1, 1), 0);
+    }
+
+    #[test]
+    fn only_a_plain_saved_password_can_be_filled() {
+        let password = |text: &str| AuthCredential::Password(text.to_string().into());
+        assert_eq!(fillable_password(&password("s3cret é")), Some("s3cret é"));
+        for text in ["", "a\nb", "a\r", "\u{3}"] {
+            assert_eq!(fillable_password(&password(text)), None, "{text:?}");
+        }
+        assert_eq!(fillable_password(&AuthCredential::Agent), None);
+        let key = AuthCredential::PrivateKey {
+            pem: String::new().into(),
+            passphrase: Some("s3cret".to_string().into()),
+        };
+        assert_eq!(fillable_password(&key), None);
+        assert_eq!(password_line("s3cret"), b"s3cret\r");
     }
 }
