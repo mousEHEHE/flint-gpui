@@ -16,6 +16,7 @@ use crate::vault::{Snippet, SnippetBody};
 use flint_core::snippet_variables::{Piece, Template};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
+use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
 use crate::ui::controls::{self, group, page_title, TabStop as _};
 
@@ -514,10 +515,7 @@ impl SettingsView {
             .map(|s| s.name.clone())
             .unwrap_or_default();
 
-        let msg = format!(
-            "Delete snippet \"{}\"? This cannot be undone.",
-            snippet_name
-        );
+        let msg = format!("Delete snippet \"{snippet_name}\"? {KEPT_NOTE}");
         let weak = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let (w2, m2) = (weak.clone(), msg.clone());

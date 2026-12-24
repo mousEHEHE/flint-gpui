@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 use crate::ssh_target::split_hop_address;
+use crate::vault::backup::Backup;
+use crate::vault::{AuthMethod, ServerEntry};
 
 /// How deep `Include` directives may nest before we stop following them.
 /// Real configs use one level; the cap only guards against include cycles.
@@ -25,6 +27,8 @@ pub enum ImportSource {
     #[cfg_attr(not(windows), allow(dead_code))]
     Putty,
     Termius,
+    /// A file of flint's own "Export to a file".
+    Backup,
 }
 
 impl ImportSource {
@@ -33,6 +37,7 @@ impl ImportSource {
             ImportSource::SshConfig => "ssh config",
             ImportSource::Putty => "PuTTY",
             ImportSource::Termius => "Termius",
+            ImportSource::Backup => "flint backup",
         }
     }
 }
@@ -133,6 +138,47 @@ impl ImportedHost {
             proxy_command: None,
             source,
         }
+    }
+}
+
+/// How the import list shows a host of a backup. Its secrets stay in the backup, which is
+/// also what gets imported.
+pub fn backup_host(backup: &Backup, entry: &ServerEntry) -> ImportedHost {
+    let shared = backup.snippets.iter().map(|s| (s.id, &s.name));
+    let mut snippets = shared.chain(entry.snippets.iter().map(|s| (s.id, &s.name)));
+    let username = (!entry.username.is_empty()).then(|| entry.username.clone());
+    ImportedHost {
+        password: matches!(entry.auth, AuthMethod::Password(_)).then(String::new),
+        key_name: match entry.auth {
+            AuthMethod::PrivateKey { key_id } => {
+                let key = backup.keys.iter().find(|key| key.id == key_id);
+                key.map(|key| key.name.clone())
+            }
+            _ => None,
+        },
+        group_path: backup.group_path(entry),
+        tags: backup.tag_names(entry),
+        startup_snippet: entry.startup_snippet.and_then(|id| {
+            let (_, name) = snippets.find(|(snippet_id, _)| *snippet_id == id)?;
+            Some(name.clone())
+        }),
+        jump: entry.jump_host.and_then(|id| {
+            let jump = backup.entries.iter().find(|host| host.id == id)?;
+            Some(ImportedJump::Single(JumpTarget {
+                name: jump.label.clone(),
+                host: jump.host.clone(),
+                port: jump.port,
+                username: Some(jump.username.clone()),
+            }))
+        }),
+        proxy_command: entry.proxy_command.clone(),
+        ..ImportedHost::new(
+            entry.label.clone(),
+            entry.host.clone(),
+            entry.port,
+            username,
+            ImportSource::Backup,
+        )
     }
 }
 
@@ -535,7 +581,7 @@ fn matching_entries(dir: &Path, pattern: &str) -> Vec<PathBuf> {
 
 /// Expand a leading `~/` or `%d/` to the home directory. `~alice/key` is
 /// another user's home, which we cannot resolve, so it is left as written.
-fn expand_path(p: &str) -> PathBuf {
+pub(crate) fn expand_path(p: &str) -> PathBuf {
     let p = p.trim();
     for prefix in ["~", "%d"] {
         let Some(rest) = p.strip_prefix(prefix) else {

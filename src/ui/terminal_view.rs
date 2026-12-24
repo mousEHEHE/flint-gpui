@@ -29,7 +29,10 @@ use crate::ui::terminal_keymap;
 use crate::ui::terminal_link::{self, TerminalLink};
 use crate::ui::terminal_palette;
 use crate::ui::terminal_search::{self, SearchState};
-use crate::ui::terminal_suggestions::{readable_line, rows_to_cursor, NavAction, SuggestionState};
+use crate::ui::terminal_suggestions::{
+    cursor_line, readable_line, screen_to_cursor, NavAction, SuggestionState,
+};
+use crate::ui::tmux_tabs::TmuxTab;
 
 actions!(
     terminal_view,
@@ -121,6 +124,8 @@ pub struct TerminalView {
     pub(crate) program_title: Option<String>,
     /// A shell on this computer, also when it sits in a server's tab.
     pub(crate) is_local: bool,
+    /// Set for a terminal of a host that always opens in tmux.
+    pub(crate) tmux: Option<TmuxTab>,
     pub last_snapshot: Option<TermSnapshot>,
     pub(crate) has_exited: bool,
     /// Bumped each time `last_snapshot` is replaced; used to invalidate the
@@ -315,6 +320,7 @@ impl TerminalView {
             title: None,
             program_title: None,
             is_local: false,
+            tmux: None,
             last_snapshot: None,
             has_exited: false,
             snapshot_version: 0,
@@ -859,7 +865,8 @@ impl TerminalView {
                     self.suggestions.reset();
                 }
                 if let Some(offer) = &mut self.sudo_offer {
-                    follow_sudo_prompt(offer, &snap);
+                    let is_in_tmux = self.tmux.is_some_and(|tmux| tmux.is_inside());
+                    follow_sudo_prompt(offer, &snap, is_in_tmux);
                 }
                 self.last_snapshot = Some(snap);
                 self.snapshot_version = self.snapshot_version.wrapping_add(1);
@@ -1741,16 +1748,20 @@ impl Render for TerminalView {
     }
 }
 
-fn follow_sudo_prompt(offer: &mut SudoOffer, snap: &TermSnapshot) {
+fn follow_sudo_prompt(offer: &mut SudoOffer, snap: &TermSnapshot, is_in_tmux: bool) {
     let row = snap.cursor.0 as usize;
     // A row that runs on from the one above is not the whole line.
     let is_continued = row
         .checked_sub(1)
         .and_then(|above| snap.is_row_wrapped.get(above))
         .is_some_and(|is_wrapped| *is_wrapped);
-    let line = readable_line(snap).filter(|_| !is_continued);
+    let line = match is_in_tmux {
+        true => cursor_line(snap),
+        false => readable_line(snap),
+    };
+    let line = line.filter(|_| !is_continued);
     offer.on_screen(line.as_deref(), || {
-        let mut rows = rows_to_cursor(snap).unwrap_or_default();
+        let mut rows = screen_to_cursor(snap).unwrap_or_default();
         rows.pop();
         rows
     });
@@ -1865,10 +1876,14 @@ mod tests {
 
     /// Whether the chip shows on a 40-column terminal that printed `output`.
     fn is_password_offered(output: &str) -> bool {
+        is_password_offered_in(output, false)
+    }
+
+    fn is_password_offered_in(output: &str, is_in_tmux: bool) -> bool {
         let mut emulator = TermEmulator::new(6, 40);
         emulator.advance(output.as_bytes());
         let mut offer = SudoOffer::new("bob".to_string(), "web".to_string());
-        follow_sudo_prompt(&mut offer, &emulator.snapshot());
+        follow_sudo_prompt(&mut offer, &emulator.snapshot(), is_in_tmux);
         offer.is_shown()
     }
 
@@ -1897,6 +1912,12 @@ mod tests {
         for (case, output) in refused {
             assert!(!is_password_offered(&output), "{case}");
         }
+
+        // tmux is on the alternate screen itself, and reads the mouse when told to.
+        let in_tmux = format!("\x1b[?1049h\x1b[?1000h$ sudo ls\r\n{PROMPT}");
+        assert!(!is_password_offered(&in_tmux));
+        assert!(is_password_offered_in(&in_tmux, true));
+        assert!(!is_password_offered_in(&format!("{in_tmux}x"), true));
     }
 
     #[test]

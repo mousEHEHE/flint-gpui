@@ -953,7 +953,9 @@ mod tests {
                 Fallback::Token(source) => {
                     assert!(SIZE_TOKENS.contains(source), "{token} -> {source}")
                 }
-                Fallback::Color(_) | Fallback::Component => assert!(is_color, "{token}"),
+                Fallback::Color(_) | Fallback::ColorByAppearance(..) | Fallback::Component => {
+                    assert!(is_color, "{token}")
+                }
                 Fallback::Size(_) | Fallback::SizeByAppearance(..) => {
                     assert!(!is_color, "{token}")
                 }

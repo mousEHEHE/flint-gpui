@@ -26,6 +26,7 @@ use crate::preferences::Preferences;
 use crate::settings_sync::{self, Decision};
 use crate::ssh::{AuthCredential, ForwardState, SshRoute, TransferOutcome};
 use crate::ssh_target::{find_saved_host, find_saved_jump_host, SshTarget};
+use crate::tmux::TmuxStart;
 use crate::ui::app_menu::{About, SendFeedback, ShowShortcuts};
 use crate::ui::app_picker::{AppPicker, AppPickerEvent};
 use crate::ui::auto_lock::{self, AutoLock};
@@ -175,8 +176,8 @@ pub struct AppView {
     /// locked (a wake from sleep does this).
     sessions_owed_reconnect: Vec<WeakEntity<ServerSession>>,
     /// By host: the forwards of a session that is being replaced, so the new
-    /// one starts those the user had running.
-    reconnected_forwards: HashMap<Uuid, Vec<ForwardRuntime>>,
+    /// one starts those the user had running, and its tmux sessions.
+    reconnected: HashMap<Uuid, ReplacedSession>,
     /// An "open with" request that arrived while the vault was locked.
     picker_owed_after_unlock: Option<(String, PathBuf)>,
     /// The tabs of the last run. They need the vault, so they open on the
@@ -218,8 +219,11 @@ impl AppView {
         let servers_view = cx.new(|cx| ServersView::new(vault_state.clone(), window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(vault_state.clone(), window, cx));
 
-        cx.observe(&vault_state, |this, _, cx| this.follow_renamed_hosts(cx))
-            .detach();
+        cx.observe(&vault_state, |this, _, cx| {
+            this.follow_renamed_hosts(cx);
+            this.follow_host_colors(cx);
+        })
+        .detach();
         // Runs after an unlock and after a sync round that changed the vault.
         cx.observe_in(&vault_state, window, |this, _, window, cx| {
             this.follow_synced_settings(window, cx)
@@ -474,7 +478,7 @@ impl AppView {
             pending_key_for_server: None,
             sessions_owed_startup_snippet: Vec::new(),
             sessions_owed_reconnect: Vec::new(),
-            reconnected_forwards: HashMap::new(),
+            reconnected: HashMap::new(),
             picker_owed_after_unlock: None,
             tabs_owed_after_unlock: Some(OpenTabs::load()),
             auto_lock: AutoLock::new(cx),
@@ -566,7 +570,7 @@ impl AppView {
         self.pending_key_for_server = None;
         self.sessions_owed_startup_snippet.clear();
         self.sessions_owed_reconnect.clear();
-        self.reconnected_forwards.clear();
+        self.reconnected.clear();
         self.picker_owed_after_unlock = None;
         self.tabs_owed_after_unlock = None;
         self.change_active_tab(0, cx);
@@ -1124,7 +1128,7 @@ impl AppView {
     /// The connect a snippet or key was queued for did not start, so it must
     /// not run on some later connect to the same host.
     fn forget_pending_snippet(&mut self, server_id: Uuid) {
-        self.reconnected_forwards.remove(&server_id);
+        self.reconnected.remove(&server_id);
         let server_id = server_id.to_string();
         let is_key_for_host = self
             .pending_key_for_server
@@ -1234,7 +1238,7 @@ impl AppView {
             .read(cx)
             .manager()
             .and_then(|vm| vm.get_key(key_id).ok())
-            .map(|key| (key.name.clone(), key.public_key.clone()));
+            .map(|key| (key.name.clone(), key.public_line()));
         let Some(script) = key.as_ref().and_then(|(name, public_key)| {
             crate::authorized_keys::install_script(public_key, &format!("{name}@flint"))
         }) else {
@@ -1428,8 +1432,14 @@ impl AppView {
     }
 
     /// Run the host's startup snippet on the session that just connected.
-    /// Every reconnect gets a fresh shell, so it runs again.
+    /// Every reconnect gets a fresh shell, so it runs again. A tmux session
+    /// from before has had it already.
     fn run_startup_snippet(&mut self, session: &Entity<ServerSession>, cx: &mut Context<Self>) {
+        let terminal = session.read(cx).server_terminal(cx);
+        let tmux = terminal.and_then(|terminal| terminal.read(cx).tmux);
+        if tmux.is_some_and(|tmux| tmux.start == TmuxStart::Attached) {
+            return;
+        }
         let Ok(server_id) = Uuid::parse_str(&session.read(cx).server_id) else {
             return;
         };
@@ -1828,6 +1838,25 @@ impl AppView {
         self.change_active_tab(self.active_tab, cx);
     }
 
+    /// An open session shows its host's new colour at once. While the vault is locked it
+    /// keeps the one it had.
+    fn follow_host_colors(&mut self, cx: &mut Context<Self>) {
+        if self.vault_state.read(cx).manager().is_none() {
+            return;
+        }
+        let colors = crate::ui::host_color::all(&self.vault_state, cx);
+        for session in &self.tabs {
+            session.update(cx, |session, cx| {
+                let id = Uuid::parse_str(&session.server_id).ok();
+                let color = id.and_then(|id| colors.get(&id).copied());
+                if session.color != color {
+                    session.color = color;
+                    cx.notify();
+                }
+            });
+        }
+    }
+
     fn reconnect_server_by_id(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let Some(idx) = self.tab_index_for_host(&id.to_string(), cx) else {
             return;
@@ -1897,7 +1926,7 @@ impl AppView {
 
         // Single-open guard: activate existing tab if already open.
         if let Some(idx) = self.tab_index_for_host(&server_id, cx) {
-            self.reconnected_forwards.remove(&entry.id);
+            self.reconnected.remove(&entry.id);
             self.change_active_tab(idx, cx);
             return;
         }
@@ -2126,10 +2155,10 @@ impl AppView {
             .manager()
             .is_some_and(|vm| vm.is_team_record(entry.id));
         let mut forwards = forward_runtimes(&entry, is_team_host);
-        if let Some(previous) = self.reconnected_forwards.remove(&entry.id) {
-            forwards = with_session_only(forwards, &previous);
-            carry_forwards(&mut forwards, &previous);
-        }
+        let previous = self.reconnected.remove(&entry.id).unwrap_or_default();
+        forwards = with_session_only(forwards, &previous.forwards);
+        carry_forwards(&mut forwards, &previous.forwards);
+        let (color, is_tmux) = (entry.color, entry.is_tmux);
         drop(entry);
 
         let file_associations = self.file_associations.clone();
@@ -2144,6 +2173,9 @@ impl AppView {
                 cx,
             );
             session.can_offer_password = !is_team_host;
+            session.color = color;
+            session.tmux.is_on = is_tmux;
+            session.tmux.reopen = previous.tmux_sessions;
             session
         });
 
@@ -2400,12 +2432,16 @@ impl AppView {
         // is required: open_server's single-open guard would otherwise just
         // re-activate this dead tab instead of connecting.
         let server_id = session.read(cx).server_id.clone();
-        let forwards = session.read(cx).forwards.clone();
+        let old = session.read(cx);
+        let replaced = ReplacedSession {
+            forwards: old.forwards.clone(),
+            tmux_sessions: old.tmux_numbers(cx).into_iter().flatten().collect(),
+        };
         if let Some(idx) = self.tabs.iter().position(|s| s == session) {
             self.close_tab(idx, cx);
         }
         if let Ok(id) = Uuid::parse_str(&server_id) {
-            self.reconnected_forwards.insert(id, forwards);
+            self.reconnected.insert(id, replaced);
             self.open_server_by_id(id, window, cx);
         }
     }
@@ -3490,43 +3526,11 @@ impl AppView {
             &view,
             window,
             |this, _view, event, window, cx| match event {
-                ImportViewEvent::Done {
-                    added,
-                    snippets_added,
-                    keys_failed,
-                    jumps_skipped,
-                    save_error,
-                } => {
+                ImportViewEvent::Done(counts) => {
                     window.close_dialog(cx);
-                    // A failed save still leaves the hosts in the running vault.
-                    // Say so, or the list and the status line disagree.
-                    let hosts = plural(*added, "host");
-                    let mut msg = match save_error {
-                        Some(error) => format!(
-                            "Imported {hosts}, but the vault could not be saved ({error}). \
-                         They will be gone on restart."
-                        ),
-                        None => format!("Imported {hosts}."),
-                    };
-                    if *snippets_added > 0 {
-                        msg.push_str(&format!(" {} added.", plural(*snippets_added, "snippet")));
-                    }
-                    if *keys_failed > 0 {
-                        msg.push_str(&format!(
-                            " {} could not be read. Set the credentials by hand.",
-                            plural(*keys_failed, "key file")
-                        ));
-                    }
-                    if *jumps_skipped > 0 {
-                        msg.push_str(&format!(
-                            " {} could not be linked. Those hosts connect directly.",
-                            plural(*jumps_skipped, "ProxyJump")
-                        ));
-                    }
-                    if save_error.is_some() || *keys_failed > 0 || *jumps_skipped > 0 {
-                        this.set_error(msg, cx);
-                    } else {
-                        this.set_status(msg, cx);
+                    match counts.message() {
+                        (message, true) => this.set_error(message, cx),
+                        (message, false) => this.set_status(message, cx),
                     }
                 }
                 ImportViewEvent::Cancelled => {
@@ -3603,10 +3607,11 @@ impl AppView {
     }
 
     /// Hand a host's just-saved forwards to its open session, if it has one.
-    fn push_forwards_to_session(
+    fn push_edits_to_session(
         &mut self,
         id: Uuid,
         forwards: Vec<ForwardRuntime>,
+        is_tmux: bool,
         cx: &mut Context<Self>,
     ) {
         let target = id.to_string();
@@ -3618,7 +3623,11 @@ impl AppView {
             .collect();
         for session in sessions {
             let forwards = forwards.clone();
-            session.update(cx, |session, cx| session.update_forwards(forwards, cx));
+            session.update(cx, |session, cx| {
+                // For the terminals opened from now on.
+                session.tmux.is_on = is_tmux;
+                session.update_forwards(forwards, cx);
+            });
         }
     }
 
@@ -3795,7 +3804,7 @@ impl AppView {
                             .manager()
                             .is_some_and(|vm| vm.is_team_record(id));
                         let forwards = forward_runtimes(entry, is_team_host);
-                        this.push_forwards_to_session(id, forwards, cx);
+                        this.push_edits_to_session(id, forwards, entry.is_tmux, cx);
                     }
                     this.key_share_asked = None;
                     this.close_server_form(window, cx);
@@ -4452,13 +4461,23 @@ fn quick_connect_entry(
         snippets: Vec::new(),
         forward_agent: false,
         proxy_command: None,
+        color: None,
+        totp: None,
+        is_tmux: false,
         created_at: now,
         updated_at: now,
     }
 }
 
-/// The form does not know the detected OS, recency, the last shown SFTP folders
-/// or the trusted host key; they come from the stored entry.
+/// What a session that is connected again by hand takes over from the one it replaces.
+#[derive(Default)]
+struct ReplacedSession {
+    forwards: Vec<ForwardRuntime>,
+    tmux_sessions: Vec<usize>,
+}
+
+/// The form does not know the detected OS, recency, the last shown SFTP folders or the
+/// trusted host key; they come from the stored entry.
 fn keep_stored_fields(entry: &mut ServerEntry, stored: ServerEntry, is_team_host: bool) {
     // A different address is a different server and must be confirmed again.
     if stored.host == entry.host && stored.port == entry.port {
@@ -4469,9 +4488,10 @@ fn keep_stored_fields(entry: &mut ServerEntry, stored: ServerEntry, is_team_host
     entry.last_local_dir = stored.last_local_dir;
     entry.last_remote_dir = stored.last_remote_dir;
     // The host may have become shared while the form was open: a proxy of this
-    // vault must not go to the team.
+    // vault and the code secret must not go to the team.
     if is_team_host {
         entry.proxy = stored.proxy;
+        entry.totp = None;
     }
 }
 
@@ -4751,6 +4771,24 @@ mod tests {
         keep_stored_fields(&mut moved, stored.clone(), true);
         assert_eq!(moved.proxy, ProxyChoice::Direct);
         assert_eq!(moved.host_key_fingerprint, None);
+    }
+
+    #[test]
+    fn the_form_owns_the_color_the_code_secret_and_tmux() {
+        let mut stored = quick_connect_entry("root".into(), "web".into(), 22, None);
+        stored.totp = Some("OLD".into());
+        stored.is_tmux = true;
+        stored.color = Some(1);
+        let mut edited = quick_connect_entry("root".into(), "web".into(), 22, None);
+        edited.totp = Some("NEW".into());
+        keep_stored_fields(&mut edited, stored.clone(), false);
+        assert_eq!(edited.totp.as_deref(), Some("NEW"));
+        assert_eq!((edited.color, edited.is_tmux), (None, false));
+        // Shared with a team while the form was open.
+        keep_stored_fields(&mut edited, stored.clone(), true);
+        assert_eq!(edited.totp, None);
+        keep_stored_fields(&mut edited, stored, false);
+        assert_eq!(edited.totp, None);
     }
 
     #[test]

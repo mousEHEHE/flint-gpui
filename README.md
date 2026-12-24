@@ -26,7 +26,8 @@ For Linux and Intel Mac you need to build it yourself for now.
 
 ## What works
 
-- SSH with password, private key or ssh agent. 2FA prompts work too.
+- SSH with password, private key or ssh agent: the system's, or another one like 1Password or Secretive. 2FA prompts work too, and flint can fill in the one-time code itself.
+- Always open a host in tmux, so programs go on when the connection drops.
 - Jump hosts, SOCKS5 and HTTP proxy, and `ProxyCommand` (also read from `~/.ssh/config`).
 - Agent forwarding, turned on per host.
 - New ed25519 keys made in the app, in the same format `ssh-keygen` writes.
@@ -43,9 +44,12 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Files as root over `sudo`, when the host has `sftp-server`.
 - Go to the terminal's folder in the file pane, when the shell tells it (OSC 7 or the window title).
 - Open a remote file in your local editor, it uploads back when you save (macOS and Windows).
+- A color for a host, so you see which one is production.
 - Snippets.
 - Import from `~/.ssh/config`, and from PuTTY on Windows with its `.ppk` keys. A `.ppk` key can also be added in Settings.
 - Everything is kept in a vault with master password and a 24-word recovery phrase.
+- Export of your own hosts, keys and snippets to one encrypted file, and import from it.
+- Deleted hosts, keys and snippets can be restored for 30 days on the same computer.
 - Updates install from the app, then it restarts. The app checks that the build is signed with my key before it installs it.
 
 ## Sync and teams

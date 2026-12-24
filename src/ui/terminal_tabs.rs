@@ -22,6 +22,7 @@ use crate::preferences::{Preferences, TerminalPosition};
 use crate::shell::ShellHandle;
 use crate::ssh::AuthCredential;
 use crate::theme;
+use crate::tmux::TmuxStart;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::controls::TabStop as _;
@@ -35,6 +36,7 @@ use crate::ui::sidebar::unseen_dot;
 use crate::ui::sudo_prompt::SudoOffer;
 use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
+use crate::ui::tmux_tabs::{self, TmuxTab};
 use zeroize::Zeroizing;
 
 /// Also where the task and forward popovers start, just under it.
@@ -178,6 +180,7 @@ impl ServerSession {
         &mut self,
         shell: ShellHandle,
         is_local: bool,
+        tmux: Option<TmuxTab>,
         cx: &mut Context<Self>,
     ) {
         // The server's command history is no help in a shell on this computer.
@@ -186,13 +189,16 @@ impl ServerSession {
         } else {
             self.shell_history.clone()
         };
-        let sudo_offer = match is_local {
+        // A session from before may be on another machine by now, with a `sudo` of its own.
+        let is_attached = tmux.is_some_and(|tmux| tmux.start == TmuxStart::Attached);
+        let sudo_offer = match is_local || is_attached {
             true => None,
             false => self.sudo_offer(),
         };
         let terminal = cx.new(|cx| {
             let mut view = TerminalView::new(shell, cx);
             view.is_local = is_local;
+            view.tmux = tmux;
             view.sudo_offer = sudo_offer;
             if !history.is_empty() {
                 view.set_history(history, cx);
@@ -349,10 +355,12 @@ impl ServerSession {
             .is_some_and(|terminal| self.is_local || !terminal.read(cx).is_local)
     }
 
-    pub(crate) fn server_terminal_count(&self, cx: &App) -> usize {
+    /// The tmux session of each server terminal, `None` for one outside tmux.
+    pub(crate) fn tmux_numbers(&self, cx: &App) -> Vec<Option<usize>> {
         (0..self.terminals.len())
             .filter(|&ix| self.is_server_terminal(ix, cx))
-            .count()
+            .map(|ix| self.terminals[ix].read(cx).tmux.map(|tmux| tmux.number))
+            .collect()
     }
 
     /// Where commands for the server go: the terminal in front, or when that
@@ -376,7 +384,7 @@ impl ServerSession {
     /// the local ones keep running as they are.
     pub(crate) fn replace_server_shells(
         &mut self,
-        shells: Vec<ShellHandle>,
+        shells: Vec<(ShellHandle, Option<TmuxTab>)>,
         cx: &mut Context<Self>,
     ) {
         let old = std::mem::take(&mut self.terminals);
@@ -389,17 +397,25 @@ impl ServerSession {
         for terminal in old {
             if terminal.read(cx).is_local {
                 self.terminals.push(terminal);
-            } else if let Some(shell) = shells.next() {
+            } else if let Some((shell, tmux)) = shells.next() {
                 let title = terminal.read(cx).title.clone();
-                self.add_terminal(shell, false, cx);
+                self.add_terminal(shell, false, tmux, cx);
                 if let Some(new) = self.terminals.last() {
-                    new.update(cx, |view, _| view.title = title);
+                    let sudo_offer = terminal.update(cx, |old, _| {
+                        let was_in_tmux = old.tmux.is_some_and(|tmux| tmux.is_inside());
+                        old.sudo_offer.take().filter(|_| was_in_tmux)
+                    });
+                    new.update(cx, |view, _| {
+                        view.title = title;
+                        // Of the same session, so it knows which machine is its own.
+                        view.sudo_offer = view.sudo_offer.take().or(sudo_offer);
+                    });
                 }
             }
         }
         // The first connect, or a tab with only local terminals left.
-        for shell in shells {
-            self.add_terminal(shell, false, cx);
+        for (shell, tmux) in shells {
+            self.add_terminal(shell, false, tmux, cx);
         }
         let moved = |ix: usize| new_index.get(ix).copied().flatten();
         // A shell the server refused to reopen may have been the active one.
@@ -511,55 +527,68 @@ impl ServerSession {
             .and_then(|terminal| terminal.read(cx).grid_size())
             .unwrap_or((24, 80));
 
+        // What a command is typed into must be a fresh shell, and tmux in tmux would nest.
+        let open: Vec<usize> = self.tmux_numbers(cx).into_iter().flatten().collect();
+        let number = match startup {
+            None => self.tmux.begin_opening(&open),
+            Some(_) => None,
+        };
+
         cx.spawn(async move |this, cx| {
-            let result = conn.open_shell(rows, cols).await;
-            this.update(cx, |session, cx| match result {
-                // A reconnect in the meantime replaced every shell. This one
-                // belongs to the old connection, so it is dropped.
-                Ok(_) if session.connection_generation != generation => {
-                    session.is_split_pending = false;
-                }
-                Ok(_) if !session.can_open_terminal() => {
-                    session.is_split_pending = false;
-                    if let Some(startup) = startup {
-                        cx.emit(ServerSessionEvent::Failed(full_or_offline_status(
-                            session.terminals.len(),
-                            &startup.label,
+            let result = tmux_tabs::open_shell(&conn, rows, cols, number).await;
+            this.update(cx, |session, cx| {
+                session.tmux.end_opening(number);
+                match result {
+                    // A reconnect in the meantime replaced every shell. This one
+                    // belongs to the old connection, so it is dropped.
+                    Ok(_) if session.connection_generation != generation => {
+                        session.is_split_pending = false;
+                    }
+                    Ok(_) if !session.can_open_terminal() => {
+                        session.is_split_pending = false;
+                        if let Some(startup) = startup {
+                            cx.emit(ServerSessionEvent::Failed(full_or_offline_status(
+                                session.terminals.len(),
+                                &startup.label,
+                            )));
+                        }
+                    }
+                    Ok((shell, tmux)) => {
+                        session.add_terminal(shell.clone(), false, tmux, cx);
+                        if let (Some(startup), Some(terminal)) = (startup, session.terminals.last())
+                        {
+                            terminal.update(cx, |view, _| {
+                                view.startup_label = Some(startup.label);
+                                view.edited_file = startup.edited_file;
+                            });
+                            // The shell is not ready to read yet. The keys wait in the
+                            // terminal's input buffer until it is.
+                            cx.background_spawn(
+                                async move { shell.send_input(startup.input).await },
+                            )
+                            .detach();
+                        }
+                        session.show_new_terminal();
+                        tracing::info!(
+                            host = %session.conn_info.display_name(),
+                            count = session.terminals.len(),
+                            "extra terminal opened",
+                        );
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        session.is_split_pending = false;
+                        tracing::warn!(
+                            host = %session.conn_info.display_name(),
+                            %error,
+                            "could not open an extra terminal",
+                        );
+                        // The usual cause is the server's MaxSessions limit.
+                        cx.emit(ServerSessionEvent::Failed(format!(
+                            "Could not open another terminal ({error}). \
+                         The host may limit sessions per connection."
                         )));
                     }
-                }
-                Ok(shell) => {
-                    session.add_terminal(shell.clone(), false, cx);
-                    if let (Some(startup), Some(terminal)) = (startup, session.terminals.last()) {
-                        terminal.update(cx, |view, _| {
-                            view.startup_label = Some(startup.label);
-                            view.edited_file = startup.edited_file;
-                        });
-                        // The shell is not ready to read yet. The keys wait in the
-                        // terminal's input buffer until it is.
-                        cx.background_spawn(async move { shell.send_input(startup.input).await })
-                            .detach();
-                    }
-                    session.show_new_terminal();
-                    tracing::info!(
-                        host = %session.conn_info.display_name(),
-                        count = session.terminals.len(),
-                        "extra terminal opened",
-                    );
-                    cx.notify();
-                }
-                Err(error) => {
-                    session.is_split_pending = false;
-                    tracing::warn!(
-                        host = %session.conn_info.display_name(),
-                        %error,
-                        "could not open an extra terminal",
-                    );
-                    // The usual cause is the server's MaxSessions limit.
-                    cx.emit(ServerSessionEvent::Failed(format!(
-                        "Could not open another terminal ({error}). \
-                         The host may limit sessions per connection."
-                    )));
                 }
             })
             .ok();
@@ -574,7 +603,7 @@ impl ServerSession {
             .unwrap_or((24, 80));
         match crate::local_shell::open_local_shell(rows, cols, None) {
             Ok(shell) => {
-                self.add_terminal(shell, true, cx);
+                self.add_terminal(shell, true, None, cx);
                 self.show_new_terminal();
                 cx.notify();
             }
@@ -670,6 +699,20 @@ impl ServerSession {
         }
     }
 
+    /// The terminal under a line in its host's colour. A shell on this computer gets none.
+    fn with_host_line(&self, ix: usize, terminal: Entity<TerminalView>, cx: &App) -> AnyElement {
+        let is_on_host = !self.is_local && self.is_server_terminal(ix, cx);
+        let color = self.color.filter(|_| is_on_host);
+        let Some(color) = color.and_then(theme::host_color) else {
+            return terminal.into_any_element();
+        };
+        v_flex()
+            .size_full()
+            .child(div().flex_none().h(px(2.)).w_full().bg(color))
+            .child(div().flex_1().min_h_0().child(terminal))
+            .into_any_element()
+    }
+
     fn drop_tab_on_pane(
         &mut self,
         tab: &DraggedTerminalTab,
@@ -707,7 +750,7 @@ impl ServerSession {
             ))
         });
         let Some((left, right)) = panes else {
-            return active.clone().into_any_element();
+            return self.with_host_line(self.active_terminal, active.clone(), cx);
         };
         let accent = cx.theme().primary;
         let pane = |(ix, terminal): (usize, Entity<TerminalView>), on_left: bool| {
@@ -741,7 +784,7 @@ impl ServerSession {
                         cx.notify();
                     }
                 }))
-                .child(terminal)
+                .child(self.with_host_line(ix, terminal, cx))
                 .when(cx.has_active_drag(), |el| el.child(drop_target))
         };
         h_resizable("terminal-split")
@@ -826,7 +869,11 @@ impl ServerSession {
     /// The program is gone already when its shell ended or the connection dropped.
     fn has_full_screen_program(&self, terminal: &Entity<TerminalView>, cx: &App) -> bool {
         let terminal = terminal.read(cx);
-        terminal.has_full_screen_program() && (terminal.is_local || self.is_connected())
+        // What runs in tmux goes on.
+        let is_in_tmux = terminal.tmux.is_some_and(|tmux| tmux.is_inside());
+        terminal.has_full_screen_program()
+            && !is_in_tmux
+            && (terminal.is_local || self.is_connected())
     }
 
     pub(crate) fn full_screen_count(&self, cx: &App) -> usize {
@@ -1112,6 +1159,11 @@ impl ServerSession {
             .items_center()
             .border_b(rems_from_px(theme::border_width()))
             .border_color(theme::seam())
+            .children(
+                self.color
+                    .and_then(theme::host_color)
+                    .map(crate::ui::host_color::mark),
+            )
             // On a narrow window the address goes first, then the name and the
             // running tasks; the switches on the right always stay whole.
             .child(crate::ui::host_icon::host_icon(

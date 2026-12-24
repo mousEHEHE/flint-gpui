@@ -14,6 +14,7 @@ use crate::ssh::{
 };
 use crate::terminal_folder::ShellFolder;
 use crate::theme as flint_theme;
+use crate::tmux::{session_name, TmuxPane};
 use crate::ui::peer_link::{Link, PeerLink};
 use crate::ui::rems_from_px;
 use crate::ui::server_panel::{ServerPanel, ServerPanelEvent};
@@ -23,6 +24,7 @@ use crate::ui::sftp_browser::{
 };
 use crate::ui::tasks_popover::TransferBatch;
 use crate::ui::terminal_view::TerminalView;
+use crate::ui::tmux_tabs::{self, TmuxSessions, TmuxTab};
 use crate::ui::transfer_rate::TransferRate;
 use crate::ui::VaultState;
 use crate::ui::{float_chrome, resize_edge, ResizeEdge};
@@ -398,19 +400,23 @@ async fn open_session_sftp(conn: &SshConnection) -> SessionSftp {
     Ok((primary, prefetch, home_dir))
 }
 
-/// Open the shells for the extra terminal tabs after a reconnect. A server that
-/// refuses one (its `MaxSessions` limit) leaves the session with fewer tabs.
-async fn open_extra_shells(conn: &SshConnection, count: usize) -> Vec<ShellHandle> {
-    let mut shells = Vec::with_capacity(count);
-    for _ in 0..count {
-        match conn.open_shell(24, 80).await {
-            Ok(shell) => shells.push(shell),
+/// Open the shells for the extra terminal tabs after a reconnect, each in its tmux
+/// session if it has one. A server that refuses one (its `MaxSessions` limit) leaves the
+/// session with fewer tabs.
+async fn open_extra_shells(
+    conn: &SshConnection,
+    wanted: &[Option<usize>],
+) -> Vec<(ShellHandle, Option<TmuxTab>)> {
+    let mut shells = Vec::with_capacity(wanted.len());
+    for number in wanted {
+        match tmux_tabs::open_shell(conn, 24, 80, *number).await {
+            Ok(opened) => shells.push(opened),
             Err(error) => {
                 tracing::warn!(
                     target: "flint::ssh",
                     %error,
                     reopened = shells.len(),
-                    wanted = count,
+                    wanted = wanted.len(),
                     "could not reopen every extra terminal",
                 );
                 break;
@@ -493,6 +499,16 @@ fn terminal_folder_path(
         )),
         ShellFolder::OtherHost(host) => Err(format!("The terminal is on another host now: {host}")),
         ShellFolder::Unknown => Err("The shell has not told its folder".to_string()),
+    }
+}
+
+fn tmux_folder(pane: Option<TmuxPane>) -> Result<String, String> {
+    match pane {
+        None => Err("tmux has not told the terminal's folder".to_string()),
+        Some(pane) if pane.is_on_other_host => {
+            Err("The terminal is on another host now".to_string())
+        }
+        Some(pane) => Ok(pane.folder),
     }
 }
 
@@ -617,6 +633,7 @@ async fn drive_connection(
 ) -> SessionOutcome {
     let event_rx = conn.subscribe_events();
     let mut has_waited_on_user = false;
+    let mut has_waited_for_code = false;
     let mut is_ready = false;
     while let Ok(event) = event_rx.recv().await {
         match event {
@@ -627,17 +644,20 @@ async fn drive_connection(
                     let conn = conn.clone();
                     cx.spawn(async move |_| open_session_sftp(&conn).await)
                 };
-                let shell_result = match conn.open_shell(24, 80).await {
-                    Ok(shell) => {
-                        // A reconnect brings back as many server
-                        // terminals as the session had, each a fresh shell.
-                        let extra_count = this
-                            .update(cx, |session, cx| {
-                                session.server_terminal_count(cx).saturating_sub(1)
-                            })
-                            .unwrap_or(0);
-                        let mut shells = vec![shell];
-                        shells.extend(open_extra_shells(&conn, extra_count).await);
+                // A reconnect brings back as many server terminals as the session had:
+                // each a fresh shell, or the tmux session it was in.
+                let Ok(wanted) = this.update(cx, |session, cx| {
+                    let open = session.tmux_numbers(cx);
+                    session.tmux.on_connect(open)
+                }) else {
+                    return SessionOutcome::Gone;
+                };
+                let first = wanted.first().copied().flatten();
+                let shell_result = match tmux_tabs::open_shell(&conn, 24, 80, first).await {
+                    Ok(opened) => {
+                        let mut shells = vec![opened];
+                        let extra = wanted.get(1..).unwrap_or_default();
+                        shells.extend(open_extra_shells(&conn, extra).await);
                         Ok(shells)
                     }
                     Err(e) => Err(format!("Could not open a shell: {e}")),
@@ -676,7 +696,7 @@ async fn drive_connection(
                                 elapsed: shown_connect_time(
                                     elapsed,
                                     is_reconnect,
-                                    has_waited_on_user,
+                                    has_waited_on_user || has_waited_for_code,
                                 ),
                             });
                             cx.notify();
@@ -784,6 +804,15 @@ async fn drive_connection(
                     return SessionOutcome::Gone;
                 }
             }
+            SshConnectionEvent::WaitingForCode { entry_id, wait } => {
+                has_waited_for_code = true;
+                let shown = this.update(cx, |session, cx| {
+                    session.show_code_wait(Link::Session, &entry_id, wait, cx)
+                });
+                if shown.is_err() {
+                    return SessionOutcome::Gone;
+                }
+            }
             SshConnectionEvent::ForwardChanged { id, state } => {
                 let applied = this.update(cx, |session, cx| {
                     session.apply_forward_state(&id, state, cx);
@@ -814,6 +843,11 @@ pub struct ServerSession {
     pub conn_info: Connection,
     /// The remote system, once the probe after connect has named it.
     pub(crate) os: Option<String>,
+    /// The host's colour index, as of the vault's last change.
+    pub(crate) color: Option<u8>,
+    pub(crate) tmux: TmuxSessions,
+    /// When the next one-time code may be sent, while a sign-in waits for it.
+    code_wait_until: Option<Instant>,
     pub connection: Option<SshConnection>,
     pub browser: Option<Entity<SftpBrowser>>,
     /// One per shell, all on the same connection. Empty until connected.
@@ -1096,6 +1130,9 @@ impl ServerSession {
             server_id,
             conn_info: stored_conn,
             os: None,
+            color: None,
+            tmux: TmuxSessions::default(),
+            code_wait_until: None,
             connection: Some(ssh_conn),
             browser: None,
             terminals: Vec::new(),
@@ -1180,6 +1217,7 @@ impl ServerSession {
                 username: String::new(),
                 credential: AuthCredential::Agent,
                 expected_host_key: None,
+                totp: None,
                 forward_agent: false,
             },
             proxy: None,
@@ -1188,6 +1226,9 @@ impl ServerSession {
             server_id,
             conn_info,
             os: None,
+            color: None,
+            tmux: TmuxSessions::default(),
+            code_wait_until: None,
             connection: None,
             browser: None,
             terminals: Vec::new(),
@@ -1237,7 +1278,7 @@ impl ServerSession {
             terminal_split_state: cx.new(|_| ResizableState::default()),
             unseen: UnseenOutput::default(),
         };
-        local.add_terminal(shell, true, cx);
+        local.add_terminal(shell, true, None, cx);
         tracing::info!("local terminal opened");
         local
     }
@@ -1317,6 +1358,12 @@ impl ServerSession {
         }));
     }
 
+    /// The connection and the name of the tmux session `terminal` is in.
+    fn tmux_session_of(&self, terminal: &TerminalView) -> Option<(SshConnection, String)> {
+        let tmux = terminal.tmux.filter(|tmux| tmux.is_inside())?;
+        Some((self.connection.clone()?, session_name(tmux.number)))
+    }
+
     /// Type `cd <path>` into this session's shell and run it.
     fn cd_terminal_to(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some(terminal) = self.server_terminal(cx).map(|terminal| terminal.read(cx)) else {
@@ -1325,12 +1372,29 @@ impl ServerSession {
             ));
             return;
         };
-        // On the alternate screen the keys would go to vim or htop, not to a shell.
-        if terminal
+        let is_alt_screen = terminal
             .last_snapshot
             .as_ref()
-            .is_some_and(|snapshot| snapshot.alt_screen)
-        {
+            .is_some_and(|snapshot| snapshot.alt_screen);
+        let shell = terminal.shell.clone();
+        // tmux itself is on the alternate screen, so it is asked what the pane shows.
+        let Some((conn, session)) = self.tmux_session_of(terminal) else {
+            self.send_cd(shell, is_alt_screen, path, cx);
+            return;
+        };
+        let path = path.to_string();
+        cx.spawn(async move |this, cx| {
+            let pane = conn.tmux_pane(&session).await;
+            let is_busy = pane.map_or(is_alt_screen, |pane| pane.is_busy);
+            this.update(cx, |this, cx| this.send_cd(shell, is_busy, &path, cx))
+                .ok();
+        })
+        .detach();
+    }
+
+    fn send_cd(&self, shell: ShellHandle, is_busy: bool, path: &str, cx: &mut Context<Self>) {
+        // The keys would go to vim or htop, not to a shell.
+        if is_busy {
             cx.emit(ServerSessionEvent::Failed(
                 "Terminal is busy with a full-screen program".to_string(),
             ));
@@ -1342,7 +1406,6 @@ impl ServerSession {
             ));
             return;
         };
-        let shell = terminal.shell.clone();
         tracing::debug!(path, "cd terminal to the file pane folder");
         cx.spawn(async move |_, _| {
             shell.send_input(input).await;
@@ -1352,17 +1415,30 @@ impl ServerSession {
 
     /// Show the folder of the server terminal in front in the session's pane.
     pub(crate) fn go_to_terminal_folder(&mut self, cx: &mut Context<Self>) {
-        let folder = match self.server_terminal(cx).filter(|_| !self.is_local) {
-            Some(terminal) => terminal.read(cx).shell.folder(),
-            None => {
-                cx.emit(ServerSessionEvent::Failed(
-                    "No terminal in this session".to_string(),
-                ));
-                return;
-            }
+        let Some(terminal) = self.server_terminal(cx).filter(|_| !self.is_local) else {
+            cx.emit(ServerSessionEvent::Failed(
+                "No terminal in this session".to_string(),
+            ));
+            return;
         };
-        let home = self.home_dir.as_deref();
-        match terminal_folder_path(folder, &self.conn_info.username, home) {
+        let terminal = terminal.read(cx);
+        // tmux keeps to itself what the shell tells about its folder.
+        if let Some((conn, session)) = self.tmux_session_of(terminal) {
+            cx.spawn(async move |this, cx| {
+                let folder = tmux_folder(conn.tmux_pane(&session).await);
+                this.update(cx, |this, cx| this.show_terminal_folder(folder, cx))
+                    .ok();
+            })
+            .detach();
+            return;
+        }
+        let (folder, home) = (terminal.shell.folder(), self.home_dir.as_deref());
+        let folder = terminal_folder_path(folder, &self.conn_info.username, home);
+        self.show_terminal_folder(folder, cx);
+    }
+
+    fn show_terminal_folder(&mut self, folder: Result<String, String>, cx: &mut Context<Self>) {
+        match folder {
             Ok(path) => {
                 if let Some(browser) = self.browser.clone() {
                     browser.update(cx, |browser, cx| browser.open_session_folder(path, cx));
@@ -1793,6 +1869,45 @@ impl ServerSession {
         }
         cx.emit(ServerSessionEvent::ConnectionStateChanged);
         cx.notify();
+    }
+
+    /// A sign-in waits for its next one-time code. The status line names the machine, which
+    /// can be a bastion or the left server.
+    pub(crate) fn show_code_wait(
+        &mut self,
+        link: Link,
+        entry_id: &str,
+        wait: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        if link == Link::Session {
+            self.code_wait_until = Some(Instant::now() + wait);
+            // The countdown.
+            cx.spawn(async move |this, cx| {
+                for _ in 0..=wait.as_secs() {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            })
+            .detach();
+        }
+        let host = self.hop_identity(link, entry_id).name;
+        cx.emit(ServerSessionEvent::StatusChanged(format!(
+            "{host}: waiting for the next one-time code"
+        )));
+        cx.notify();
+    }
+
+    fn code_wait_note(&self) -> Option<String> {
+        let left = self
+            .code_wait_until?
+            .checked_duration_since(Instant::now())?;
+        Some(format!(
+            "Waiting for the next one-time code\u{2026} ({} s)",
+            left.as_secs() + 1
+        ))
     }
 
     /// The user pressed Stop on the "Reconnecting" banner.
@@ -2441,7 +2556,10 @@ impl ServerSession {
                     .truncate()
                     .font_semibold()
                     .text_color(theme.foreground)
-                    .child(format!("Reconnecting to {host}\u{2026}")),
+                    .child(
+                        self.code_wait_note()
+                            .unwrap_or_else(|| format!("Reconnecting to {host}\u{2026}")),
+                    ),
             )
             .child(
                 div()
@@ -3288,9 +3406,10 @@ impl Render for ServerSession {
                     div()
                         .text_size(rems_from_px(11.5))
                         .text_color(theme.muted_foreground)
-                        .child(match self.reconnecting {
-                            Some(n) => format!("Reconnecting… (attempt {n})"),
-                            None => "Connecting…".to_string(),
+                        .child(match (self.code_wait_note(), self.reconnecting) {
+                            (Some(note), _) => note,
+                            (None, Some(n)) => format!("Reconnecting… (attempt {n})"),
+                            (None, None) => "Connecting…".to_string(),
                         }),
                 )
                 .child(
@@ -3378,6 +3497,7 @@ mod tests {
 
     fn hop(entry_id: &str) -> crate::ssh::SshHop {
         crate::ssh::SshHop {
+            totp: None,
             forward_agent: false,
             entry_id: entry_id.to_string(),
             label: entry_id.to_string(),

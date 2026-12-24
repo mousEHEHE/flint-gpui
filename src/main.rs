@@ -25,6 +25,8 @@ mod release_message;
 mod self_update;
 mod server_stats;
 mod settings_sync;
+#[cfg(unix)]
+mod ssh_agents;
 // Reads the Termius app's local database. Only Windows stores the vault key
 // in a form flint can use; on macOS and Linux a signed-in Termius encrypts its
 // hosts with an account key that is not kept locally, so the feature is
@@ -39,8 +41,8 @@ mod version;
 mod window_placement;
 
 use flint_core::{
-    account, connection, local_shell, root_sftp, shell, ssh, ssh_target, terminal_folder,
-    transfer_resume, vault,
+    account, connection, local_shell, root_sftp, shell, ssh, ssh_target, terminal_folder, tmux,
+    totp, transfer_resume, vault,
 };
 use preferences::{Preferences, ThemePreference};
 use ui::root_view::RootView;

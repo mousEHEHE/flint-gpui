@@ -227,6 +227,8 @@ pub struct ServersView {
     menu_dismissed_at: Option<(Uuid, Instant)>,
     is_inspector_menu_open: bool,
     connected_ids: std::collections::HashSet<String>,
+    /// Of the hosts that have one, as of the last draw.
+    host_colors: std::collections::HashMap<Uuid, u8>,
     scope: HostScope,
     /// Show only hosts carrying all of these tags (filter bar).
     tag_filter: std::collections::HashSet<String>,
@@ -322,6 +324,7 @@ impl ServersView {
             menu_dismissed_at: None,
             is_inspector_menu_open: false,
             connected_ids: std::collections::HashSet::new(),
+            host_colors: std::collections::HashMap::new(),
             scope: HostScope::All,
             tag_filter: std::collections::HashSet::new(),
             ssh_config_host_count: 0,
@@ -1136,6 +1139,12 @@ impl ServersView {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.row_clicked(&entry, event, window, cx);
             }))
+            .children(
+                self.host_colors
+                    .get(&id)
+                    .and_then(|index| flint_theme::host_color(*index))
+                    .map(crate::ui::host_color::row_mark),
+            )
             .child(host_icon(
                 open_entry.os.as_deref(),
                 false,
@@ -2021,6 +2030,7 @@ impl ServersView {
 impl Render for ServersView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let entries = self.all_entries(cx);
+        self.host_colors = crate::ui::host_color::all(&self.vault_state, cx);
         let host_count = entries.len();
 
         // Every group and tag in use, for the filter tabs.

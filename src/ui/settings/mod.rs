@@ -1,5 +1,6 @@
 mod about;
 mod appearance;
+mod backup_form;
 mod common;
 mod files;
 mod keys;
@@ -12,6 +13,7 @@ mod sync_pane;
 mod teams_pane;
 mod terminal;
 mod theme_import;
+mod trash_pane;
 mod vault_pane;
 pub mod view;
 
@@ -56,6 +58,7 @@ pub enum SettingsSection {
     Keys,
     Snippets,
     Network,
+    Trash,
     About,
 }
 
@@ -85,6 +88,7 @@ pub(crate) const SECTION_GROUPS: [(&str, &[SettingsSection]); 4] = [
             SettingsSection::Keys,
             SettingsSection::Snippets,
             SettingsSection::Network,
+            SettingsSection::Trash,
         ],
     ),
     ("", &[SettingsSection::About]),
@@ -104,6 +108,7 @@ impl SettingsSection {
             SettingsSection::Keys => "SSH keys",
             SettingsSection::Snippets => "Snippets",
             SettingsSection::Network => "Proxies",
+            SettingsSection::Trash => "Recently deleted",
             SettingsSection::About => "About",
         }
     }
@@ -121,6 +126,7 @@ impl SettingsSection {
             SettingsSection::Keys => return Icon::empty().path("icons/key-round.svg"),
             SettingsSection::Snippets => IconName::SquareTerminal,
             SettingsSection::Network => IconName::Network,
+            SettingsSection::Trash => return Icon::empty().path("icons/trash.svg"),
             SettingsSection::About => IconName::Info,
         };
         Icon::new(name)

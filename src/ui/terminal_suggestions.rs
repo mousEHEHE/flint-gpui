@@ -357,11 +357,15 @@ pub fn fill_bytes(current: &str, target: &str) -> Vec<u8> {
 /// and the cursor sitting at the end of its line (nothing but blanks to its
 /// right). Returns `None` otherwise.
 pub(crate) fn readable_line(snap: &TermSnapshot) -> Option<String> {
-    if snap.display_offset != 0
-        || !snap.cursor_visible
-        || snap.alt_screen
-        || snap.mouse_mode.any_active()
-    {
+    if snap.alt_screen || snap.mouse_mode.any_active() {
+        return None;
+    }
+    cursor_line(snap)
+}
+
+/// `readable_line` for a terminal in tmux, which itself is a full-screen program.
+pub(crate) fn cursor_line(snap: &TermSnapshot) -> Option<String> {
+    if snap.display_offset != 0 || !snap.cursor_visible {
         return None;
     }
     let row = snap.cursor.0 as usize;
@@ -386,7 +390,15 @@ fn row_text(cells: &[SnapshotCell]) -> String {
 /// Full text of every grid row from the top down to the cursor row, for
 /// [`resolve_learn`]. `None` while the grid is not the live shell screen.
 pub(crate) fn rows_to_cursor(snap: &TermSnapshot) -> Option<Vec<String>> {
-    if snap.display_offset != 0 || snap.alt_screen {
+    if snap.alt_screen {
+        return None;
+    }
+    screen_to_cursor(snap)
+}
+
+/// `rows_to_cursor` for a terminal in tmux.
+pub(crate) fn screen_to_cursor(snap: &TermSnapshot) -> Option<Vec<String>> {
+    if snap.display_offset != 0 {
         return None;
     }
     let cursor_row = snap.cursor.0 as usize;

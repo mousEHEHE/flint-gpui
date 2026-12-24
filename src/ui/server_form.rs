@@ -1,9 +1,10 @@
 use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
 
 use gpui::prelude::*;
 use gpui::{
     deferred, div, px, svg, Anchor, AnyElement, App, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window,
+    Focusable, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Task, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -26,6 +27,7 @@ use crate::ui::rems_from_px;
 
 use crate::connection::{is_loopback_bind, ForwardKind};
 use crate::ssh_target::{find_saved_jump_host, parse_host_field, web_link_host, SshTarget};
+use crate::totp::TotpSecret;
 use crate::ui::VaultState;
 use crate::vault::{
     AuthMethod, HostSnippet, PortForward, ProxyChoice, ProxyDefSummary, ServerEntry,
@@ -93,6 +95,8 @@ struct FormValues {
     jump_id: Option<Uuid>,
     startup: Startup,
     forward_agent: bool,
+    is_tmux: bool,
+    color: Option<u8>,
     proxy: ProxyChoice,
     tag_names: Vec<String>,
     /// As debug text: `PortForward` has no `PartialEq`.
@@ -117,6 +121,9 @@ pub struct ServerFormView {
     port_input: Entity<InputState>,
     user_input: Entity<InputState>,
     pass_input: Entity<InputState>,
+    totp_input: Entity<InputState>,
+    /// Keeps the code next to the secret current, while there is one.
+    code_clock: Option<Task<()>>,
 
     vault_state: Entity<VaultState>,
     selected_key_id: Option<Uuid>,
@@ -133,6 +140,9 @@ pub struct ServerFormView {
     /// Carried through, so that a save keeps the ones made in the server panel.
     host_snippets: Vec<HostSnippet>,
     forward_agent: bool,
+    is_tmux: bool,
+    /// Kept as it is when a newer build chose one this build does not know.
+    color: Option<u8>,
     proxy: ProxyChoice,
     proxy_command_input: Entity<InputState>,
     /// The jump host, the startup snippet and the forwards are folded away
@@ -339,12 +349,27 @@ impl ServerFormView {
                 .default_value(SharedString::from(password))
         });
 
+        let totp = prefill.as_ref().and_then(|e| e.totp.clone());
+        let totp_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Secret or otpauth:// link, if the host asks for a code")
+                .default_value(SharedString::from(totp.unwrap_or_default()))
+        });
+        cx.subscribe(&totp_input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.follow_code(cx);
+            }
+        })
+        .detach();
+
         for input in [
             &name_input,
             &host_input,
             &port_input,
             &user_input,
             &pass_input,
+            &totp_input,
         ] {
             cx.subscribe(input, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::PressEnter { .. } if matches!(this.form_state, FormState::Main) => {
@@ -434,6 +459,8 @@ impl ServerFormView {
             port_input,
             user_input,
             pass_input,
+            totp_input,
+            code_clock: None,
             vault_state,
             selected_key_id,
             open_dropdown: OpenDropdown::default(),
@@ -444,6 +471,8 @@ impl ServerFormView {
             startup_command_id,
             host_snippets,
             forward_agent: prefill.as_ref().is_some_and(|e| e.forward_agent),
+            is_tmux: prefill.as_ref().is_some_and(|e| e.is_tmux),
+            color: prefill.as_ref().and_then(|e| e.color),
             proxy: prefill.as_ref().map(|e| e.proxy).unwrap_or_default(),
             proxy_command_input,
             is_advanced_open: prefill.as_ref().is_some_and(|e| {
@@ -451,6 +480,7 @@ impl ServerFormView {
                     || e.startup_snippet.is_some()
                     || !e.forwards.is_empty()
                     || e.forward_agent
+                    || e.is_tmux
                     || e.proxy != ProxyChoice::Default
                     || e.proxy_command.is_some()
             }),
@@ -489,7 +519,28 @@ impl ServerFormView {
             warning: None,
         };
         this.initial = Some(this.values(cx));
+        this.follow_code(cx);
         this
+    }
+
+    /// `None` without a secret, and for a team host, which never has one.
+    fn code_secret(&self, cx: &App) -> Option<Zeroizing<String>> {
+        let text = Zeroizing::new(self.totp_input.read(cx).value().trim().to_string());
+        (!text.is_empty() && !self.is_team_host(cx)).then_some(text)
+    }
+
+    fn follow_code(&mut self, cx: &mut Context<Self>) {
+        let has_code = self
+            .code_secret(cx)
+            .is_some_and(|text| TotpSecret::parse(&text).is_ok());
+        self.code_clock = has_code.then(|| {
+            cx.spawn(async move |this, cx| loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    return;
+                }
+            })
+        });
     }
 
     fn values(&self, cx: &App) -> FormValues {
@@ -499,6 +550,7 @@ impl ServerFormView {
             &self.port_input,
             &self.user_input,
             &self.pass_input,
+            &self.totp_input,
             &self.proxy_command_input,
             &self.group_input,
             &self.tag_input,
@@ -518,6 +570,8 @@ impl ServerFormView {
             jump_id: self.selected_jump_id,
             startup: self.startup,
             forward_agent: self.forward_agent,
+            is_tmux: self.is_tmux,
+            color: self.color,
             proxy: self.proxy,
             tag_names: self.tag_names.clone(),
             forwards: format!("{:?}", self.forwards),
@@ -964,6 +1018,14 @@ impl ServerFormView {
             AuthMode::Agent => AuthMethod::Agent,
         };
 
+        let totp = self.code_secret(cx);
+        if let Some(Err(message)) = totp.as_ref().map(|text| TotpSecret::parse(text)) {
+            self.error = Some(format!("One-time code secret: {message}"));
+            cx.notify();
+            return;
+        }
+        let totp = totp.map(|text| text.to_string());
+
         let (group, tags) = match self.resolve_group_and_tags(cx) {
             Ok(resolved) => resolved,
             Err(e) => {
@@ -1001,6 +1063,9 @@ impl ServerFormView {
                 snippets,
                 forward_agent: self.forward_agent,
                 proxy_command: self.proxy_command(cx),
+                color: self.color,
+                totp,
+                is_tmux: self.is_tmux,
                 created_at: now,
                 updated_at: now,
             },
@@ -1027,6 +1092,9 @@ impl ServerFormView {
                 snippets,
                 forward_agent: self.forward_agent,
                 proxy_command: self.proxy_command(cx),
+                color: self.color,
+                totp,
+                is_tmux: self.is_tmux,
                 created_at: *created_at,
                 updated_at: now,
             },
@@ -1516,8 +1584,8 @@ impl Render for ServerFormView {
                      'OpenSSH Authentication Agent' service must be running \
                      and hold your keys (ssh-add)."
                 } else {
-                    "Keys are provided by the system SSH agent (SSH_AUTH_SOCK). \
-                     Load them with ssh-add."
+                    "Keys are provided by the SSH agent chosen in Settings, SSH keys. \
+                     Load them into the system agent (SSH_AUTH_SOCK) with ssh-add."
                 })
                 .into_any_element(),
         };
@@ -1590,6 +1658,14 @@ impl Render for ServerFormView {
                     ),
             );
 
+        let form = cx.entity().downgrade();
+        let color_field = crate::ui::host_color::swatches(self.color, move |color, _, cx| {
+            form.update(cx, |this, cx| {
+                this.color = color;
+                cx.notify();
+            })
+            .ok();
+        });
         let details_group = v_flex()
             .child(section_label("Details", false))
             .child(labeled(
@@ -1606,6 +1682,7 @@ impl Render for ServerFormView {
                     .child(labeled("Group", cx, group_field).flex_1().min_w_0())
                     .child(labeled("Tags", cx, tags_field).flex_1().min_w_0()),
             )
+            .child(labeled("Color", cx, color_field).mt(rems_from_px(12.)))
             .child(
                 labeled(
                     "Notes",
@@ -1618,7 +1695,10 @@ impl Render for ServerFormView {
         let sign_in_group = v_flex()
             .child(section_label("Sign in", false))
             .child(auth_switch)
-            .child(div().mt(rems_from_px(10.)).child(auth_body));
+            .child(div().mt(rems_from_px(10.)).child(auth_body))
+            .when(!self.is_team_host(cx), |el| {
+                el.child(self.render_code_secret(window, cx).mt(rems_from_px(12.)))
+            });
 
         let is_advanced_open = self.is_advanced_open;
         let advanced_toggle = h_flex()
@@ -1701,6 +1781,7 @@ impl Render for ServerFormView {
                         .children(proxy_field)
                         .child(self.render_proxy_command(cx))
                         .child(self.render_agent_forwarding(cx))
+                        .child(self.render_tmux(cx))
                         .child(self.render_forwards_section(cx)),
                 )
             });
@@ -1936,6 +2017,7 @@ impl ServerFormView {
             .into_iter()
             .chain(agent.map(str::to_string))
             .chain(proxy_command.map(str::to_string))
+            .chain(self.is_tmux.then(|| "Opens in tmux".to_string()))
             .collect()
     }
 
@@ -1982,6 +2064,73 @@ impl ServerFormView {
         };
         let vault = self.vault_state.read(cx).manager();
         vault.is_some_and(|vm| vm.is_team_record(id))
+    }
+
+    fn render_code_secret(&self, window: &Window, cx: &App) -> gpui::Div {
+        let secret = self
+            .code_secret(cx)
+            .and_then(|text| TotpSecret::parse(&text).ok());
+        let code = secret.map(|secret| {
+            let (code, left) = secret.code_at(SystemTime::now());
+            h_flex()
+                .flex_none()
+                .gap(rems_from_px(8.))
+                .font_family(crate::theme::mono_font())
+                .text_size(rems_from_px(13.))
+                .child(code.to_string())
+                .child(
+                    div()
+                        .w(rems_from_px(36.))
+                        .text_color(crate::theme::text_dim())
+                        .child(format!("{left} s")),
+                )
+        });
+        let is_focused = self.totp_input.read(cx).focus_handle(cx).is_focused(window);
+        let field = field_box(is_focused, false, cx).flex_1().min_w_0().child(
+            Input::new(&self.totp_input)
+                .mask_toggle()
+                .appearance(false)
+                .px_0(),
+        );
+        v_flex()
+            .gap_1()
+            .child(labeled(
+                "One-time code secret",
+                cx,
+                h_flex().gap(rems_from_px(10.)).child(field).children(code),
+            ))
+            .child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Fills in the code at sign-in. The password and the second factor then \
+                         live in one vault.",
+                    ),
+            )
+    }
+
+    fn render_tmux(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_1()
+            .child(
+                Checkbox::new("always-tmux")
+                    .checked(self.is_tmux)
+                    .label("Always open in tmux")
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.is_tmux = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                        "Programs in the terminal go on when the connection drops or you close \
+                         the tab. Needs tmux on the host.",
+                    ),
+            )
     }
 
     fn render_agent_forwarding(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -3272,6 +3421,8 @@ mod tests {
             jump_id: None,
             startup: Startup::None,
             forward_agent: false,
+            is_tmux: false,
+            color: None,
             proxy: ProxyChoice::Default,
             tag_names: Vec::new(),
             forwards: String::new(),
@@ -3287,6 +3438,16 @@ mod tests {
             ..values()
         };
         assert!(renamed != values());
+        let colored = FormValues {
+            color: Some(0),
+            ..values()
+        };
+        assert!(colored != values());
+        let in_tmux = FormValues {
+            is_tmux: true,
+            ..values()
+        };
+        assert!(in_tmux != values());
         let mut rule = forward(ForwardKind::Local, "127.0.0.1", 8080);
         let before = FormValues {
             forwards: format!("{:?}", [&rule]),

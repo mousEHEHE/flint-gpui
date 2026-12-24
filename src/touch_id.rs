@@ -407,6 +407,16 @@ pub fn save_key_again(vault_state: &Entity<VaultState>, cx: &mut App) {
     .detach();
 }
 
+/// Ask for the finger again before secrets leave the open vault, whose key is `key`. Blocks
+/// like `read_key`.
+pub fn confirm(parent: isize, key: &[u8; 32]) -> Result<(), TouchIdError> {
+    let saved = platform::read_key(parent)?;
+    if saved.as_slice() != key {
+        return Err(TouchIdError::Stale);
+    }
+    Ok(())
+}
+
 /// Read the key with Touch ID or Windows Hello and open the vault with it.
 /// Blocks like `read_key`.
 pub fn open_vault(parent: isize) -> Result<VaultManager, TouchIdError> {

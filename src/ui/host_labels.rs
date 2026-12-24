@@ -192,6 +192,9 @@ mod tests {
             snippets: Vec::new(),
             forward_agent: false,
             proxy_command: None,
+            color: None,
+            totp: None,
+            is_tmux: false,
             created_at: 1,
             updated_at: 1,
         }

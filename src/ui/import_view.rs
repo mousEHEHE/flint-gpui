@@ -1,27 +1,35 @@
 //! Dialog content for importing hosts and snippets from `~/.ssh/config`,
-//! PuTTY, and `termius-export` JSON files (flint's own format). Scans the
-//! config and PuTTY on open and loads a termius-export JSON on demand. Rows
+//! PuTTY, `termius-export` JSON files (flint's own format) and flint backups.
+//! Scans the config and PuTTY on open and loads a file on demand. Rows
 //! that are already in the vault start unchecked. The selected ones are
 //! written into the vault.
 
+use std::collections::HashSet;
 use std::path::Path;
+use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{div, px, App, Context, Entity, EventEmitter, Window};
 use gpui_component::{
-    checkbox::Checkbox, h_flex, input::InputState, v_flex, ActiveTheme as _, Disableable as _,
+    checkbox::Checkbox,
+    h_flex,
+    input::{InputEvent, InputState},
+    tooltip::Tooltip,
+    v_flex, ActiveTheme as _, Disableable as _,
 };
+use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::import::{
-    parse_termius_export, scan_all, ImportSource, ImportedHost, ImportedJump, ImportedSnippet,
-    JumpTarget,
+    backup_host, parse_termius_export, scan_all, ImportSource, ImportedHost, ImportedJump,
+    ImportedSnippet, JumpTarget,
 };
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
 use crate::ui::controls::{self, TabStop as _};
 use crate::ui::{dialog_max_height, VaultState};
 use crate::ui::{rems_from_px, scaled_px};
+use crate::vault::backup::{Backup, BackupChoice, BackupError, SealedBackup, BACKUP_EXTENSION};
 use crate::vault::{AuthMethod, ServerEntry, ServerEntrySummary, SnippetBody, VaultManager};
 
 /// Whether Termius data was found on this computer, probed once at startup.
@@ -65,19 +73,7 @@ pub fn is_termius_offer_shown(cx: &App) -> bool {
 }
 
 pub enum ImportViewEvent {
-    /// Import finished. `keys_failed` counts hosts whose key could not be
-    /// read/decoded (they were imported with fallback auth); `jumps_skipped`
-    /// counts `ProxyJump`s that could not be turned into a link, so those
-    /// hosts were imported as direct connections. `save_error` is set when the
-    /// hosts reached the running vault but the file write failed: they work
-    /// now and are gone on restart.
-    Done {
-        added: usize,
-        snippets_added: usize,
-        keys_failed: usize,
-        jumps_skipped: usize,
-        save_error: Option<String>,
-    },
+    Done(ImportCounts),
     Cancelled,
 }
 
@@ -92,6 +88,8 @@ struct Candidate {
     /// Masked passphrase input, present only when the key is encrypted and
     /// the source didn't carry the passphrase. Never asked for otherwise.
     passphrase_input: Option<Entity<InputState>>,
+    /// The host's id in the open backup, which is what gets imported.
+    backup_id: Option<Uuid>,
 }
 
 /// One snippet offered by a loaded export file.
@@ -100,6 +98,23 @@ struct SnippetCandidate {
     is_selected: bool,
     /// A snippet with the same name already exists in the vault.
     is_in_vault: bool,
+    /// Its id in the open backup.
+    backup_id: Option<Uuid>,
+}
+
+/// A backup that was picked and waits for its password.
+struct LockedBackup {
+    sealed: Arc<SealedBackup>,
+    password: Entity<InputState>,
+    is_opening: bool,
+}
+
+/// A backup whose rows are in the list.
+struct OpenBackup {
+    records: Backup,
+    /// What no host row brings along: other keys and proxies, the proxy rule.
+    unused: Option<String>,
+    is_unused_selected: bool,
 }
 
 /// A found host with its key read and checked. Made on a background thread:
@@ -169,6 +184,8 @@ pub struct ImportView {
     file_skipped: Vec<String>,
     /// Notes on how complete the last Termius read is.
     file_warnings: Vec<String>,
+    locked_backup: Option<LockedBackup>,
+    open_backup: Option<OpenBackup>,
     /// A read of the installed Termius is running.
     #[cfg(windows)]
     is_reading_termius: bool,
@@ -202,6 +219,8 @@ impl ImportView {
             file_error: None,
             file_skipped: Vec::new(),
             file_warnings: Vec::new(),
+            locked_backup: None,
+            open_backup: None,
             #[cfg(windows)]
             is_reading_termius: false,
         }
@@ -268,6 +287,7 @@ impl ImportView {
             is_in_vault,
             key_pem,
             passphrase_input,
+            backup_id: None,
         }
     }
 
@@ -287,6 +307,24 @@ impl ImportView {
     fn selected_count(&self) -> usize {
         self.candidates.iter().filter(|c| c.is_selected).count()
             + self.snippets.iter().filter(|s| s.is_selected).count()
+            + usize::from(self.is_unused_selected())
+    }
+
+    fn is_unused_selected(&self) -> bool {
+        let backup = self.open_backup.as_ref();
+        backup.is_some_and(|backup| backup.unused.is_some() && backup.is_unused_selected)
+    }
+
+    fn has_unused_row(&self) -> bool {
+        let backup = self.open_backup.as_ref();
+        backup.is_some_and(|backup| backup.unused.is_some())
+    }
+
+    fn toggle_unused(&mut self, cx: &mut Context<Self>) {
+        if let Some(backup) = &mut self.open_backup {
+            backup.is_unused_selected = !backup.is_unused_selected;
+            cx.notify();
+        }
     }
 
     fn toggle(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -310,7 +348,168 @@ impl ImportView {
         for s in &mut self.snippets {
             s.is_selected = is_selected;
         }
+        if let Some(backup) = &mut self.open_backup {
+            backup.is_unused_selected = is_selected;
+        }
         cx.notify();
+    }
+
+    /// Pick a flint backup and ask for its password under the toolbar.
+    fn pick_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let handle = rfd::AsyncFileDialog::new()
+                .add_filter("flint backup", &[BACKUP_EXTENSION])
+                .pick_file()
+                .await;
+            let Some(handle) = handle else { return };
+            let path = handle.path().to_path_buf();
+            let sealed = cx
+                .background_executor()
+                .spawn(async move { SealedBackup::read(&path) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                match sealed {
+                    Ok(sealed) => this.ask_backup_password(sealed, window, cx),
+                    Err(e) => this.file_error = Some(backup_problem(&e)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn ask_backup_password(
+        &mut self,
+        sealed: SealedBackup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("Backup password")
+        });
+        cx.subscribe_in(
+            &password,
+            window,
+            |this, _, event: &InputEvent, window, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.open_picked_backup(window, cx);
+                }
+            },
+        )
+        .detach();
+        password.update(cx, |state, cx| state.focus(window, cx));
+        self.file_error = None;
+        self.locked_backup = Some(LockedBackup {
+            sealed: Arc::new(sealed),
+            password,
+            is_opening: false,
+        });
+    }
+
+    fn open_picked_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(locked) = self.locked_backup.as_mut().filter(|b| !b.is_opening) else {
+            return;
+        };
+        locked.is_opening = true;
+        self.file_error = None;
+        cx.notify();
+        let sealed = locked.sealed.clone();
+        let picked = sealed.clone();
+        let password = SecretString::new(locked.password.read(cx).value().to_string());
+        cx.spawn_in(window, async move |this, cx| {
+            let opened = cx
+                .background_executor()
+                .spawn(async move { sealed.open(&password) })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                // Another file was picked meanwhile.
+                let locked = this.locked_backup.as_mut();
+                let Some(locked) = locked.filter(|b| Arc::ptr_eq(&b.sealed, &picked)) else {
+                    return;
+                };
+                locked.is_opening = false;
+                match opened {
+                    Ok(backup) => {
+                        this.locked_backup = None;
+                        this.add_backup_candidates(backup, window, cx);
+                    }
+                    Err(e) => this.file_error = Some(backup_problem(&e)),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opening another backup replaces the rows of the one before.
+    fn add_backup_candidates(
+        &mut self,
+        backup: Backup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.candidates.retain(|c| c.backup_id.is_none());
+        self.snippets.retain(|s| s.backup_id.is_none());
+        self.open_backup = None;
+        let vault_state = self.vault_state.clone();
+        let Some(vault) = vault_state.read(cx).manager() else {
+            self.file_error = Some(VAULT_LOCKED.to_string());
+            return;
+        };
+        let known = vault.already_here(&backup);
+        let unused = unused_summary(
+            &backup.unused_names(&known),
+            vault.would_take_proxy_rule(&backup),
+        );
+        for entry in &backup.entries {
+            let is_in_vault = known.hosts.contains_key(&entry.id);
+            let loaded = LoadedHost {
+                host: backup_host(&backup, entry),
+                key_pem: None,
+                needs_passphrase: false,
+            };
+            self.candidates.push(Candidate {
+                is_selected: !is_in_vault,
+                is_in_vault,
+                backup_id: Some(entry.id),
+                ..Self::make_candidate(loaded, &[], window, cx)
+            });
+        }
+        for snippet in &backup.snippets {
+            let SnippetBody::Script { content } = &snippet.body;
+            let is_in_vault = known.snippets.contains_key(&snippet.id);
+            self.snippets.push(SnippetCandidate {
+                snippet: ImportedSnippet {
+                    name: snippet.name.clone(),
+                    script: content.clone(),
+                },
+                is_selected: !is_in_vault,
+                is_in_vault,
+                backup_id: Some(snippet.id),
+            });
+        }
+        if backup.entries.is_empty() && backup.snippets.is_empty() && unused.is_none() {
+            self.file_error = Some("The backup holds nothing that is not here yet.".to_string());
+        }
+        self.open_backup = Some(OpenBackup {
+            records: backup,
+            is_unused_selected: unused.is_some(),
+            unused,
+        });
+    }
+
+    fn backup_choice(&self) -> BackupChoice {
+        let hosts = self.candidates.iter().filter(|c| c.is_selected);
+        let snippets = self.snippets.iter().filter(|s| s.is_selected);
+        BackupChoice {
+            hosts: hosts.filter_map(|c| c.backup_id).collect::<HashSet<_>>(),
+            snippets: snippets.filter_map(|s| s.backup_id).collect(),
+            has_unused: self.is_unused_selected(),
+        }
     }
 
     /// Pick a termius-export JSON and add its hosts and snippets as
@@ -403,10 +602,9 @@ impl ImportView {
         self.candidates.extend(new);
 
         let existing_names = Self::existing_snippet_names(&self.vault_state, cx);
-        self.snippets = file
-            .snippets
-            .into_iter()
-            .map(|snippet| {
+        self.snippets.retain(|s| s.backup_id.is_some());
+        self.snippets
+            .extend(file.snippets.into_iter().map(|snippet| {
                 let is_in_vault = existing_names
                     .iter()
                     .any(|n| n.eq_ignore_ascii_case(&snippet.name));
@@ -414,9 +612,9 @@ impl ImportView {
                     snippet,
                     is_selected: !is_in_vault,
                     is_in_vault,
+                    backup_id: None,
                 }
-            })
-            .collect();
+            }));
         cx.notify();
     }
 
@@ -426,7 +624,7 @@ impl ImportView {
         let selected: Vec<(ImportedHost, Option<String>, Option<String>)> = self
             .candidates
             .iter()
-            .filter(|c| c.is_selected)
+            .filter(|c| c.is_selected && c.backup_id.is_none())
             .map(|c| {
                 let passphrase = c.host.key_passphrase.clone().or_else(|| {
                     c.passphrase_input
@@ -441,21 +639,23 @@ impl ImportView {
         let snippets: Vec<ImportedSnippet> = self
             .snippets
             .iter()
-            .filter(|s| s.is_selected)
+            .filter(|s| s.is_selected && s.backup_id.is_none())
             .map(|s| s.snippet.clone())
             .collect();
 
+        let choice = self.backup_choice();
+        let backup = self.open_backup.as_ref().map(|open| &open.records);
         let counts = self.vault_state.update(cx, |vs, _| {
             let Some(vm) = vs.manager_mut() else {
                 tracing::error!("import attempted with a locked vault");
                 return None;
             };
-            Some(write_selected(vm, &selected, &snippets))
+            Some(write_all(vm, &selected, &snippets, backup, &choice))
         });
 
         // Closing with "Imported 0 hosts." would read as a success.
         let Some(counts) = counts else {
-            self.file_error = Some("The vault is locked. Unlock it and try again.".to_string());
+            self.file_error = Some(VAULT_LOCKED.to_string());
             cx.notify();
             return;
         };
@@ -465,19 +665,28 @@ impl ImportView {
         {
             Preferences::update(cx, |prefs| prefs.is_termius_offer_retired = true);
         }
-        cx.emit(ImportViewEvent::Done {
-            added: counts.added,
-            snippets_added: counts.snippets_added,
-            keys_failed: counts.keys_failed,
-            jumps_skipped: counts.jumps_skipped,
-            save_error: counts.save_error,
-        });
+        cx.emit(ImportViewEvent::Done(counts));
     }
+}
+
+const VAULT_LOCKED: &str = "The vault is locked. Unlock it and try again.";
+
+fn backup_problem(error: &BackupError) -> String {
+    format!("Could not open the backup: {error}.")
+}
+
+/// The secondary text of the "Other keys and proxies" row, or `None` without such a row.
+fn unused_summary(names: &[&str], has_proxy_rule: bool) -> Option<String> {
+    let mut parts: Vec<&str> = names.to_vec();
+    if has_proxy_rule {
+        parts.push("the default proxy setting");
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
 }
 
 /// Counts for the status line after an import.
 #[derive(Default)]
-struct ImportCounts {
+pub struct ImportCounts {
     added: usize,
     /// Snippets created. One whose name was already taken is left alone and
     /// not counted.
@@ -485,11 +694,95 @@ struct ImportCounts {
     /// Hosts whose key could not be read or decoded. Those were imported
     /// with fallback auth.
     keys_failed: usize,
-    /// `ProxyJump`s that could not be turned into a link.
+    /// `ProxyJump`s that could not be turned into a link: those hosts were
+    /// imported as direct connections.
     jumps_skipped: usize,
+    /// Keys and proxies a backup brought, also the ones its hosts use.
+    keys_added: usize,
+    proxies_added: usize,
+    /// Hosts of a backup whose key it does not hold.
+    keys_missing: usize,
+    /// Forwards of a backup that no longer start by themselves.
+    autostarts_off: usize,
     /// Why the vault file could not be written. The entries are in the
     /// running vault either way; this says they were not persisted.
     save_error: Option<String>,
+}
+
+impl ImportCounts {
+    /// The status line, and whether it is a problem to look at.
+    pub fn message(&self) -> (String, bool) {
+        let hosts = plural(self.added, "host");
+        // A failed save still leaves the hosts in the running vault.
+        // Say so, or the list and the status line disagree.
+        let mut message = match &self.save_error {
+            Some(error) => format!(
+                "Imported {hosts}, but the vault could not be saved ({error}). \
+                 They will be gone on restart."
+            ),
+            None => format!("Imported {hosts}."),
+        };
+        let mut add = |count: usize, noun: &str, rest: &str| {
+            if count > 0 {
+                message.push_str(&format!(" {} {rest}", plural(count, noun)));
+            }
+        };
+        add(self.snippets_added, "snippet", "added.");
+        add(self.keys_added, "key", "added.");
+        // Not "proxys".
+        match self.proxies_added {
+            1 => add(1, "proxy", "added."),
+            count => add(count, "proxie", "added."),
+        }
+        add(self.autostarts_off, "forward", "set to be started by hand.");
+        add(
+            self.keys_failed,
+            "key file",
+            "could not be read. Set the credentials by hand.",
+        );
+        add(
+            self.keys_missing,
+            "host",
+            "had a key that is not in the backup. Set the credentials by hand.",
+        );
+        add(
+            self.jumps_skipped,
+            "ProxyJump",
+            "could not be linked. Those hosts connect directly.",
+        );
+        let has_problem = self.save_error.is_some()
+            || self.keys_failed + self.keys_missing + self.jumps_skipped > 0;
+        (message, has_problem)
+    }
+}
+
+/// The rows of the other sources, then those of the backup, saved once.
+fn write_all(
+    vm: &mut VaultManager,
+    selected: &[(ImportedHost, Option<String>, Option<String>)],
+    snippets: &[ImportedSnippet],
+    backup: Option<&Backup>,
+    choice: &BackupChoice,
+) -> ImportCounts {
+    let mut counts = ImportCounts::default();
+    let saved = vm.batch(|vm| {
+        counts = write_selected(vm, selected, snippets);
+        let Some(backup) = backup else { return };
+        // Its save waits for the batch, so the error comes from there.
+        let (brought, _) = vm.import_backup(backup, choice);
+        counts.added += brought.hosts;
+        counts.snippets_added += brought.snippets;
+        counts.jumps_skipped += brought.jumps_lost;
+        counts.keys_added = brought.keys;
+        counts.proxies_added = brought.proxies;
+        counts.keys_missing = brought.keys_missing;
+        counts.autostarts_off = brought.autostarts_off;
+    });
+    if let Err(e) = saved {
+        tracing::error!(?e, added = counts.added, "failed to save after an import");
+        counts.save_error = Some(e.to_string());
+    }
+    counts
 }
 
 /// Write every selected row into the vault in one batch, then link the
@@ -569,6 +862,9 @@ fn write_selected(
                 snippets: Vec::new(),
                 forward_agent: host.forward_agent,
                 proxy_command: host.proxy_command.clone(),
+                color: None,
+                totp: None,
+                is_tmux: false,
                 created_at: now,
                 updated_at: now,
             };
@@ -796,14 +1092,14 @@ impl Render for ImportView {
         let (danger, warning) = (theme.danger, theme.warning);
         let host_count = self.candidates.len();
         let snippet_count = self.snippets.len();
-        let total = host_count + snippet_count;
+        let total = host_count + snippet_count + usize::from(self.has_unused_row());
         let selected = self.selected_count();
 
         let summary = if total == 0 && self.is_scanning {
             "Looking for hosts in ~/.ssh/config and PuTTY sessions…".to_string()
         } else if total == 0 {
             "Nothing in ~/.ssh/config or PuTTY. \
-             You can still load a termius-export JSON file."
+             You can still load a flint backup or a termius-export JSON file."
                 .to_string()
         } else if snippet_count == 0 {
             format!(
@@ -843,6 +1139,9 @@ impl Render for ImportView {
         }
 
         card = card.child(self.render_toolbar(total, selected, cx));
+        if let Some(locked) = &self.locked_backup {
+            card = card.child(render_password_row(locked, cx));
+        }
 
         if total > 0 {
             let list_items = self.render_rows(cx);
@@ -920,6 +1219,13 @@ impl ImportView {
                     this.pick_termius_file(window, cx);
                 })),
         );
+        actions = actions.child(
+            controls::quiet_button("import-backup-file", "Load flint backup…")
+                .tooltip("A file made with \"Export to a file\" in the settings.")
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.pick_backup(window, cx);
+                })),
+        );
         h_flex()
             .px(rems_from_px(ROW_PADDING))
             .items_center()
@@ -968,6 +1274,11 @@ impl ImportView {
                 }
             };
 
+            // Only a backup's rows name a key without carrying it.
+            let has_backup_key = c.backup_id.is_some() && c.host.key_name.is_some();
+            // A backup may come from someone else, and the command runs here.
+            let command = c.host.proxy_command.clone();
+            let command = command.filter(|_| c.backup_id.is_some());
             let check = Checkbox::new(("import-check", ix)).checked(c.is_selected);
             let row = list_row(("import-row", ix), check, name, addr, true)
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
@@ -976,7 +1287,7 @@ impl ImportView {
                 })
                 .children(c.host.tags.iter().map(|t| badge(&format!("#{t}"), muted)))
                 .when(
-                    c.key_pem.is_some() || c.host.identity_file.is_some(),
+                    has_backup_key || c.key_pem.is_some() || c.host.identity_file.is_some(),
                     |el| {
                         // A default key shows its file name, so it is clear
                         // which key is copied into the vault.
@@ -988,8 +1299,19 @@ impl ImportView {
                         el.child(badge(&text, muted))
                     },
                 )
-                .when(c.key_pem.is_none() && falls_back_to_agent(&c.host), |el| {
-                    el.child(badge("agent", muted))
+                .when(
+                    !has_backup_key && c.key_pem.is_none() && falls_back_to_agent(&c.host),
+                    |el| el.child(badge("agent", muted)),
+                )
+                .when_some(command, |el, command| {
+                    el.child(
+                        div()
+                            .id(("import-command", ix))
+                            .child(badge("runs a local command", warning))
+                            .tooltip(move |window, cx| {
+                                Tooltip::new(command.clone()).build(window, cx)
+                            }),
+                    )
                 })
                 .when_some(c.host.startup_snippet.as_deref(), |el, name| {
                     el.child(badge(&format!("startup: {name}"), muted))
@@ -1045,8 +1367,41 @@ impl ImportView {
             .when(c.is_in_vault, |el| el.child(exists_marker(cx)));
             list_items.push(row.into_any_element());
         }
+        let backup = self.open_backup.as_ref();
+        if let Some((backup, names)) = backup.and_then(|b| Some((b, b.unused.clone()?))) {
+            let is_first = self.candidates.is_empty() && self.snippets.is_empty();
+            list_items.push(section_head("Not used by a host", is_first));
+            let row = list_row(
+                "import-unused-row",
+                Checkbox::new("import-unused-check").checked(backup.is_unused_selected),
+                "Other keys and proxies".to_string(),
+                names,
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_unused(cx)));
+            list_items.push(row.into_any_element());
+        }
         list_items
     }
+}
+
+fn render_password_row(locked: &LockedBackup, cx: &mut Context<ImportView>) -> impl IntoElement {
+    let is_opening = locked.is_opening;
+    h_flex()
+        .px(rems_from_px(ROW_PADDING))
+        .gap(rems_from_px(8.))
+        .items_center()
+        .child(
+            div()
+                .flex_1()
+                .child(controls::text_field(&locked.password).mask_toggle()),
+        )
+        .child(
+            controls::quiet_button("import-backup-open", "Open")
+                .loading(is_opening)
+                .disabled(is_opening)
+                .on_click(cx.listener(|this, _, window, cx| this.open_picked_backup(window, cx))),
+        )
 }
 
 /// A row's own side padding, so the toolbar and the labels line up with it.
@@ -1453,6 +1808,115 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
         assert_eq!(vm.list_snippets().unwrap().len(), 1);
         let web = vm.list_entries().unwrap()[0].id;
         assert_eq!(vm.get_entry(web).unwrap().startup_snippet, Some(existing));
+    }
+
+    fn backup_entry(label: &str, auth: AuthMethod) -> ServerEntry {
+        ServerEntry {
+            id: Uuid::new_v4(),
+            label: label.to_string(),
+            host: format!("{label}.example.com"),
+            port: 22,
+            username: "root".to_string(),
+            auth,
+            notes: None,
+            os: None,
+            last_opened_at: None,
+            host_key_fingerprint: None,
+            last_remote_dir: None,
+            last_local_dir: None,
+            group: None,
+            tags: Vec::new(),
+            proxy: ProxyChoice::Default,
+            jump_host: None,
+            forwards: Vec::new(),
+            startup_snippet: None,
+            snippets: Vec::new(),
+            forward_agent: false,
+            proxy_command: Some("nc %h %p".to_string()),
+            color: None,
+            totp: None,
+            is_tmux: false,
+            created_at: 1,
+            updated_at: 1,
+        }
+    }
+
+    #[test]
+    fn a_backup_and_another_source_import_together() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = test_vault(&dir);
+        let key_id = source.generate_key("deploy".to_string()).unwrap();
+        let gate = backup_entry("gate", AuthMethod::Password("secret".to_string()));
+        let web = ServerEntry {
+            jump_host: Some(gate.id),
+            ..backup_entry("web", AuthMethod::PrivateKey { key_id })
+        };
+        source.add_entry(gate.clone()).unwrap();
+        source.add_entry(web.clone()).unwrap();
+        let backup = source.backup();
+
+        let row = backup_host(&backup, &web);
+        assert_eq!(row.key_name.as_deref(), Some("deploy"));
+        assert_eq!(row.proxy_command.as_deref(), Some("nc %h %p"));
+        assert!(matches!(&row.jump, Some(ImportedJump::Single(jump)) if jump.name == "gate"));
+        // The list needs to know there is a password, not which.
+        let row = backup_host(&backup, &gate);
+        assert_eq!(row.password.as_deref(), Some(""));
+
+        let other = tempfile::tempdir().unwrap();
+        let mut vm = test_vault(&other);
+        let choice = BackupChoice {
+            hosts: HashSet::from([gate.id, web.id]),
+            ..Default::default()
+        };
+        let hosts = [(termius_host("db", None), None, None)];
+        let counts = write_all(&mut vm, &hosts, &[], Some(&backup), &choice);
+        assert_eq!((counts.added, counts.keys_added), (3, 1));
+        assert_eq!(counts.save_error, None);
+        assert_eq!(vm.list_entries().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_failed_save_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vm = test_vault(&dir);
+        let backup = vm.backup();
+        // A folder in the place of the vault file, so nothing can be written.
+        let path = dir.path().join("vault.bin");
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        let hosts = [(termius_host("db", None), None, None)];
+        let choice = BackupChoice::default();
+        let counts = write_all(&mut vm, &hosts, &[], Some(&backup), &choice);
+        assert_eq!(counts.added, 1);
+        assert!(counts.save_error.is_some());
+        let (message, has_problem) = counts.message();
+        assert!(message.contains("gone on restart") && has_problem);
+    }
+
+    #[test]
+    fn the_message_names_only_what_happened() {
+        let counts = ImportCounts {
+            added: 1,
+            proxies_added: 2,
+            autostarts_off: 1,
+            ..Default::default()
+        };
+        let (message, has_problem) = counts.message();
+        assert!(message.starts_with("Imported 1 host. 2 proxies added. 1 forward"));
+        assert!(!message.contains("key") && !has_problem);
+        let counts = ImportCounts {
+            keys_missing: 1,
+            ..Default::default()
+        };
+        assert!(counts.message().1);
+    }
+
+    #[test]
+    fn the_row_for_the_rest_is_there_only_with_something_in_it() {
+        assert_eq!(unused_summary(&[], false), None);
+        let summary = unused_summary(&["spare", "lab"], true).unwrap();
+        assert_eq!(summary, "spare, lab, the default proxy setting");
     }
 
     #[test]

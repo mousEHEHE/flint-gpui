@@ -18,6 +18,7 @@ use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::VaultState;
 
+use super::backup_form::BackupForm;
 use super::common::{findable, row};
 use super::teams_pane::{danger_text_button, form_text, labeled};
 use crate::ui::controls::{self, block, description_text, group};
@@ -123,6 +124,7 @@ pub struct VaultPane {
     touch_id_error: Option<String>,
     is_saving_touch_id: bool,
     is_touch_id_available: bool,
+    backup_form: Entity<BackupForm>,
 }
 
 impl EventEmitter<VaultPaneEvent> for VaultPane {}
@@ -151,8 +153,10 @@ impl VaultPane {
         )
         .detach();
 
+        let backup_form = cx.new(|cx| BackupForm::new(vault_state.clone(), window, cx));
         Self {
             vault_state,
+            backup_form,
             current_password: masked_input(window, cx),
             new_password: masked_input(window, cx),
             confirm_password: masked_input(window, cx),
@@ -856,6 +860,10 @@ impl Render for VaultPane {
                     findable("Master password", self.render_password(cx)).into_any_element(),
                     findable("Recovery phrase", self.render_phrase(cx)).into_any_element(),
                 ],
+            ))
+            .child(group(
+                "Backup",
+                vec![findable("Export to a file", self.backup_form.clone()).into_any_element()],
             ))
             .child(group(
                 "Delete vault",

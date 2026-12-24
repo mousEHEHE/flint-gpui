@@ -64,7 +64,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 ureq = "2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
 sha2 = "0.10"
-# Checks the signature of an update. Already built for russh.
+# Checks the signature of an update. Already built for flint-core.
 ed25519-dalek = "2"
 # Local deletes go to the Trash. Before 5.4.1, Windows deleted for good
 # what the Recycle Bin refused.

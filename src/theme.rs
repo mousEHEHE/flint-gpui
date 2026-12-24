@@ -215,7 +215,17 @@ palette! {
     button_warning_active = "button.warning.active",
     button_warning_text = "button.warning.text",
     chart_grid = "chart.grid",
+    host_red = "host.red",
+    host_orange = "host.orange",
+    host_yellow = "host.yellow",
+    host_green = "host.green",
+    host_teal = "host.teal",
+    host_blue = "host.blue",
+    host_purple = "host.purple",
+    host_pink = "host.pink",
 }
+
+pub const HOST_COLOR_COUNT: usize = 8;
 
 /// Where a token a theme file leaves out gets its value.
 #[derive(Clone, Copy, Debug)]
@@ -223,6 +233,8 @@ enum Fallback {
     /// Another token of the same group.
     Token(&'static str),
     Color(u32),
+    /// Dark, then light.
+    ColorByAppearance(u32, u32),
     Size(f32),
     /// Dark, then light.
     SizeByAppearance(f32, f32),
@@ -267,6 +279,38 @@ const FALLBACKS: &[(&str, Fallback)] = &[
     ("button.warning.active", Fallback::Component),
     ("button.warning.text", Fallback::Component),
     ("chart.grid", Fallback::Component),
+    (
+        "host.red",
+        Fallback::ColorByAppearance(0xF46A6EFF, 0xCF2F35FF),
+    ),
+    (
+        "host.orange",
+        Fallback::ColorByAppearance(0xF28B3CFF, 0xB85A00FF),
+    ),
+    (
+        "host.yellow",
+        Fallback::ColorByAppearance(0xE3B92EFF, 0x8F6C00FF),
+    ),
+    (
+        "host.green",
+        Fallback::ColorByAppearance(0x4CB868FF, 0x1F7F3CFF),
+    ),
+    (
+        "host.teal",
+        Fallback::ColorByAppearance(0x2FB8B0FF, 0x0B7A78FF),
+    ),
+    (
+        "host.blue",
+        Fallback::ColorByAppearance(0x5B9DF5FF, 0x1F69D1FF),
+    ),
+    (
+        "host.purple",
+        Fallback::ColorByAppearance(0xA98BF5FF, 0x7A4FD6FF),
+    ),
+    (
+        "host.pink",
+        Fallback::ColorByAppearance(0xEE77B5FF, 0xC03584FF),
+    ),
     ("shadow.modal.opacity", Fallback::SizeByAppearance(36., 14.)),
     ("shadow.modal.offset_y", Fallback::Size(8.)),
     ("shadow.modal.blur", Fallback::Size(24.)),
@@ -471,6 +515,10 @@ impl Palette {
                     }
                 }
                 Fallback::Color(rgba) => self.set_color(token, gpui::rgba(rgba).into()),
+                Fallback::ColorByAppearance(dark, light) => {
+                    let rgba = if is_light { light } else { dark };
+                    self.set_color(token, gpui::rgba(rgba).into())
+                }
                 Fallback::Size(size) => self.set_size(token, size),
                 Fallback::SizeByAppearance(dark, light) => {
                     self.set_size(token, if is_light { light } else { dark })
@@ -490,6 +538,20 @@ impl Palette {
         if let Some(slot) = self.sizes.get_mut(token) {
             *slot = size;
         }
+    }
+
+    /// In the order of the index a host stores.
+    fn host_colors(&self) -> [Hsla; HOST_COLOR_COUNT] {
+        [
+            self.host_red,
+            self.host_orange,
+            self.host_yellow,
+            self.host_green,
+            self.host_teal,
+            self.host_blue,
+            self.host_purple,
+            self.host_pink,
+        ]
     }
 
     fn ansi(&self) -> [Hsla; 16] {
@@ -1191,6 +1253,11 @@ pub fn statusbar_border() -> Hsla {
 }
 
 /// `None` draws the cursor in the swapped colours of the cell under it.
+/// The colour a host was given. `None` for an index of a newer build.
+pub fn host_color(index: u8) -> Option<Hsla> {
+    active().host_colors().get(usize::from(index)).copied()
+}
+
 pub fn terminal_cursor() -> Option<Hsla> {
     Some(active().terminal_cursor).filter(|color| color.a > 0.)
 }
@@ -1970,6 +2037,32 @@ mod tests {
                 assert!(ratio >= 1.8, "{id}: {ratio:.2}");
             }
         }
+    }
+
+    #[test]
+    fn host_colors_stand_out_in_every_built_in_theme() {
+        for id in files::builtin_ids() {
+            let mut palette = files::builtin_palette(id);
+            palette.apply_translucency(Translucency::uniform(0.));
+            for ground in [
+                palette.sidebar_background,
+                palette.list_background,
+                palette.inspector_background,
+                palette.terminal_pane_background,
+            ] {
+                for (index, color) in palette.host_colors().into_iter().enumerate() {
+                    let ratio = contrast(over(color, ground), ground);
+                    assert!(ratio >= 3., "{id}: colour {index} is {ratio:.2}:1");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_unknown_host_color_is_no_color() {
+        assert!(host_color(0).is_some());
+        assert_eq!(host_color(HOST_COLOR_COUNT as u8), None);
+        assert_eq!(host_color(u8::MAX), None);
     }
 
     #[test]

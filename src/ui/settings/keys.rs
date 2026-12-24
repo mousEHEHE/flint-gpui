@@ -1,5 +1,9 @@
 use gpui::prelude::*;
 use gpui::{div, px, ClipboardItem, Context, SharedString, Window};
+#[cfg(unix)]
+use gpui::{App, Entity};
+#[cfg(unix)]
+use gpui_component::input::InputEvent;
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     dialog::{DialogAction, DialogFooter, DialogHeader, DialogTitle},
@@ -15,8 +19,14 @@ use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{SshKey, SshKeySummary, VaultError};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
+use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
 use crate::ui::controls::{self, group, page_title, row, TabStop as _};
+#[cfg(unix)]
+use crate::{preferences::Preferences, ssh_agents, ui::controls::Choice};
+
+#[cfg(unix)]
+const SSH_AGENT_MENU: &str = "ssh-agent";
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum PemSource {
@@ -177,14 +187,14 @@ impl SettingsView {
         let (key_name, usage) = info.unwrap_or_default();
 
         let msg = if usage.is_empty() {
-            format!("Delete key \"{}\"? This cannot be undone.", key_name)
+            format!("Delete key \"{key_name}\"? {KEPT_NOTE}")
         } else {
             let names: Vec<_> = usage.iter().map(|user| user.label.as_str()).collect();
             let is_single = usage.len() == 1;
             format!(
                 "Key \"{}\" is used by {} host{}: {}.\n\
                  {}\n\
-                 Delete anyway?",
+                 {KEPT_NOTE} Delete anyway?",
                 key_name,
                 usage.len(),
                 if is_single { "" } else { "s" },
@@ -372,7 +382,103 @@ impl SettingsView {
             group("", rows).into_any_element()
         };
 
+        #[cfg(unix)]
+        let rows = v_flex().child(rows).child(self.render_ssh_agent(cx));
         controls::page("keys-page", head, rows)
+    }
+
+    #[cfg(unix)]
+    pub(super) fn new_ssh_agent_path(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<InputState> {
+        let own_path = cx
+            .global::<Preferences>()
+            .ssh_agent
+            .clone()
+            .filter(|path| ssh_agents::known_name(path).is_none());
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("~/agent.sock")
+                .default_value(own_path.unwrap_or_default())
+        });
+        cx.subscribe(&input, |_, input, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::Change) {
+                let path = input.read(cx).value().trim().to_string();
+                Preferences::update(cx, |prefs| prefs.ssh_agent = Some(path));
+                cx.notify();
+            }
+        })
+        .detach();
+        input
+    }
+
+    #[cfg(unix)]
+    fn render_ssh_agent(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let current = cx.global::<Preferences>().ssh_agent.clone();
+        let is_other = current
+            .as_deref()
+            .is_some_and(|path| ssh_agents::known_name(path).is_none());
+
+        let help = "Signs in with the keys it holds, and is the one agent forwarding uses. \
+                    Only for this computer.";
+        let choice = controls::view_dropdown(
+            SSH_AGENT_MENU,
+            self.ssh_agent_choices(current.as_deref(), is_other),
+            &self.open_dropdown,
+            |this| &mut this.open_dropdown,
+            cx,
+        );
+        let mut rows = vec![row("SSH agent", Some(help.into()), choice).into_any_element()];
+        if is_other {
+            let field = div()
+                .w(rems_from_px(controls::CONTROL_WIDTH))
+                .child(controls::text_field(&self.ssh_agent_path));
+            rows.push(row("Socket path", None, field).into_any_element());
+        }
+        group("Agent", rows)
+    }
+
+    #[cfg(unix)]
+    fn ssh_agent_choices(&self, current: Option<&str>, is_other: bool) -> Vec<Choice> {
+        // Looked up only for the open menu: other apps' folders are none of our business.
+        let mut agents = match self.open_dropdown.is_open(SSH_AGENT_MENU) {
+            true => ssh_agents::installed(),
+            false => Vec::new(),
+        };
+        // The chosen one stays in the list when its app is gone.
+        if let Some((path, name)) = current.and_then(|p| Some((p, ssh_agents::known_name(p)?))) {
+            if !agents.iter().any(|(_, known)| *known == path) {
+                agents.push((name, path));
+            }
+        }
+
+        let pick = |choice: Option<String>| {
+            move |_: &mut Window, cx: &mut App| {
+                let choice = choice.clone();
+                Preferences::update(cx, |prefs| prefs.ssh_agent = choice);
+            }
+        };
+        let mut choices = vec![Choice::new("System agent", current.is_none(), pick(None))];
+        for (name, path) in agents {
+            let is_current = current == Some(path);
+            choices.push(Choice::new(name, is_current, pick(Some(path.to_string()))));
+        }
+        let input = self.ssh_agent_path.clone();
+        choices.push(Choice::new(
+            "Other socket\u{2026}",
+            is_other,
+            move |window, cx| {
+                let mut typed = input.read(cx).value().trim().to_string();
+                // A known path would only pick that agent again.
+                if ssh_agents::known_name(&typed).is_some() {
+                    typed.clear();
+                    input.update(cx, |input, cx| input.set_value("", window, cx));
+                }
+                Preferences::update(cx, |prefs| prefs.ssh_agent = Some(typed));
+            },
+        ));
+        choices
     }
 
     fn render_key_row(
@@ -547,7 +653,7 @@ impl SettingsView {
         let pub_line_for_copy = if key.public_key.is_empty() {
             String::new()
         } else {
-            format!("{} {}@flint", key.public_key, key.name)
+            format!("{} {}@flint", key.public_line(), key.name)
         };
         let pub_line = SharedString::from(if pub_line_for_copy.is_empty() {
             "(could not read the key)".to_string()

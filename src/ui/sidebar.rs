@@ -114,6 +114,8 @@ pub struct Sidebar {
     /// The row under the pointer. Group hover only restyles at paint, so the
     /// room a row makes for its controls has to come from here.
     hovered_row: Option<usize>,
+    /// Of the hosts that have one, as of the last draw.
+    host_colors: HashMap<Uuid, u8>,
     settings_search: Entity<InputState>,
 }
 
@@ -163,6 +165,7 @@ impl Sidebar {
             is_account_menu_open: false,
             account_menu_dismissed_at: None,
             hovered_row: None,
+            host_colors: HashMap::new(),
             settings_search,
         }
     }
@@ -307,6 +310,12 @@ impl Sidebar {
             .on_hover(cx.listener(move |this, is_hovered: &bool, _, cx| {
                 this.set_hovered_row(ui_idx, *is_hovered, cx)
             }))
+            .children(
+                self.host_colors
+                    .get(&entry_id)
+                    .and_then(|index| flint_theme::host_color(*index))
+                    .map(crate::ui::host_color::row_mark),
+            )
             // The text's visual middle sits a pixel under its box's middle.
             .child(host_glyph(entry.os.as_deref(), 14., glyph_color).mt(rems_from_px(1.5)))
             // The name, and right after it the mark of a host shared with a
@@ -1950,6 +1959,7 @@ impl Render for Sidebar {
             .and_then(|vm| vm.list_entries().ok())
             .unwrap_or_default();
         entries.retain(|e| !crate::ui::hidden_hosts::is_hidden(e.id, cx));
+        self.host_colors = crate::ui::host_color::all(&self.vault_state, cx);
         let content = match self.settings_section {
             Some(section) => settings_nav(section, &self.settings_search, window, cx),
             None => self.host_list(&entries, cx),

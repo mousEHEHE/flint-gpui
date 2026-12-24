@@ -507,6 +507,10 @@ pub struct Preferences {
         deserialize_with = "or_default"
     )]
     pub terminal_keepalive_secs: u64,
+    /// Socket path of the SSH agent to use, as the user wrote it. `None` is the system's
+    /// agent. Only for this computer, and Windows has no choice.
+    #[serde(default, deserialize_with = "or_default")]
+    pub ssh_agent: Option<String>,
     /// Whole-interface zoom. `None` follows the display, see `theme::auto_ui_scale`.
     #[serde(default, deserialize_with = "or_default")]
     pub ui_scale: Option<f32>,
@@ -881,6 +885,7 @@ impl Default for Preferences {
             terminal_padding: DEFAULT_TERMINAL_PADDING,
             terminal_bell: TerminalBell::default(),
             terminal_keepalive_secs: DEFAULT_TERMINAL_KEEPALIVE_SECS,
+            ssh_agent: None,
             ui_scale: None,
             ui_font_family: None,
             ui_font_size: DEFAULT_UI_FONT_SIZE,
@@ -1064,6 +1069,10 @@ impl Preferences {
         flint_core::ssh::set_keepalive_interval(
             (keepalive > 0).then(|| Duration::from_secs(keepalive)),
         );
+        #[cfg(unix)]
+        flint_core::ssh_agent::set_agent_socket(crate::ssh_agents::socket(
+            self.ssh_agent.as_deref(),
+        ));
     }
 
     pub fn terminal_scheme(cx: &gpui::App) -> TerminalScheme {
@@ -2094,6 +2103,7 @@ mod tests {
         assert_eq!(old.terminal_padding, 12.);
         assert_eq!(old.terminal_bell, TerminalBell::Off);
         assert_eq!(old.terminal_keepalive_secs, 20);
+        assert_eq!(old.ssh_agent, None);
 
         let edited: Preferences = serde_json::from_str(
             r#"{"theme":"light","terminal_cursor_shape":"later","terminal_line_height":9,"terminal_padding":-5,"terminal_scrollback_lines":7,"terminal_keepalive_secs":99999}"#,

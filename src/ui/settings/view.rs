@@ -102,6 +102,7 @@ pub(super) enum SettingsMode {
     SnippetsList,
     ProxyList,
     ProxyEditor,
+    Trash,
     About,
 }
 
@@ -151,7 +152,11 @@ pub struct SettingsView {
     pub(super) proxy_user: Entity<InputState>,
     pub(super) proxy_pass: Entity<InputState>,
     pub(super) proxy_error: Option<String>,
+    /// Why the last restore or delete on the "Recently deleted" page failed.
+    pub(super) trash_error: Option<String>,
     pub(super) editor_command: Entity<InputState>,
+    #[cfg(unix)]
+    pub(super) ssh_agent_path: Entity<InputState>,
     pub(super) vault_pane: Entity<VaultPane>,
     pub(super) sync_pane: Entity<SyncPane>,
     pub(super) teams_pane: Entity<TeamsPane>,
@@ -238,6 +243,9 @@ impl SettingsView {
         })
         .detach();
 
+        #[cfg(unix)]
+        let ssh_agent_path = Self::new_ssh_agent_path(window, cx);
+
         let sync_pane = cx.new(|cx| SyncPane::new(vault_state.clone(), window, cx));
         let teams_pane = cx.new(|cx| TeamsPane::new(vault_state.clone(), window, cx));
         cx.subscribe_in(&teams_pane, window, |this, _, _: &OpenSync, window, cx| {
@@ -306,7 +314,10 @@ impl SettingsView {
             proxy_user: cx.new(|cx| InputState::new(window, cx)),
             proxy_pass: cx.new(|cx| InputState::new(window, cx).masked(true)),
             proxy_error: None,
+            trash_error: None,
             editor_command,
+            #[cfg(unix)]
+            ssh_agent_path,
             vault_pane,
             sync_pane,
             teams_pane,
@@ -430,6 +441,7 @@ impl SettingsView {
             SettingsSection::Keys => SettingsMode::KeysList,
             SettingsSection::Snippets => SettingsMode::SnippetsList,
             SettingsSection::Network => SettingsMode::ProxyList,
+            SettingsSection::Trash => SettingsMode::Trash,
             SettingsSection::About => SettingsMode::About,
         };
         if matches!(section, SettingsSection::Sync | SettingsSection::Teams) {
@@ -437,6 +449,7 @@ impl SettingsView {
         }
         self.add_error = None;
         self.edit_error = None;
+        self.trash_error = None;
         self.open_dropdown = OpenDropdown::default();
         cx.emit(SettingsViewEvent::SectionShown(section));
         cx.notify();
@@ -548,6 +561,7 @@ impl Render for SettingsView {
             }
             SettingsMode::ProxyList => self.render_proxy(cx).into_any_element(),
             SettingsMode::ProxyEditor => self.render_proxy_editor(cx).into_any_element(),
+            SettingsMode::Trash => self.render_trash(cx).into_any_element(),
             SettingsMode::Shortcuts => self.shortcuts_pane.clone().into_any_element(),
             SettingsMode::KeysList => self.render_keys_list(window, cx),
             SettingsMode::AddKey => self.render_add_key(cx).into_any_element(),

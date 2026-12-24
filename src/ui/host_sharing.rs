@@ -5,6 +5,7 @@ use gpui::{App, ClickEvent, Entity, Window};
 use gpui_component::WindowExt as _;
 use uuid::Uuid;
 
+use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::ContextMenuItem;
 use crate::ui::sync_service::SyncService;
 use crate::ui::VaultState;
@@ -23,13 +24,52 @@ pub fn menu_choices(
     sharing_choices(vault.vault_of(id), &vault.sharing_targets())
 }
 
-/// Put a host into a team vault, or with `None` take it back out of its team.
+/// Put a host into a team vault, or with `None` take it back out of its team. Asks first
+/// when the host loses its code secret that way.
 pub fn set_shared(
     vault_state: &Entity<VaultState>,
     id: Uuid,
     vault_id: Option<Uuid>,
     cx: &mut App,
 ) {
+    let vault = vault_state.read(cx).manager();
+    let loses_code_secret =
+        vault_id.is_some() && vault.is_some_and(|vault| has_code_secret(vault, id));
+    if !loses_code_secret {
+        share_now(vault_state, id, vault_id, cx);
+        return;
+    }
+    let Some(window) = cx.active_window() else {
+        return;
+    };
+    let vault_state = vault_state.clone();
+    // The menu click still holds the window, so wait until it lets go.
+    cx.defer(move |cx| {
+        let asked = window.update(cx, |_, window, cx| {
+            let question = Question {
+                title: "Share without the one-time code secret?".into(),
+                message: "The code secret of this host does not go to the team, and it is \
+                          removed here too. After that the code has to be typed at every sign-in."
+                    .into(),
+                preview: None,
+                confirm_label: "Share".into(),
+                is_danger: true,
+            };
+            confirm_dialog::ask(question, window, cx, move |_, cx| {
+                share_now(&vault_state, id, vault_id, cx)
+            });
+        });
+        if let Err(e) = asked {
+            tracing::warn!(%e, "could not ask before sharing a host");
+        }
+    });
+}
+
+fn has_code_secret(vault: &VaultManager, id: Uuid) -> bool {
+    vault.get_entry(id).is_ok_and(|entry| entry.totp.is_some())
+}
+
+fn share_now(vault_state: &Entity<VaultState>, id: Uuid, vault_id: Option<Uuid>, cx: &mut App) {
     let outcome = vault_state.update(cx, |vault_state, cx| {
         let vault = vault_state.manager_mut()?;
         let key_name = vault_id.and_then(|vault_id| key_taken_along(vault, id, vault_id));

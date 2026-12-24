@@ -14,6 +14,7 @@ use crate::vault::{
 };
 
 use super::common::{back_button, field_label, list_title, row};
+use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView};
 use crate::ui::controls::{self, group, page_title, Choice, TabStop};
 
@@ -170,7 +171,7 @@ impl SettingsView {
             .unwrap_or_default();
         let msg = format!(
             "Delete proxy \"{name}\"? Hosts routed through it will fall back to a direct \
-             connection. This cannot be undone."
+             connection. {KEPT_NOTE}"
         );
         let weak = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
