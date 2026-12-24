@@ -36,8 +36,12 @@ mod touch_id;
 mod ui;
 mod update;
 mod version;
+mod window_placement;
 
-use flint_core::{account, connection, local_shell, shell, ssh, ssh_target, vault};
+use flint_core::{
+    account, connection, local_shell, root_sftp, shell, ssh, ssh_target, terminal_folder,
+    transfer_resume, vault,
+};
 use preferences::{Preferences, ThemePreference};
 use ui::root_view::RootView;
 
@@ -103,10 +107,18 @@ fn main() {
                 }
                 None => Bounds::centered(None, size(px(1100.), px(700.)), cx),
             };
+            let (display_id, bounds) = match window_placement::restored(cx) {
+                Some((display, bounds)) => (Some(display), bounds),
+                None => (None, WindowBounds::Windowed(bounds)),
+            };
             cx.open_window(
                 WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    window_min_size: Some(size(px(920.), px(540.))),
+                    display_id,
+                    window_bounds: Some(bounds),
+                    window_min_size: Some(size(
+                        px(window_placement::MIN_WIDTH),
+                        px(window_placement::MIN_HEIGHT),
+                    )),
                     titlebar: Some(TitlebarOptions {
                         title: Some("flint".into()),
                         appears_transparent: true,
@@ -151,6 +163,10 @@ fn main() {
                     // Root paints the theme background under everything; where
                     // the window can blur, `RootView` paints `theme::root_fill`.
                     cx.new(|cx| {
+                        cx.observe_window_bounds(window, |_, window, cx| {
+                            window_placement::remember(window, cx)
+                        })
+                        .detach();
                         let root =
                             Root::new(AnyView::from(view), window, cx).line_height(relative(1.3));
                         if theme::can_blur() {

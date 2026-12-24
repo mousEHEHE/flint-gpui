@@ -2,10 +2,12 @@
 //!
 //! Lives next to `file_associations.json` so the app keeps one config folder.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::window_placement::WindowPlacement;
 use flint_core::vault::SidebarLayout;
 use serde::{Deserialize, Serialize};
 
@@ -387,10 +389,66 @@ impl PanelSection {
 pub const RECENT_HOSTS_LIMITS: [usize; 3] = [3, 6, 10];
 const DEFAULT_RECENT_HOSTS_LIMIT: usize = 6;
 
+/// Whose folders a file pane shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FolderOwner {
+    ThisComputer,
+    Host(uuid::Uuid),
+}
+
+pub const MAX_FOLDER_BOOKMARKS: usize = 50;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FolderBookmarks {
+    this_computer: Vec<String>,
+    hosts: BTreeMap<uuid::Uuid, Vec<String>>,
+}
+
+impl FolderBookmarks {
+    pub fn of(&self, owner: FolderOwner) -> &[String] {
+        match owner {
+            FolderOwner::ThisComputer => &self.this_computer,
+            FolderOwner::Host(id) => self.hosts.get(&id).map_or(&[], Vec::as_slice),
+        }
+    }
+
+    pub fn contains(&self, owner: FolderOwner, path: &str) -> bool {
+        self.of(owner).iter().any(|p| is_same_folder(p, path))
+    }
+
+    /// Add `path`, or remove it when it is there. False when the list is full.
+    fn toggle(&mut self, owner: FolderOwner, path: &str) -> bool {
+        let list = match owner {
+            FolderOwner::ThisComputer => &mut self.this_computer,
+            FolderOwner::Host(id) => self.hosts.entry(id).or_default(),
+        };
+        let count = list.len();
+        list.retain(|p| !is_same_folder(p, path));
+        let is_added = list.len() == count && count < MAX_FOLDER_BOOKMARKS;
+        if is_added {
+            list.push(path.to_string());
+        }
+        let has_changed = is_added || list.len() < count;
+        self.hosts.retain(|_, list| !list.is_empty());
+        has_changed
+    }
+}
+
+/// `Path` compares folder by folder, so `/etc` is `/etc/`.
+fn is_same_folder(a: &str, b: &str) -> bool {
+    Path::new(a) == Path::new(b)
+}
+
 /// Every field carries a serde default so a file written by an older build
 /// still loads.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Preferences {
+    /// Marked in the file panes. Host ids and paths stay on this computer.
+    #[serde(default, deserialize_with = "or_default")]
+    pub folder_bookmarks: FolderBookmarks,
+    #[serde(default, deserialize_with = "or_default")]
+    pub window_placement: Option<WindowPlacement>,
     #[serde(default, deserialize_with = "or_default")]
     pub theme: ThemePreference,
     /// Theme ids: a built-in or a file stem in the themes folder.
@@ -804,6 +862,8 @@ fn clamp_or_default(value: f32, default: f32, min: f32, max: f32) -> f32 {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            folder_bookmarks: FolderBookmarks::default(),
+            window_placement: None,
             theme: ThemePreference::default(),
             dark_theme: default_dark_theme(),
             light_theme: default_light_theme(),
@@ -1120,6 +1180,36 @@ impl Preferences {
         });
     }
 
+    pub fn folder_bookmarks(cx: &gpui::App) -> Option<&FolderBookmarks> {
+        cx.try_global::<Self>().map(|prefs| &prefs.folder_bookmarks)
+    }
+
+    /// Add or remove a bookmark. False when the list is full.
+    pub fn toggle_folder_bookmark(owner: FolderOwner, path: &str, cx: &mut gpui::App) -> bool {
+        let mut has_changed = false;
+        Self::update(cx, |prefs| {
+            has_changed = prefs.folder_bookmarks.toggle(owner, path);
+        });
+        has_changed
+    }
+
+    /// Drop what is kept for a host that was deleted.
+    pub fn forget_host(id: uuid::Uuid, cx: &mut gpui::App) {
+        if Self::is_pinned(id, cx) {
+            Self::set_pinned(id, false, cx);
+        }
+        let has_bookmarks = Self::folder_bookmarks(cx).is_some_and(|b| b.hosts.contains_key(&id));
+        if has_bookmarks {
+            Self::update(cx, |prefs| {
+                prefs.folder_bookmarks.hosts.remove(&id);
+            });
+        }
+    }
+
+    pub fn window_placement(cx: &gpui::App) -> Option<WindowPlacement> {
+        cx.try_global::<Self>()?.window_placement
+    }
+
     pub fn is_sidebar_group_open(id: uuid::Uuid, cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|prefs| prefs.open_sidebar_groups.contains(&id))
@@ -1409,6 +1499,8 @@ impl Preferences {
             remember_unlock: current.remember_unlock,
             lock_after: current.lock_after,
             is_locked_on_sleep: current.is_locked_on_sleep,
+            folder_bookmarks: current.folder_bookmarks.clone(),
+            window_placement: current.window_placement,
             pinned_hosts: current.pinned_hosts.clone(),
             open_sidebar_groups: current.open_sidebar_groups.clone(),
             device_id: current.device_id,
@@ -1420,7 +1512,9 @@ impl Preferences {
 }
 
 /// Fields that belong to this computer and its vault, never exported or imported.
-const LOCAL_ONLY: [&str; 10] = [
+const LOCAL_ONLY: [&str; 12] = [
+    "folder_bookmarks",
+    "window_placement",
     "update_checks",
     "is_touch_id_enabled",
     "remember_unlock",
@@ -1448,6 +1542,66 @@ fn move_pin(pins: &mut Vec<uuid::Uuid>, id: uuid::Uuid, onto: uuid::Uuid) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_bookmarked_once_and_per_host() {
+        let (a, b) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+        let mut bookmarks = FolderBookmarks::default();
+        assert!(bookmarks.toggle(FolderOwner::Host(a), "/etc"));
+        assert!(bookmarks.contains(FolderOwner::Host(a), "/etc/"));
+        assert!(!bookmarks.contains(FolderOwner::Host(b), "/etc"));
+        assert!(!bookmarks.contains(FolderOwner::ThisComputer, "/etc"));
+        // The same folder again removes it, and the host's empty list with it.
+        assert!(bookmarks.toggle(FolderOwner::Host(a), "/etc/"));
+        assert_eq!(bookmarks, FolderBookmarks::default());
+    }
+
+    #[test]
+    fn a_full_list_of_bookmarks_still_lets_one_go() {
+        let owner = FolderOwner::ThisComputer;
+        let mut bookmarks = FolderBookmarks::default();
+        for n in 0..MAX_FOLDER_BOOKMARKS {
+            assert!(bookmarks.toggle(owner, &format!("/{n}")));
+        }
+        assert!(!bookmarks.toggle(owner, "/more"));
+        assert_eq!(bookmarks.of(owner).len(), MAX_FOLDER_BOOKMARKS);
+        assert!(bookmarks.toggle(owner, "/7"));
+        assert!(bookmarks.toggle(owner, "/more"));
+    }
+
+    #[test]
+    fn bookmarks_and_window_placement_load_and_never_travel() {
+        let id = uuid::Uuid::from_u128(7);
+        let mut prefs = Preferences::default();
+        prefs
+            .folder_bookmarks
+            .toggle(FolderOwner::Host(id), "/srv/secret");
+        prefs.window_placement = serde_json::from_str(
+            r#"{"x": 1.0, "y": 2.0, "width": 1000.0, "height": 700.0, "state": "maximized"}"#,
+        )
+        .unwrap();
+        assert!(prefs.window_placement.is_some());
+
+        let file = serde_json::to_vec(&prefs).unwrap();
+        let read: Preferences = serde_json::from_slice(&file).unwrap();
+        assert_eq!(read.folder_bookmarks, prefs.folder_bookmarks);
+        assert_eq!(read.window_placement, prefs.window_placement);
+
+        let exported = String::from_utf8(prefs.export_json().unwrap()).unwrap();
+        assert!(!exported.contains("secret") && !exported.contains(&id.to_string()));
+        assert!(!exported.contains("window_placement"));
+        // An imported file does not touch those of this computer.
+        let imported = Preferences::import_json(&prefs, &file).unwrap();
+        assert_eq!(imported.folder_bookmarks, prefs.folder_bookmarks);
+
+        // A file from before, and one with values that make no sense.
+        let old: Preferences = serde_json::from_str("{}").unwrap();
+        assert_eq!(old.folder_bookmarks, FolderBookmarks::default());
+        let broken = r#"{"folder_bookmarks": {"hosts": 3}, "window_placement": {"x": "left"}}"#;
+        let broken: Preferences = serde_json::from_str(broken).unwrap();
+        assert_eq!(broken.folder_bookmarks, FolderBookmarks::default());
+        assert!(broken.window_placement.is_none());
+    }
 
     #[test]
     fn theme_preference_uses_snake_case_on_the_wire() {

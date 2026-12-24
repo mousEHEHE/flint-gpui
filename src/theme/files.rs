@@ -816,6 +816,11 @@ pub(super) fn watch_themes_folder(cx: &mut App) {
 }
 
 #[cfg(test)]
+pub(super) fn builtin_ids() -> impl Iterator<Item = &'static str> {
+    BUILTIN.iter().map(|(id, _)| *id)
+}
+
+#[cfg(test)]
 pub(super) fn builtin_palette(id: &str) -> Palette {
     ThemeLibrary::default()
         .build(id, Translucency::uniform(1.))

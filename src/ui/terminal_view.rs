@@ -221,6 +221,8 @@ pub enum TerminalEvent {
     Exited,
     /// Files from Finder or Explorer were dropped on a shell on the server.
     FilesDropped(Vec<std::path::PathBuf>),
+    /// The user pasted an image into a shell on the server.
+    ImagePasted(gpui::Image),
     /// Output came in while this terminal was hidden.
     HiddenOutput,
     /// The label or the mark on this terminal's tab changed.
@@ -566,7 +568,9 @@ impl TerminalView {
     /// something to act on; Select All and Clear are always available.
     fn terminal_menu_items(&self, cx: &mut Context<Self>) -> Vec<ContextMenuItem> {
         let has_selection = self.selection.is_some();
-        let has_clipboard = cx.read_from_clipboard().and_then(|i| i.text()).is_some();
+        let has_clipboard = cx.read_from_clipboard().is_some_and(|item| {
+            item.text().is_some() || (!self.is_local && image_in(&item).is_some())
+        });
         let mut items: Vec<ContextMenuItem> = Vec::new();
 
         if let Some(url) = self.context_menu_link.clone() {
@@ -1189,7 +1193,7 @@ impl TerminalView {
         // On X11/Wayland the clipboard lives in the app that owns it, so a
         // synchronous read stalls the frame until that app answers.
         let clipboard = cx.read_from_clipboard_async();
-        cx.spawn_in(window, async move |_, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let item = match clipboard.await {
                 Ok(item) => item,
                 Err(e) => {
@@ -1197,7 +1201,11 @@ impl TerminalView {
                     return;
                 }
             };
-            let Some(text) = item.and_then(|item| item.text()) else {
+            let Some(item) = item else {
+                return;
+            };
+            let Some(text) = item.text() else {
+                this.update(cx, |view, cx| view.paste_image(&item, cx)).ok();
                 return;
             };
             if is_bracketed || !runs_several_lines(&text) {
@@ -1228,6 +1236,17 @@ impl TerminalView {
             .ok();
         })
         .detach();
+    }
+
+    /// The clipboard holds no text. A shell on the server gets an image
+    /// uploaded, see `ServerSession`.
+    fn paste_image(&mut self, item: &gpui::ClipboardItem, cx: &mut Context<Self>) {
+        if self.is_local {
+            return;
+        }
+        if let Some(image) = image_in(item) {
+            cx.emit(TerminalEvent::ImagePasted(image.clone()));
+        }
     }
 
     /// A local shell gets the paths typed in. A shell on a server gets them
@@ -1759,6 +1778,13 @@ fn take_whole_lines(accumulator: &mut f32, delta_lines: f32) -> i32 {
     let lines = accumulator.trunc();
     *accumulator -= lines;
     lines as i32
+}
+
+fn image_in(item: &gpui::ClipboardItem) -> Option<&gpui::Image> {
+    item.entries().iter().find_map(|entry| match entry {
+        gpui::ClipboardEntry::Image(image) => Some(image),
+        _ => None,
+    })
 }
 
 /// Text of the note shown after a copy. Only a copy of several lines names

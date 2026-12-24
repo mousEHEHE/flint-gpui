@@ -43,6 +43,8 @@ pub enum PaneCommand {
     GoUp,
     Back,
     Forward,
+    /// Open the file in the built-in editor.
+    Edit,
     Rename,
     Delete,
     /// Upload from the local pane, download from the remote one.

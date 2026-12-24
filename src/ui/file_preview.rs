@@ -16,6 +16,7 @@ use gpui_component::{
 
 use crate::ssh::{EntryKind, FileEntry, FileHead};
 use crate::ui::file_pane::{fmt_mtime, fmt_size};
+use crate::ui::file_text::colour_language;
 use crate::ui::rems_from_px;
 
 /// How much of a text file is read. Enough for any config file; a log shows
@@ -25,7 +26,7 @@ pub const TEXT_PREVIEW_BYTES: usize = 256 * 1024;
 const IMAGE_PREVIEW_MAX_BYTES: u64 = 10 * 1024 * 1024;
 /// The editor lays out a line in one piece, so a minified file of one huge
 /// line would stall it.
-const MAX_LINE_CHARS: usize = 2000;
+pub const MAX_LINE_CHARS: usize = 2000;
 /// A NUL in the first bytes means a binary file. Text never has one.
 const BINARY_PROBE_BYTES: usize = 8 * 1024;
 /// gpui decodes every GIF frame into a full RGBA canvas, all at once and
@@ -239,8 +240,11 @@ impl FilePreview {
             return;
         };
         let text = std::mem::take(text);
+        let language = colour_language(&self.entry.name, &text);
         self.editor = Some(cx.new(|cx| {
-            let mut state = EditorState::new(window, cx).soft_wrap(false);
+            let mut state = EditorState::new(window, cx)
+                .soft_wrap(false)
+                .language(language);
             state.set_value(text, window, cx);
             state
         }));

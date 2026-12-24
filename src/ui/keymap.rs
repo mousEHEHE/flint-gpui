@@ -15,11 +15,12 @@ use crate::preferences::Preferences;
 use crate::ui::app_view::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, CloseTerminalTab, DecreaseUiScale,
-    FocusOtherPane, IncreaseUiScale, LockVault, NewConnection, NewTerminal, NextTab,
-    NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit, ReopenClosedTab,
+    FocusOtherPane, GoToTerminalFolder, IncreaseUiScale, LockVault, NewConnection, NewTerminal,
+    NextTab, NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit, ReopenClosedTab,
     ResetUiScale, SplitLocalTerminal, SplitTerminal, ToggleCommandPalette, ToggleFilesFocus,
     ToggleServerPanel, ToggleSettings, ToggleSftpPane, ToggleSidebar,
 };
+use crate::ui::file_editor::{SaveFile, KEY_CONTEXT as FILE_EDITOR};
 use crate::ui::file_pane_keys::{PaneCommand, KEY_CONTEXT as FILE_PANE};
 use crate::ui::keyboard_layout::{chord_variants, unshifted_us_key, us_layout_key};
 use crate::ui::server_form::{SaveForm, KEY_CONTEXT as SERVER_FORM};
@@ -207,6 +208,7 @@ pub const COMMANDS: &[Command] = &[
     global("tabs.toggle_files", "Show or hide files", Tabs, "cmd-b", "ctrl-shift-b", action::<ToggleSftpPane>),
     global("tabs.server_panel", "Show or hide server panel", Tabs, "cmd-i", "ctrl-shift-i", action::<ToggleServerPanel>),
     global("tabs.focus_files", "Focus files", Tabs, "cmd-shift-e", "ctrl-shift-e", action::<ToggleFilesFocus>),
+    global("tabs.terminal_folder", "Go to the terminal's folder", Tabs, "", "", action::<GoToTerminalFolder>),
     global("tabs.close", "Close tab", Tabs, "cmd-w", "ctrl-shift-w", action::<CloseTab>),
     // Off macOS Ctrl+Shift+T is already New host, the twin of Cmd+T.
     global("tabs.reopen", "Reopen closed tab", Tabs, "cmd-shift-t", "ctrl-shift-r", action::<ReopenClosedTab>),
@@ -235,6 +237,16 @@ pub const COMMANDS: &[Command] = &[
     terminal("terminal.font_bigger", "Bigger text", "cmd-=", "ctrl-=", action::<IncreaseFontSize>),
     terminal("terminal.font_smaller", "Smaller text", "cmd--", "ctrl--", action::<DecreaseFontSize>),
     terminal("terminal.font_reset", "Default text size", "cmd-0", "ctrl-0", action::<ResetFontSize>),
+    files("files.edit", "Edit in flint", "cmd-e", "ctrl-e", PaneCommand::Edit),
+    Command {
+        id: "files.save_edit",
+        label: "Save the file in the editor",
+        group: Group::Files,
+        mac: "cmd-s",
+        other: "ctrl-s",
+        context: Some(FILE_EDITOR),
+        run: Run::Action(action::<SaveFile>),
+    },
     files("files.rename", "Rename", "f2", "f2", PaneCommand::Rename),
     // F5 needs Fn on laptops and most laptops have no Delete key, so these
     // keep a second chord.

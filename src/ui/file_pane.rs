@@ -1,4 +1,4 @@
-use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
+use crate::ui::context_menu::{ContextMenu, ContextMenuItem, PopoverMenu};
 use crate::ui::rems_from_px;
 use gpui::prelude::*;
 use gpui::{
@@ -12,7 +12,9 @@ use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState, Search as InputSearch},
     spinner::Spinner,
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Selectable as _, Sizable as _,
+    WindowExt as _,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -20,9 +22,10 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::file_open;
-use crate::preferences::Preferences;
+use crate::preferences::{FolderOwner, Preferences, MAX_FOLDER_BOOKMARKS};
 use crate::shell;
 use crate::ssh::{EntryKind, FileEntry};
+use crate::ui::controls::TabStop as _;
 use crate::ui::file_pane_keys::{
     self, command_for, hint, type_ahead_match, typed_text, PaneCommand, RowMove, SwitchPane,
     TypeAhead,
@@ -170,6 +173,8 @@ pub enum FilePaneEvent {
     ExternalDropped(Vec<PathBuf>),
     HoverEntry(Option<String>),
     OpenFile(String),
+    /// Open a remote file in the built-in editor.
+    EditInFlint(String),
     /// Right-click "Open With…" on a remote file.
     RequestOpenWith(String),
     /// Context-menu transfer toward the opposite pane: Download on the remote
@@ -217,6 +222,12 @@ pub enum FilePaneEvent {
     },
     /// Move this session's shell into the folder (remote pane only).
     CdTerminalHere(String),
+    /// Show the folder the session's shell is in (session pane only).
+    TerminalFolderRequested,
+    /// Show the host's files as root (session pane only).
+    OpenAsRootRequested,
+    /// Go back from root to the user who signed in (session pane only).
+    LeaveRootRequested,
     /// Edit the file in a new terminal tab (session pane only).
     EditInTerminal(String),
     /// The preview shows `path` and waits for its first `limit` bytes. After
@@ -229,6 +240,16 @@ pub enum FilePaneEvent {
     },
     /// The source pill was clicked: the user wants to choose what this pane shows.
     SourcePickerRequested,
+}
+
+/// Whose rights the pane works with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RootMode {
+    /// Root is not offered: not a connected server, or its user is root already.
+    #[default]
+    Unavailable,
+    Off,
+    On,
 }
 
 /// What a context menu was opened on: one row, the selected rows, or nothing.
@@ -290,6 +311,9 @@ enum PaneDialog {
         input: Entity<InputState>,
     },
 }
+
+const GO_TO_TERMINAL_FOLDER: &str = "Go to the terminal's folder";
+const LEAVE_ROOT: &str = "Go back to the normal user";
 
 const TRASH_NAME: &str = if cfg!(windows) {
     "Recycle Bin"
@@ -589,6 +613,12 @@ pub struct FilePane {
     pub transfer_label: SharedString,
     /// The server a "Copy" goes to. `None` for an upload or a download.
     pub transfer_target: Option<SharedString>,
+    /// Whose bookmarks the star shows. `None` for a server that is not saved.
+    pub folder_owner: Option<FolderOwner>,
+    is_bookmark_menu_open: bool,
+    /// A click on the button of the open menu closes it before the button sees it.
+    bookmark_menu_dismissed_at: Option<Instant>,
+    pub root_mode: RootMode,
     pub path: String,
     pub entries: Vec<FileEntry>,
     /// A listing has landed. Until then `path` is only a placeholder and
@@ -680,6 +710,10 @@ impl FilePane {
             source_label: source_label.into(),
             transfer_label: transfer_label.into(),
             transfer_target: None,
+            folder_owner: (kind == PaneKind::Local).then_some(FolderOwner::ThisComputer),
+            is_bookmark_menu_open: false,
+            bookmark_menu_dismissed_at: None,
+            root_mode: RootMode::default(),
             path,
             entries: Vec::new(),
             is_listed: false,
@@ -719,6 +753,11 @@ impl FilePane {
 
     pub fn set_source_label(&mut self, label: SharedString, cx: &mut Context<Self>) {
         self.source_label = label;
+        cx.notify();
+    }
+
+    pub fn set_root_mode(&mut self, mode: RootMode, cx: &mut Context<Self>) {
+        self.root_mode = mode;
         cx.notify();
     }
 
@@ -1032,6 +1071,12 @@ impl FilePane {
         cx.notify();
     }
 
+    /// Take the keys back if they went nowhere, as when the editor closed.
+    pub fn refocus(&mut self, cx: &mut Context<Self>) {
+        self.is_refocus_pending = true;
+        cx.notify();
+    }
+
     /// After a new listing: drop the preview when its file was deleted or
     /// renamed, and read it again when the file changed.
     fn sync_preview(&mut self, cx: &mut Context<Self>) {
@@ -1081,6 +1126,10 @@ impl FilePane {
             Some(PaneCommand::Open) => {
                 self.close_preview(window, cx);
                 self.activate_selection(cx);
+            }
+            Some(PaneCommand::Edit) => {
+                self.close_preview(window, cx);
+                self.run_file_command(PaneCommand::Edit, window, cx);
             }
             Some(_) => {}
             None => return typed_text(&event.keystroke, event.prefer_character_input).is_some(),
@@ -1163,7 +1212,8 @@ impl FilePane {
             PaneCommand::ToggleHidden => self.toggle_hidden(cx),
             PaneCommand::SelectAll if self.focus_handle.is_focused(window) => self.select_all(cx),
             PaneCommand::SelectAll | PaneCommand::Cancel => return false,
-            PaneCommand::Rename
+            PaneCommand::Edit
+            | PaneCommand::Rename
             | PaneCommand::Delete
             | PaneCommand::Transfer
             | PaneCommand::NewFolder => return self.run_file_command(command, window, cx),
@@ -1190,13 +1240,16 @@ impl FilePane {
         let entries = self.selected_menu_entries();
         match (command, entries.as_slice()) {
             (_, []) => return false,
+            (PaneCommand::Edit, [entry]) if can_edit_in_flint(self.kind, entry) => {
+                cx.emit(FilePaneEvent::EditInFlint(entry.path.clone()));
+            }
             (PaneCommand::Rename, [entry]) => self.open_rename_dialog(entry, window, cx),
             (PaneCommand::Delete, entries) => self.open_delete_dialog(entries, window, cx),
             (PaneCommand::Transfer, entries) => {
                 let paths = entries.iter().map(|e| e.path.clone()).collect();
                 cx.emit(FilePaneEvent::TransferRequested { paths });
             }
-            // Rename is about one entry.
+            // Edit and Rename are about one entry.
             _ => return false,
         }
         true
@@ -1834,6 +1887,13 @@ fn open_file(path: String, cx: &mut Context<FilePane>) {
     }
 }
 
+/// Only files of the session's server: their edits have a way back.
+fn can_edit_in_flint(kind: PaneKind, entry: &MenuEntry) -> bool {
+    kind == PaneKind::Session
+        && !entry.opens_as_folder
+        && !file_open::has_binary_extension(&entry.path)
+}
+
 /// "cd Terminal Here": the session's shell changes into `path`.
 fn cd_terminal_menu_item(path: String, cx: &mut Context<FilePane>) -> ContextMenuItem {
     ContextMenuItem::new(
@@ -2043,6 +2103,21 @@ impl FilePane {
             return vec![open.shortcut(hint::OPEN), preview, open_with];
         }
 
+        let edit_here = ContextMenuItem::new(
+            "ctx-edit-in-flint",
+            "Edit in flint",
+            cx.listener({
+                let path = path.clone();
+                move |this, _, _, cx| {
+                    this.context_menu = None;
+                    cx.emit(FilePaneEvent::EditInFlint(path.clone()));
+                    cx.notify();
+                }
+            }),
+        )
+        .icon("icons/pen-line.svg")
+        .bound_shortcut(keymap::label("files.edit", cx));
+
         let command = Preferences::editor_command(cx);
         let editor = shell::editor_name(&command).unwrap_or("Terminal");
         let edit = ContextMenuItem::new(
@@ -2055,11 +2130,27 @@ impl FilePane {
             }),
         )
         .icon("icons/square-terminal.svg");
+        // An editor in the terminal would run as the user who signed in.
+        if self.root_mode == RootMode::On {
+            return vec![open.shortcut(hint::OPEN), edit_here, preview, open_with];
+        }
         // The Enter hint goes on the item that Enter and double-click run.
         if Preferences::is_editor_default_open(cx) {
-            vec![edit.shortcut(hint::OPEN), preview, open, open_with]
+            vec![
+                edit.shortcut(hint::OPEN),
+                edit_here,
+                preview,
+                open,
+                open_with,
+            ]
         } else {
-            vec![open.shortcut(hint::OPEN), preview, open_with, edit]
+            vec![
+                open.shortcut(hint::OPEN),
+                edit_here,
+                preview,
+                open_with,
+                edit,
+            ]
         }
     }
 
@@ -2147,8 +2238,66 @@ impl FilePane {
         ];
         if self.kind == PaneKind::Session {
             items.push(cd_terminal_menu_item(self.path.clone(), cx));
+            items.push(
+                ContextMenuItem::new(
+                    "ctx-terminal-folder",
+                    GO_TO_TERMINAL_FOLDER,
+                    cx.listener(|this, _, _, cx| {
+                        this.context_menu = None;
+                        cx.emit(FilePaneEvent::TerminalFolderRequested);
+                        cx.notify();
+                    }),
+                )
+                .icon("icons/folder-symlink.svg")
+                .bound_shortcut(keymap::label("tabs.terminal_folder", cx)),
+            );
         }
+        items.extend(self.root_menu_item(cx));
         items
+    }
+
+    fn root_menu_item(&self, cx: &mut Context<Self>) -> Option<ContextMenuItem> {
+        let (label, is_on) = match self.root_mode {
+            RootMode::Unavailable => return None,
+            RootMode::Off => ("Open as root", false),
+            RootMode::On => (LEAVE_ROOT, true),
+        };
+        let item = ContextMenuItem::new(
+            "ctx-root",
+            label,
+            cx.listener(move |this, _, _, cx| {
+                this.context_menu = None;
+                cx.emit(match is_on {
+                    true => FilePaneEvent::LeaveRootRequested,
+                    false => FilePaneEvent::OpenAsRootRequested,
+                });
+                cx.notify();
+            }),
+        );
+        Some(item.icon("icons/shield-check.svg"))
+    }
+
+    /// Stays in view as long as every click here has the power of root.
+    fn render_root_badge(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        if self.root_mode != RootMode::On {
+            return None;
+        }
+        let badge = div()
+            .id("root-badge")
+            .tab_button()
+            .flex_none()
+            .px(rems_from_px(6.))
+            .rounded(rems_from_px(crate::theme::row_radius()))
+            .border_1()
+            .border_color(crate::theme::warning())
+            .text_size(rems_from_px(11.5))
+            .text_color(crate::theme::warning())
+            .cursor_pointer()
+            .hover(|s| s.bg(crate::theme::element_hover()))
+            .tooltip(|window, cx| Tooltip::new(LEAVE_ROOT).build(window, cx))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(FilePaneEvent::LeaveRootRequested)))
+            .child("root");
+        Some(badge.into_any_element())
     }
 
     /// Covers the whole pane, so nothing behind it can be clicked or dropped on.
@@ -2377,6 +2526,112 @@ impl FilePane {
 }
 
 impl FilePane {
+    /// The star for the folder shown, and the menu of the bookmarked ones.
+    fn render_bookmarks(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let owner = self.folder_owner?;
+        let bookmarks = Preferences::folder_bookmarks(cx)?;
+        let is_marked = bookmarks.contains(owner, &self.path);
+        let folders = bookmarks.of(owner).to_vec();
+        let star = Button::new("bookmark")
+            .ghost()
+            .small()
+            .icon(Icon::empty().path(if is_marked {
+                "icons/star-filled.svg"
+            } else {
+                "icons/star.svg"
+            }))
+            .disabled(!self.is_listed)
+            .tooltip(if is_marked {
+                "Remove bookmark"
+            } else {
+                "Bookmark this folder"
+            })
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if !Preferences::toggle_folder_bookmark(owner, &this.path, cx) {
+                    window.push_notification(
+                        format!("Only {MAX_FOLDER_BOOKMARKS} folders can be bookmarked per host"),
+                        cx,
+                    );
+                }
+                cx.notify();
+            }));
+        let row = h_flex().flex_none().child(star);
+        if folders.is_empty() {
+            return Some(row);
+        }
+        let trigger = Button::new("bookmarks")
+            .ghost()
+            .small()
+            .icon(IconName::ChevronDown)
+            .tooltip("Bookmarks")
+            .on_click(cx.listener(|this, _, _, cx| {
+                let was_open = this
+                    .bookmark_menu_dismissed_at
+                    .take()
+                    .is_some_and(|at| at.elapsed() < Duration::from_millis(200));
+                this.is_bookmark_menu_open = !was_open;
+                cx.notify();
+            }));
+        let mut menu = PopoverMenu::new("bookmarks-menu", self.is_bookmark_menu_open, trigger)
+            .on_dismiss(cx.listener(|this, _, _, cx| {
+                this.bookmark_menu_dismissed_at = Some(Instant::now());
+                this.is_bookmark_menu_open = false;
+                cx.notify();
+            }));
+        if self.is_bookmark_menu_open {
+            menu = menu.items(self.bookmark_menu_items(owner, &folders, cx));
+        }
+        Some(row.child(menu))
+    }
+
+    fn bookmark_menu_items(
+        &self,
+        owner: FolderOwner,
+        folders: &[String],
+        cx: &mut Context<Self>,
+    ) -> Vec<ContextMenuItem> {
+        let mut items: Vec<ContextMenuItem> = folders
+            .iter()
+            .enumerate()
+            .map(|(ix, folder)| {
+                let path = folder.clone();
+                ContextMenuItem::new(
+                    ("bookmark-go", ix),
+                    folder.clone(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.is_bookmark_menu_open = false;
+                        this.begin_load(cx);
+                        cx.emit(FilePaneEvent::NavigateTo(path.clone()));
+                    }),
+                )
+                .icon("icons/folder.svg")
+            })
+            .collect();
+        let removals = folders
+            .iter()
+            .enumerate()
+            .map(|(ix, folder)| {
+                let path = folder.clone();
+                ContextMenuItem::new(
+                    ("bookmark-remove", ix),
+                    folder.clone(),
+                    cx.listener(move |this, _, _, cx| {
+                        this.is_bookmark_menu_open = false;
+                        Preferences::toggle_folder_bookmark(owner, &path, cx);
+                        cx.notify();
+                    }),
+                )
+            })
+            .collect();
+        items.push(ContextMenuItem::separator("bookmark-line"));
+        items.push(
+            ContextMenuItem::new("bookmark-remove-menu", "Remove bookmark", |_, _, _| {})
+                .icon("icons/trash.svg")
+                .submenu(removals),
+        );
+        items
+    }
+
     /// The path as folders to click: each one opens that folder.
     fn render_breadcrumbs(&self, path: &str, cx: &mut Context<Self>) -> gpui::Div {
         let mut crumbs = breadcrumbs(path);
@@ -2521,6 +2776,7 @@ impl Render for FilePane {
         // In a narrow pane the path needs the room more than the name does.
         .max_w(rems_from_px((self.list_width / px(1.) * 0.35).min(180.)));
 
+        let is_session = self.kind == PaneKind::Session;
         let is_editing = self.is_editing_path;
         // A narrow pane gives the whole header to the path being typed.
         let is_path_alone = is_editing && self.list_width < px(400.);
@@ -2638,8 +2894,14 @@ impl Render for FilePane {
                     .gap(rems_from_px(2.))
                     .items_center()
                     .children((!is_path_alone).then_some(pill))
+                    .children(self.render_root_badge(cx))
                     .child(path_area)
                     .children(filter_field)
+                    .children(
+                        (!is_path_alone)
+                            .then(|| self.render_bookmarks(cx))
+                            .flatten(),
+                    )
                     .children(cols.history_buttons.then(|| {
                         Button::new("go-back")
                             .ghost()
@@ -2690,6 +2952,20 @@ impl Render for FilePane {
                             .tooltip("New folder")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_folder_dialog(window, cx)
+                            }))
+                    }))
+                    .children((is_session && cols.extra_buttons).then(|| {
+                        Button::new("terminal-folder")
+                            .ghost()
+                            .icon(Icon::empty().path("icons/folder-symlink.svg"))
+                            .small()
+                            .tooltip(keymap::with_label(
+                                GO_TO_TERMINAL_FOLDER,
+                                "tabs.terminal_folder",
+                                cx,
+                            ))
+                            .on_click(cx.listener(|_, _, _, cx| {
+                                cx.emit(FilePaneEvent::TerminalFolderRequested)
                             }))
                     }))
                     .children((!is_path_alone).then(|| {

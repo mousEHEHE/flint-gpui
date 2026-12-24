@@ -69,6 +69,7 @@ pub enum PaletteCommand {
     ToggleSftpPane,
     ToggleServerPanel,
     FocusFiles,
+    GoToTerminalFolder,
     CloseSession,
     ReopenClosedTab,
     ReconnectSession,
@@ -91,7 +92,7 @@ struct CommandSpec {
     needs_session: bool,
 }
 
-const COMMANDS: [CommandSpec; 20] = [
+const COMMANDS: [CommandSpec; 21] = [
     CommandSpec {
         command: PaletteCommand::OpenLocalTerminal,
         label: "Local terminal",
@@ -219,6 +220,14 @@ const COMMANDS: [CommandSpec; 20] = [
         keywords: "sftp panes browser keyboard",
         note: "the same key goes back to the terminal",
         shortcut: Some("tabs.focus_files"),
+        needs_session: true,
+    },
+    CommandSpec {
+        command: PaletteCommand::GoToTerminalFolder,
+        label: "Go to the terminal's folder",
+        keywords: "files cd pwd current directory follow shell",
+        note: "",
+        shortcut: Some("tabs.terminal_folder"),
         needs_session: true,
     },
     CommandSpec {
@@ -1095,6 +1104,7 @@ fn command_icon(command: PaletteCommand) -> Icon {
         }
         PaletteCommand::ToggleSftpPane
         | PaletteCommand::FocusFiles
+        | PaletteCommand::GoToTerminalFolder
         | PaletteCommand::ChooseLeftSource => IconName::FolderOpen,
         PaletteCommand::ReconnectSession | PaletteCommand::ReopenClosedTab => {
             return Icon::empty().path("icons/rotate-cw.svg")
@@ -1446,7 +1456,8 @@ mod tests {
                 "New terminal",
                 "Split or join terminals",
                 "Local terminal beside",
-                "Show or hide files"
+                "Show or hide files",
+                "Go to the terminal's folder"
             ]
         );
         assert_eq!(

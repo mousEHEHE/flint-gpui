@@ -14,6 +14,7 @@ use gpui_component::{
     h_flex,
     progress::ProgressCircle,
     spinner::Spinner,
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 
@@ -102,7 +103,8 @@ impl ServerSession {
     /// Drop all finished transfers from history. If nothing is still active,
     /// the popover has nothing left to show, so close it too.
     fn clear_finished_tasks(&mut self, cx: &mut Context<Self>) {
-        self.transfer_history.clear();
+        let cleared = std::mem::take(&mut self.transfer_history);
+        self.forget_transfers(&cleared, cx);
         if self.transfers.is_empty() {
             self.tasks_open = false;
         }
@@ -112,19 +114,37 @@ impl ServerSession {
     /// Flag a transfer for cancellation. The worker notices between chunks and
     /// reports back via `TransferFinished`, which moves the row to history.
     fn cancel_transfer(&mut self, id: u64, cx: &mut Context<Self>) {
-        if let Some(t) = self.transfers.iter().find(|t| t.id == id) {
-            t.request_cancel();
+        let Some(t) = self.transfers.iter().find(|t| t.id == id) else {
+            return;
+        };
+        t.request_cancel();
+        // No worker is left to report the end of a paused one.
+        if t.is_paused {
+            self.forget_transfers(std::slice::from_ref(t), cx);
+            self.finish_transfer(id, TransferOutcome::Canceled, cx);
+        }
+        cx.notify();
+    }
+
+    fn pause_transfer(&mut self, id: u64, cx: &mut Context<Self>) {
+        if let Some(browser) = &self.browser {
+            browser.read(cx).pause_transfer(id);
             cx.notify();
         }
     }
 
-    /// Start a failed transfer again. Its row leaves the history: the new
-    /// run gets a row of its own.
+    /// Start a stopped transfer again. Its row goes away: the new run gets a
+    /// row of its own.
     fn retry_transfer(&mut self, id: u64, cx: &mut Context<Self>) {
         let Some(browser) = self.browser.clone() else {
             return;
         };
+        // A late click: the connection has just gone.
+        if !browser.read(cx).can_retry(id) {
+            return;
+        }
         self.transfer_history.retain(|t| t.id != id);
+        self.transfers.retain(|t| t.id != id);
         browser.update(cx, |browser, cx| browser.retry_transfer(id, cx));
         cx.notify();
     }
@@ -170,6 +190,8 @@ impl ServerSession {
         let id = t.id as usize;
         let indicator: AnyElement = if t.is_queued {
             queued_mark(rems_from_px(11.))
+        } else if t.is_paused {
+            paused_mark(rems_from_px(11.))
         } else if determinate {
             ProgressCircle::new(("tr-pill-ring", id))
                 .value(t.pct() as f32)
@@ -218,10 +240,11 @@ impl ServerSession {
         let transfer = self
             .transfers
             .iter()
-            .find(|t| !t.is_queued)
+            .find(|t| !t.is_queued && !t.is_paused)
             .or(self.transfers.first())?;
         let id = transfer.id;
         let verb = match transfer.kind {
+            _ if transfer.is_paused => "Paused",
             TransferKind::Upload => "Uploading",
             TransferKind::Download => "Downloading",
             TransferKind::Copy => "Copying",
@@ -318,7 +341,8 @@ impl ServerSession {
     pub(crate) fn transfer_speeds_text(&self) -> Option<String> {
         let now = std::time::Instant::now();
         let (mut up, mut down) = (0, 0);
-        for transfer in self.transfers.iter().filter(|t| !t.is_queued) {
+        let is_moving = |t: &&TransferTask| !t.is_queued && !t.is_paused;
+        for transfer in self.transfers.iter().filter(is_moving) {
             let Some(rate) = transfer.rate.bytes_per_sec(now) else {
                 continue;
             };
@@ -481,6 +505,8 @@ impl ServerSession {
         let value = transfer_value_text(t);
         let pace = if t.is_queued {
             String::new()
+        } else if t.is_paused {
+            "paused".to_string()
         } else {
             live_pace_text(t, std::time::Instant::now())
                 .unwrap_or_else(|| elapsed_compact(t.started.elapsed().as_secs()))
@@ -488,6 +514,8 @@ impl ServerSession {
 
         let indicator: AnyElement = if t.is_queued {
             queued_mark(rems_from_px(13.))
+        } else if t.is_paused {
+            paused_mark(rems_from_px(13.))
         } else if determinate {
             ProgressCircle::new(("tr-row-ring", id as usize))
                 .value(t.pct() as f32)
@@ -557,6 +585,7 @@ impl ServerSession {
                     .text_color(theme::text_dim())
                     .child(SharedString::from(pace)),
             )
+            .children(self.render_pause_button(t, cx))
             .child(
                 div()
                     .id(("tr-stop", id as usize))
@@ -579,6 +608,65 @@ impl ServerSession {
             .id(("tr-arow", id as usize))
             .child(row)
             .children(detail)
+            .into_any_element()
+    }
+
+    /// Pause for a running transfer, Resume for a paused one whose host is connected.
+    fn render_pause_button(&self, t: &TransferTask, cx: &Context<Self>) -> Option<AnyElement> {
+        let id = t.id;
+        let browser = self.browser.as_ref()?.read(cx);
+        if t.is_paused {
+            return browser
+                .can_retry(id)
+                .then(|| self.render_start_again("Resume", id, cx));
+        }
+        if t.is_queued || !browser.can_pause(id) {
+            return None;
+        }
+        let button = div()
+            .id(("tr-pause", id as usize))
+            .tab_button()
+            .size(rems_from_px(20.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .rounded(rems_from_px(theme::control_radius()))
+            .text_color(theme::text_dim())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::element_hover()).text_color(theme::text()))
+            .active(|s| s.bg(theme::element_active()))
+            .tooltip(|window, cx| Tooltip::new("Pause").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.pause_transfer(id, cx)))
+            .child(
+                Icon::empty()
+                    .path("icons/pause.svg")
+                    .size(rems_from_px(12.)),
+            );
+        Some(button.into_any_element())
+    }
+
+    /// "Retry" and "Resume" are the same click; the word says whether what has arrived is used.
+    fn render_start_again(&self, label: &'static str, id: u64, cx: &Context<Self>) -> AnyElement {
+        div()
+            .id(("tr-retry", id as usize))
+            .tab_button()
+            .px(rems_from_px(6.))
+            .h(rems_from_px(20.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded(rems_from_px(theme::control_radius()))
+            .text_size(rems_from_px(11.5))
+            .text_color(cx.theme().foreground)
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::element_hover()))
+            .active(|s| s.bg(theme::element_active()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.retry_transfer(id, cx);
+            }))
+            .child(label)
             .into_any_element()
     }
 
@@ -609,31 +697,19 @@ impl ServerSession {
         let id = t.id;
         let expanded = t.expanded;
         let detail = expanded.then(|| transfer_detail_panel(t, cx));
-        let can_retry = matches!(t.outcome, Some(TransferOutcome::Failed(_)))
-            && self
-                .browser
-                .as_ref()
-                .is_some_and(|browser| browser.read(cx).can_retry(id));
-        let retry = can_retry.then(|| {
-            div()
-                .id(("tr-retry", id as usize))
-                .tab_button()
-                .px(rems_from_px(6.))
-                .h(rems_from_px(20.))
-                .flex()
-                .items_center()
-                .rounded(rems_from_px(theme::control_radius()))
-                .text_size(rems_from_px(11.5))
-                .text_color(cx.theme().foreground)
-                .cursor_pointer()
-                .hover(|s| s.bg(theme::element_hover()))
-                .active(|s| s.bg(theme::element_active()))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.retry_transfer(id, cx);
-                }))
-                .child("Retry")
-        });
+        let is_failed = matches!(t.outcome, Some(TransferOutcome::Failed(_)));
+        let retry = self
+            .browser
+            .as_ref()
+            .map(|browser| browser.read(cx))
+            .filter(|browser| is_failed && browser.can_retry(id))
+            .map(|browser| {
+                let label = match browser.can_resume(id) {
+                    true => "Resume",
+                    false => "Retry",
+                };
+                self.render_start_again(label, id, cx)
+            });
 
         let row = h_flex()
             .id(("tr-hrow", id as usize))
@@ -768,12 +844,12 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
         None => t.started.elapsed(),
     };
     let now = std::time::Instant::now();
-    let is_running = t.outcome.is_none() && !t.is_queued;
+    let is_running = t.outcome.is_none() && !t.is_queued && !t.is_paused;
     let secs = dur.as_secs_f64();
     // A running transfer shows what it does now, a finished one its average.
     let speed = if is_running {
         t.rate.bytes_per_sec(now).map(speed_text)
-    } else if secs > 0.5 && !t.is_queued {
+    } else if secs > 0.5 && t.outcome.is_some() {
         Some(speed_text((t.done as f64 / secs) as u64))
     } else {
         None
@@ -800,6 +876,8 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
     let direction = direction_text(t.kind, t.route.as_deref());
     let elapsed = if t.is_queued {
         "waiting for a free slot".to_string()
+    } else if t.is_paused {
+        "paused".to_string()
     } else {
         elapsed_compact(dur.as_secs())
     };
@@ -925,6 +1003,14 @@ fn queued_mark(size: gpui::Rems) -> AnyElement {
         .text_size(size)
         .text_color(theme::text_dim())
         .child("\u{2026}")
+        .into_any_element()
+}
+
+fn paused_mark(size: gpui::Rems) -> AnyElement {
+    Icon::empty()
+        .path("icons/pause.svg")
+        .size(size)
+        .text_color(theme::text_dim())
         .into_any_element()
 }
 

@@ -32,6 +32,7 @@ the same license.
   `gpui`): Apache-2.0
 - `gpui-kit`, `gpui-component`, `gpui-kit-assets` (Longbridge): Apache-2.0
 - `alacritty_terminal`: Apache-2.0
+- `tree-sitter` and its grammars (`tree-sitter-bash`, `-css`, `-diff`, `-go`, `-html`, `-javascript`, `-json`, `-language`, `-make`, `-md`, `-php`, `-python`, `-rust`, `-sequel`, `-toml-ng`, `-typescript`, `-yaml`): MIT, with `streaming-iterator`: MIT OR Apache-2.0 (colours in the file preview and editor)
 - `russh`, `russh-sftp`: Apache-2.0
 - `tokio`: MIT
 - `argon2`, `chacha20poly1305`: MIT OR Apache-2.0 (vault encryption)

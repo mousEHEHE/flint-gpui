@@ -4,7 +4,7 @@
 use flint_core::remote_command::CommandOutput;
 use serde_json::Value;
 
-use super::{clean_text, host_message, ToolError};
+use super::{clean_text, host_message, is_sudo_refused, ToolError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -148,11 +148,6 @@ pub fn shell_command(engine: Engine, id: &ContainerId, is_sudo: bool) -> String 
     )
 }
 
-/// `-n` never asks for a password: it works at once or fails.
-pub fn with_sudo(command: &str) -> String {
-    format!("sudo -n {command}")
-}
-
 /// Only the engine's own words about its socket count: "permission denied"
 /// from inside a container would be the same as root.
 pub fn is_permission_error(output: &CommandOutput) -> bool {
@@ -160,13 +155,6 @@ pub fn is_permission_error(output: &CommandOutput) -> bool {
     !output.is_success()
         && said.contains("permission denied")
         && (said.contains("trying to connect") || said.contains("dial unix"))
-}
-
-fn is_sudo_refused(output: &CommandOutput) -> bool {
-    let said = output.stderr.to_lowercase();
-    ["sudo:", "sudoers", "is not allowed to"]
-        .iter()
-        .any(|part| said.contains(part))
 }
 
 pub fn failure(engine: Engine, is_sudo: bool, output: &CommandOutput) -> ToolError {

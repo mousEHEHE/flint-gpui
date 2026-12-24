@@ -18,6 +18,7 @@ use gpui::{
     px, size, App, Hsla, Pixels, SharedString, Size, Window, WindowAppearance,
     WindowBackgroundAppearance,
 };
+use gpui_component::highlighter::HighlightTheme;
 use gpui_component::theme::{Theme, ThemeMode, ThemeTokens};
 
 use crate::preferences::{Pane, Preferences, ThemePreference, MAX_PANE_TRANSPARENCY};
@@ -1540,6 +1541,114 @@ fn apply_theme(cx: &mut App) {
     // `tokens`, never `colors`. Without this they keep gpui-component's stock
     // values and stay dark in light mode.
     t.tokens = ThemeTokens::from(&t.colors);
+
+    match serde_json::from_value(syntax_style(&p)) {
+        Ok(style) => t.highlight_theme = Arc::new(HighlightTheme {
+            name: "flint".into(),
+            appearance: t.mode,
+            style,
+        }),
+        Err(e) => tracing::error!(?e, "syntax colours were not applied"),
+    }
+}
+
+/// The contrast below which a syntax colour gives way to the plain text colour.
+const SYNTAX_MIN_CONTRAST: f32 = 4.0;
+
+/// The file editor's colours, all from tokens of the theme: gpui-component's
+/// own ones only know light and dark, not the theme's ground.
+fn syntax_style(p: &Palette) -> serde_json::Value {
+    // gpui-component drops the alpha of a syntax colour, so it gets a solid one.
+    let color = |token: Hsla| {
+        let seen = over(token, p.modal_background);
+        let is_readable = contrast(seen, p.modal_background) >= SYNTAX_MIN_CONTRAST;
+        serde_json::json!(if is_readable {
+            seen
+        } else {
+            over(p.text_editor, p.modal_background)
+        })
+    };
+    let mut syntax = serde_json::Map::new();
+    for (names, token) in [
+        (&["comment", "comment.doc"][..], p.text_muted),
+        (&["keyword", "boolean", "tag.doctype", "preproc"], p.magenta),
+        (&["string", "text.literal", "text.code.span"], p.success),
+        (
+            &["number", "constant", "title", "variable.special"],
+            p.warning,
+        ),
+        (
+            &[
+                "function",
+                "property",
+                "attribute",
+                "tag",
+                "link_text",
+                "link_uri",
+                "label",
+            ],
+            p.accent,
+        ),
+        (&["type", "constructor", "enum", "variant"], p.cyan),
+    ] {
+        for name in names {
+            syntax.insert(
+                name.to_string(),
+                serde_json::json!({ "color": color(token) }),
+            );
+        }
+    }
+    syntax.insert(
+        "emphasis".into(),
+        serde_json::json!({ "font_style": "italic" }),
+    );
+    syntax.insert(
+        "emphasis.strong".into(),
+        serde_json::json!({ "font_weight": 700 }),
+    );
+    serde_json::json!({
+        // The panel behind the editor shows through.
+        "editor.background": gpui::transparent_black(),
+        // Without its own colour the line numbers get a black strip.
+        "editor.gutter.background": p.modal_background,
+        "editor.foreground": p.text_editor,
+        "editor.active_line.background": p.row_hover,
+        "editor.line_number": p.text_dim,
+        "editor.active_line_number": p.text_muted,
+        "editor.invisible": p.text_dim,
+        "syntax": syntax,
+    })
+}
+
+/// WCAG 2.1 relative luminance.
+fn luminance(color: Hsla) -> f32 {
+    let rgba = gpui::Rgba::from(color);
+    let channel = |c: f32| {
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgba.r) + 0.7152 * channel(rgba.g) + 0.0722 * channel(rgba.b)
+}
+
+/// The solid colour seen where `top` lies on `bottom`.
+fn over(top: Hsla, bottom: Hsla) -> Hsla {
+    let (top, bottom) = (gpui::Rgba::from(top), gpui::Rgba::from(bottom));
+    let mix = |t: f32, b: f32| top.a * t + (1. - top.a) * b;
+    gpui::Rgba {
+        r: mix(top.r, bottom.r),
+        g: mix(top.g, bottom.g),
+        b: mix(top.b, bottom.b),
+        a: 1.,
+    }
+    .into()
+}
+
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 #[cfg(test)]
@@ -1587,36 +1696,6 @@ mod tests {
         assert_eq!(next_ui_scale_step(1.2, false), 1.1);
         assert_eq!(next_ui_scale_step(1.5, true), 1.5);
         assert_eq!(next_ui_scale_step(0.9, false), 0.9);
-    }
-
-    /// WCAG 2.1 relative luminance.
-    fn luminance(color: Hsla) -> f32 {
-        let rgba = gpui::Rgba::from(color);
-        let channel = |c: f32| {
-            if c <= 0.03928 {
-                c / 12.92
-            } else {
-                ((c + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        0.2126 * channel(rgba.r) + 0.7152 * channel(rgba.g) + 0.0722 * channel(rgba.b)
-    }
-
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let (la, lb) = (luminance(a), luminance(b));
-        (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
-    }
-
-    fn over(top: Hsla, bottom: Hsla) -> Hsla {
-        let (top, bottom) = (gpui::Rgba::from(top), gpui::Rgba::from(bottom));
-        let mix = |t: f32, b: f32| top.a * t + (1. - top.a) * b;
-        gpui::Rgba {
-            r: mix(top.r, bottom.r),
-            g: mix(top.g, bottom.g),
-            b: mix(top.b, bottom.b),
-            a: 1.,
-        }
-        .into()
     }
 
     /// Grounds and roles carry alpha, so both are flattened over the opaque
@@ -1685,6 +1764,45 @@ mod tests {
         ] {
             assert_light_roles_readable(&files::builtin_palette(id));
         }
+    }
+
+    #[test]
+    fn syntax_colours_are_readable_in_every_theme() {
+        use gpui_component::highlighter::{HighlightThemeStyle, SyntaxColors};
+        let names = [
+            "comment",
+            "keyword",
+            "boolean",
+            "string",
+            "number",
+            "constant",
+            "title",
+            "function",
+            "property",
+            "attribute",
+            "tag",
+            "type",
+            "constructor",
+        ];
+        for id in files::builtin_ids() {
+            let palette = files::builtin_palette(id);
+            let style: HighlightThemeStyle =
+                serde_json::from_value(syntax_style(&palette)).unwrap();
+            let syntax: &SyntaxColors = &style.syntax;
+            for name in names {
+                let color = syntax.style(name).and_then(|s| s.color).unwrap();
+                let ratio = contrast(color, palette.modal_background);
+                assert!(
+                    ratio >= SYNTAX_MIN_CONTRAST,
+                    "{name} in {id} is {ratio:.2}:1"
+                );
+            }
+        }
+        // Too pale on its light ground, so plain text takes its place.
+        let latte = files::builtin_palette("catppuccin-latte");
+        let style: HighlightThemeStyle = serde_json::from_value(syntax_style(&latte)).unwrap();
+        let keyword = style.syntax.style("keyword").and_then(|s| s.color).unwrap();
+        assert!((luminance(keyword) - luminance(latte.text_editor)).abs() < 0.001);
     }
 
     fn assert_light_roles_readable(p: &Palette) {

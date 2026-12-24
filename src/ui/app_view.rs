@@ -1,5 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
@@ -29,7 +31,7 @@ use crate::ui::app_picker::{AppPicker, AppPickerEvent};
 use crate::ui::auto_lock::{self, AutoLock};
 use crate::ui::closed_tabs::ClosedTabs;
 use crate::ui::command_palette::{CommandPalette, CommandPaletteEvent, PaletteCommand};
-use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::confirm_dialog::{self, Question, UnsavedAnswer};
 use crate::ui::controls;
 use crate::ui::feedback_view::{FeedbackEvent, FeedbackView};
 use crate::ui::hidden_hosts;
@@ -71,6 +73,7 @@ actions!(
         LockVault,
         NewConnection,
         ToggleFilesFocus,
+        GoToTerminalFolder,
         NewTerminal,
         OpenLocalTerminal,
         SplitTerminal,
@@ -434,6 +437,7 @@ impl AppView {
                     let can_close = this.is_vault_locked(cx) || this.can_quit(window, cx);
                     // macOS keeps running without this view, so no quit would do it.
                     if can_close {
+                        this.rescue_editors(cx);
                         this.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
                     }
                     can_close
@@ -442,6 +446,10 @@ impl AppView {
         });
 
         cx.on_app_quit(|this, cx| {
+            this.rescue_editors(cx);
+            for session in &this.tabs {
+                session.update(cx, |session, cx| session.remove_part_files(cx));
+            }
             this.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
             this.save_vault_now(cx);
             async {}
@@ -963,6 +971,7 @@ impl AppView {
                 };
                 session.update(cx, |session, cx| session.toggle_files_focus(window, cx));
             }
+            PaletteCommand::GoToTerminalFolder => self.go_to_terminal_folder(cx),
             PaletteCommand::ReconnectSession => {
                 let Some(session) = self.tabs.get(self.active_tab) else {
                     return;
@@ -2034,6 +2043,39 @@ impl AppView {
         });
     }
 
+    fn go_to_terminal_folder(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = self.tabs.get(self.active_tab) {
+            session.update(cx, |session, cx| session.go_to_terminal_folder(cx));
+        }
+    }
+
+    /// The answer goes to sudo and is kept nowhere.
+    fn show_sudo_prompt(
+        &mut self,
+        session: Entity<ServerSession>,
+        error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let info = &session.read(cx).conn_info;
+        let target = format!("{}@{}", info.username, info.host);
+        let view = cx.new(|cx| PassphrasePromptView::for_sudo(target, error, window, cx));
+        cx.subscribe_in(&view, window, move |_, _, event, window, cx| {
+            window.close_dialog(cx);
+            if let PassphrasePromptEvent::Submitted(password) = event {
+                let password = password.clone();
+                session.update(cx, |session, cx| session.open_as_root(Some(password), cx));
+            }
+        })
+        .detach();
+
+        window.open_dialog(&mut *cx, move |dialog, _, cx| {
+            dialog_chrome(dialog)
+                .w(scaled_px(DIALOG_NARROW, cx))
+                .child(view.clone())
+        });
+    }
+
     /// The path this session will connect over, with the credential for `entry` already
     /// resolved (and possibly prompted for) by the caller.
     fn build_route(
@@ -2162,6 +2204,12 @@ impl AppView {
                     // Same as above: nothing may open behind the lock screen.
                     if is_active && !this.is_vault_locked(cx) {
                         this.open_transfer_conflict_dialog(session_entity.clone(), cx);
+                    }
+                }
+                ServerSessionEvent::SudoPasswordNeeded { error } => {
+                    let is_active = this.tabs.get(this.active_tab) == Some(session_entity);
+                    if is_active && !this.is_vault_locked(cx) {
+                        this.show_sudo_prompt(session_entity.clone(), error.clone(), window, cx);
                     }
                 }
                 ServerSessionEvent::PickerRequested { extension, local } => {
@@ -2374,6 +2422,20 @@ impl AppView {
             self.reconnect_session(session, window, cx);
             return;
         }
+        let weak = session.downgrade();
+        let is_settled = self.settle_editors(
+            std::slice::from_ref(session),
+            move |this, window, cx| {
+                if let Some(session) = weak.upgrade() {
+                    this.reconnect_session_asking(&session, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+        if !is_settled {
+            return;
+        }
         let live = session.read(cx);
         let mut message = format!(
             "{} is still connected. Reconnecting closes {}",
@@ -2550,6 +2612,15 @@ impl AppView {
     /// False when quitting would lose something: then the user is asked, and
     /// a yes quits.
     fn can_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let sessions = self.tabs.clone();
+        if !self.settle_editors(
+            &sessions,
+            |this, window, cx| this.quit(window, cx),
+            window,
+            cx,
+        ) {
+            return false;
+        }
         let programs = self
             .tabs
             .iter()
@@ -2592,6 +2663,22 @@ impl AppView {
         let Some(session) = self.tabs.get(idx).cloned() else {
             return;
         };
+        let weak = session.downgrade();
+        let is_settled = self.settle_editors(
+            std::slice::from_ref(&session),
+            move |this, window, cx| {
+                let idx = this.tabs.iter().position(|s| s.downgrade() == weak);
+                if let Some(idx) = idx {
+                    this.close_tab_asking(idx, window, cx);
+                    this.set_active_tab(this.active_tab, window, cx);
+                }
+            },
+            window,
+            cx,
+        );
+        if !is_settled {
+            return;
+        }
         let losses = session_losses(session.read(cx), "Closing the tab", cx);
         if losses.is_empty() {
             self.close_tab_by_user(idx, cx);
@@ -2616,6 +2703,93 @@ impl AppView {
             })
             .ok();
         });
+    }
+
+    /// True when no built-in editor of `sessions` has unsaved text. Otherwise
+    /// the user is asked about the first one, and `then` runs once its text is
+    /// on the host or dropped; it asks again about the next one.
+    fn settle_editors(
+        &mut self,
+        sessions: &[Entity<ServerSession>],
+        then: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let unsaved = sessions
+            .iter()
+            .find_map(|s| Some((s.downgrade(), s.read(cx).unsaved_file(cx)?)));
+        let Some((session, name)) = unsaved else {
+            return true;
+        };
+        let then = Rc::new(then);
+        let this = cx.weak_entity();
+        confirm_dialog::ask_to_save(&name, window, cx, move |answer, window, cx| {
+            let Some(session) = session.upgrade() else {
+                return;
+            };
+            this.update(cx, |this, cx| match answer {
+                UnsavedAnswer::Discard => {
+                    session.update(cx, |session, cx| session.discard_editor(cx));
+                    then(this, window, cx);
+                }
+                UnsavedAnswer::Save => this.save_editor_then(session, then.clone(), window, cx),
+            })
+            .ok();
+        });
+        false
+    }
+
+    /// Save the file in the editor of `session` and run `then` when the host
+    /// has it. When it does not get there, the user is shown the editor.
+    fn save_editor_then(
+        &mut self,
+        session: Entity<ServerSession>,
+        then: Rc<impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !session.update(cx, |session, cx| session.save_editor(cx)) {
+            self.show_session(&session, window, cx);
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| loop {
+            cx.background_executor()
+                .timer(Duration::from_millis(100))
+                .await;
+            let waits = this.update_in(cx, |this, window, cx| {
+                match session.read(cx).is_editor_file_sent(cx) {
+                    None => return true,
+                    // Nobody can be asked behind the lock screen.
+                    Some(_) if this.is_vault_locked(cx) => {}
+                    Some(true) => then(this, window, cx),
+                    Some(false) => this.show_session(&session, window, cx),
+                }
+                false
+            });
+            if !waits.unwrap_or(false) {
+                break;
+            }
+        })
+        .detach();
+    }
+
+    fn show_session(
+        &mut self,
+        session: &Entity<ServerSession>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(idx) = self.tabs.iter().position(|s| s == session) {
+            self.set_active_tab(idx, window, cx);
+        }
+    }
+
+    /// Unsaved text of the built-in editors goes to the cache when the app
+    /// ends with nobody to ask.
+    fn rescue_editors(&mut self, cx: &mut Context<Self>) {
+        for session in self.tabs.clone() {
+            session.update(cx, |session, cx| session.rescue_editor(cx));
+        }
     }
 
     fn close_tab_by_user(&mut self, idx: usize, cx: &mut Context<Self>) {
@@ -3253,9 +3427,7 @@ impl AppView {
         // A host that could not be deleted is listed again.
         self.sync_session_states(cx);
         for id in &ids {
-            if Preferences::is_pinned(*id, cx) {
-                Preferences::set_pinned(*id, false, cx);
-            }
+            Preferences::forget_host(*id, cx);
         }
         if let Some(e) = errors.first() {
             tracing::error!(%e, "failed to delete hosts");
@@ -3276,8 +3448,10 @@ impl AppView {
         self.closed_tabs.forget(id);
         self.closed_tabs.forget(current_id);
         let idx = self.tab_index_for_host(&current_id.to_string(), cx)?;
+        let session = self.tabs.get(idx)?.clone();
+        session.update(cx, |session, cx| session.rescue_editor(cx));
         // Closing the tab forgets which files were open.
-        let unsent = self.tabs.get(idx)?.read(cx).unsent_files(cx);
+        let unsent = session.read(cx).unsent_files(cx);
         self.close_tab(idx, cx);
         unsent
     }
@@ -4147,6 +4321,9 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &ToggleFilesFocus, window, cx| {
                 this.shortcut_toggle_files_focus(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &GoToTerminalFolder, _, cx| this.go_to_terminal_folder(cx)),
+            )
             .on_action(
                 cx.listener(|this, _: &NextTab, window, cx| this.shortcut_next_tab(window, cx)),
             )

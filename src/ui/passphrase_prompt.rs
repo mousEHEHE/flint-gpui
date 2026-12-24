@@ -1,7 +1,8 @@
-//! Dialog asking for a private-key passphrase right before connecting.
-//! Shown only when the stored key is encrypted and the vault has no working
-//! passphrase for it. Validation happens in app_view (it holds the PEM);
-//! wrong answers come back via `set_error`.
+//! Dialog asking for one secret: a private-key passphrase right before
+//! connecting, or the password sudo wants for the files as root.
+//! The first is shown only when the stored key is encrypted and the vault has
+//! no working passphrase for it. Validation happens in app_view (it holds the
+//! PEM); wrong answers come back via `set_error`.
 
 use gpui::prelude::*;
 use gpui::{div, Context, Entity, EventEmitter, Window};
@@ -19,17 +20,24 @@ pub enum PassphrasePromptEvent {
 }
 
 pub struct PassphrasePromptView {
-    /// Vault name of the key ("Production key").
-    key_name: String,
-    /// Server the connection is for ("deploy@web.example.com").
-    target: String,
+    wording: Wording,
     input: Entity<InputState>,
     error: Option<String>,
+}
+
+struct Wording {
+    title: &'static str,
+    explanation: String,
+    placeholder: &'static str,
+    empty_error: &'static str,
+    confirm: &'static str,
 }
 
 impl EventEmitter<PassphrasePromptEvent> for PassphrasePromptView {}
 
 impl PassphrasePromptView {
+    /// `key_name` is the vault name of the key ("Production key"), `target` the
+    /// server the connection is for ("deploy@web.example.com").
     pub fn new(
         key_name: String,
         target: String,
@@ -37,10 +45,42 @@ impl PassphrasePromptView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let wording = Wording {
+            title: "Key passphrase",
+            explanation: format!("The key \"{key_name}\" for {target} is encrypted."),
+            placeholder: "Passphrase",
+            empty_error: "Enter the passphrase.",
+            confirm: "Connect",
+        };
+        Self::with_wording(wording, initial_error, window, cx)
+    }
+
+    pub fn for_sudo(
+        target: String,
+        initial_error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let wording = Wording {
+            title: "Open as root",
+            explanation: format!("Sudo on {target} wants a password. It is not saved."),
+            placeholder: "Password",
+            empty_error: "Enter the password.",
+            confirm: "Open as root",
+        };
+        Self::with_wording(wording, initial_error, window, cx)
+    }
+
+    fn with_wording(
+        wording: Wording,
+        initial_error: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Passphrase")
+                .placeholder(wording.placeholder)
         });
         input.update(cx, |state, cx| state.focus(window, cx));
         cx.subscribe(&input, |this: &mut Self, _, event: &InputEvent, cx| {
@@ -51,8 +91,7 @@ impl PassphrasePromptView {
         .detach();
 
         Self {
-            key_name,
-            target,
+            wording,
             input,
             error: initial_error,
         }
@@ -61,7 +100,7 @@ impl PassphrasePromptView {
     fn submit(&mut self, cx: &mut Context<Self>) {
         let value = self.input.read(cx).value().to_string();
         if value.is_empty() {
-            self.error = Some("Enter the passphrase.".to_string());
+            self.error = Some(self.wording.empty_error.to_string());
             cx.notify();
             return;
         }
@@ -82,22 +121,18 @@ impl Render for PassphrasePromptView {
                 cx.emit(PassphrasePromptEvent::Cancelled);
             },
         ));
-        let connect = controls::primary_button("passphrase-connect", "Connect").on_click(
-            cx.listener(|this, _, _, cx| {
+        let connect = controls::primary_button("passphrase-connect", self.wording.confirm)
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.submit(cx);
-            }),
-        );
+            }));
         v_flex()
             .gap(rems_from_px(10.))
-            .child(controls::dialog_title("Key passphrase"))
+            .child(controls::dialog_title(self.wording.title))
             .child(
                 div()
                     .text_size(rems_from_px(13.))
                     .text_color(crate::theme::muted_gray())
-                    .child(format!(
-                        "The key \"{}\" for {} is encrypted.",
-                        self.key_name, self.target,
-                    )),
+                    .child(self.wording.explanation.clone()),
             )
             .child(controls::text_field(&self.input).mask_toggle())
             .children(

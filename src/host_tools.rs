@@ -1,25 +1,37 @@
 //! What the Tools tab of the server panel runs on a host, and the parsing of
-//! what it prints. Names in the output are other people's text: they are for
-//! display only and never go into a command.
+//! what it prints. Names in the output are other people's text and for display
+//! only. Just checked ids go into a command: a container's hex id, a process's
+//! number, and a unit name of plain characters, which is quoted as well.
 
 pub mod containers;
 pub mod ports;
+pub mod processes;
+pub mod services;
 pub mod tmux;
 
 use containers::Engine;
 use flint_core::remote_command::{CommandError, CommandOutput};
 pub use flint_core::term_emulator::clean_text;
+use processes::ProcessSource;
 
 /// Names the programs that exist, one per line.
 pub const PROBE_SCRIPT: &str = r#"for program in docker podman tmux ss netstat lsof; do
 command -v $program >/dev/null 2>&1 && echo $program
 done
 [ -r /proc/net/tcp ] && echo proc
+command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && echo systemd
+command -v journalctl >/dev/null 2>&1 && echo journal
+case $(uname) in
+Linux) [ -r /proc/self/stat ] && echo processes-linux ;;
+Darwin) echo processes-macos ;;
+esac
 echo end"#;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tool {
     Docker,
+    Services,
+    Processes,
     Ports,
     Tmux,
 }
@@ -28,6 +40,10 @@ pub enum Tool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Programs {
     pub engine: Option<Engine>,
+    /// The host was started with systemd; a container only has its programs.
+    pub has_systemd: bool,
+    pub has_journal: bool,
+    pub process_source: Option<ProcessSource>,
     pub has_ports: bool,
     pub has_tmux: bool,
 }
@@ -36,6 +52,8 @@ impl Programs {
     pub fn tools(self) -> Vec<Tool> {
         [
             (self.engine.is_some(), Tool::Docker),
+            (self.has_systemd, Tool::Services),
+            (self.process_source.is_some(), Tool::Processes),
             (self.has_ports, Tool::Ports),
             (self.has_tmux, Tool::Tmux),
         ]
@@ -52,8 +70,16 @@ pub fn parse_programs(output: &str) -> Programs {
     } else {
         has("podman").then_some(Engine::Podman)
     };
+    let process_source = if has("processes-linux") {
+        Some(ProcessSource::Linux)
+    } else {
+        has("processes-macos").then_some(ProcessSource::MacOs)
+    };
     Programs {
         engine,
+        has_systemd: has("systemd"),
+        has_journal: has("journal"),
+        process_source,
         has_ports: ["ss", "netstat", "lsof", "proc"].into_iter().any(has),
         has_tmux: has("tmux"),
     }
@@ -89,6 +115,33 @@ impl From<CommandError> for ToolError {
             ),
         }
     }
+}
+
+/// The next word, and all that follows it.
+fn next_word(text: &str) -> Option<(&str, &str)> {
+    let text = text.trim_start();
+    let end = text.find(char::is_whitespace).unwrap_or(text.len());
+    (end > 0).then(|| text.split_at(end))
+}
+
+/// `-n` never asks for a password: it works at once or fails.
+pub fn with_sudo(command: &str) -> String {
+    format!("sudo -n {command}")
+}
+
+pub fn is_sudo_refused(output: &CommandOutput) -> bool {
+    let said = output.stderr.to_lowercase();
+    ["sudo:", "sudoers", "is not allowed to"]
+        .iter()
+        .any(|part| said.contains(part))
+}
+
+/// Whether one of `fields` holds what the user typed, in any case.
+pub fn matches_filter(filter: &str, fields: &[&str]) -> bool {
+    let filter = filter.trim().to_lowercase();
+    fields
+        .iter()
+        .any(|field| field.to_lowercase().contains(&filter))
 }
 
 const MESSAGE_LEN: usize = 400;
@@ -135,6 +188,24 @@ mod tests {
         let both = parse_programs("docker\r\npodman\r\ntmux\r\nend\r\n");
         assert_eq!(both.engine, Some(Engine::Docker));
         assert_eq!(both.tools(), [Tool::Docker, Tool::Tmux]);
+        let all = parse_programs("docker\ntmux\nss\nsystemd\njournal\nprocesses-linux\nend\n");
+        assert_eq!(
+            all.tools(),
+            [
+                Tool::Docker,
+                Tool::Services,
+                Tool::Processes,
+                Tool::Ports,
+                Tool::Tmux
+            ]
+        );
+    }
+
+    #[test]
+    fn a_filter_finds_any_field_in_any_case() {
+        assert!(matches_filter(" NGI ", &["x", "nginx"]));
+        assert!(matches_filter("", &["x"]));
+        assert!(!matches_filter("web", &["x", ""]));
     }
 
     #[test]

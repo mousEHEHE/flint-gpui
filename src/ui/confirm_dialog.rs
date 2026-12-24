@@ -6,7 +6,7 @@ use gpui::prelude::*;
 use gpui::{div, App, Context, SharedString, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
-    v_flex, Sizable as _, WindowExt as _,
+    h_flex, v_flex, Sizable as _, WindowExt as _,
 };
 
 use crate::ui::{controls, dialog_chrome, rems_from_px, scaled_px, DIALOG_WIDE};
@@ -43,6 +43,55 @@ pub fn ask_to_discard<V: 'static>(
     let this = cx.weak_entity();
     ask(question, window, cx, move |window, cx| {
         this.update(cx, |view, cx| action(view, window, cx)).ok();
+    });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnsavedAnswer {
+    Save,
+    Discard,
+}
+
+/// Ask what to do with the unsaved text of the file `name`. Cancel, Escape and
+/// a click outside answer nothing.
+pub fn ask_to_save(
+    name: &str,
+    window: &mut Window,
+    cx: &mut App,
+    on_answer: impl Fn(UnsavedAnswer, &mut Window, &mut App) + 'static,
+) {
+    let on_answer = Rc::new(on_answer);
+    let message: SharedString = format!("{name} has changes that are not saved.").into();
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let (on_save, on_discard) = (on_answer.clone(), on_answer.clone());
+        let save =
+            controls::primary_button("unsaved-save", "Save").on_click(move |_, window, cx| {
+                window.close_dialog(cx);
+                on_save(UnsavedAnswer::Save, window, cx);
+            });
+        let discard = controls::quiet_button("unsaved-discard", "Don\u{2019}t save").on_click(
+            move |_, window, cx| {
+                window.close_dialog(cx);
+                on_discard(UnsavedAnswer::Discard, window, cx);
+            },
+        );
+        let cancel = controls::quiet_button("unsaved-cancel", "Cancel")
+            .on_click(|_, window, cx| window.close_dialog(cx));
+        dialog_chrome(dialog).w(scaled_px(DIALOG_WIDE, cx)).child(
+            v_flex()
+                .gap(rems_from_px(10.))
+                .child(controls::dialog_title("Save changes?"))
+                .child(
+                    div()
+                        .text_size(rems_from_px(13.))
+                        .text_color(crate::theme::text())
+                        .child(message.clone()),
+                )
+                .child(div().mt(rems_from_px(4.)).child(controls::dialog_footer(
+                    cancel,
+                    h_flex().gap(rems_from_px(8.)).child(discard).child(save),
+                ))),
+        )
     });
 }
 

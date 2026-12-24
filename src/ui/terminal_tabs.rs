@@ -25,6 +25,7 @@ use crate::theme;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::controls::TabStop as _;
+use crate::ui::image_paste;
 use crate::ui::import_view::plural;
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
@@ -34,6 +35,7 @@ use crate::ui::sidebar::unseen_dot;
 use crate::ui::sudo_prompt::SudoOffer;
 use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
+use zeroize::Zeroizing;
 
 /// Also where the task and forward popovers start, just under it.
 pub(crate) const SESSION_HEADER_HEIGHT: f32 = 44.;
@@ -204,6 +206,9 @@ impl ServerSession {
                 TerminalEvent::FilesDropped(paths) => {
                     this.upload_dropped_files(&terminal, paths, cx)
                 }
+                TerminalEvent::ImagePasted(image) => {
+                    this.upload_pasted_image(&terminal, image.clone(), cx)
+                }
                 TerminalEvent::HiddenOutput => {
                     if this.unseen.note_output() {
                         cx.emit(ServerSessionEvent::UnseenOutput);
@@ -228,6 +233,15 @@ impl ServerSession {
             route.target.username.clone(),
             self.conn_info.display_name().to_string(),
         ))
+    }
+
+    /// The password the chip would offer, for the same hosts only.
+    pub(crate) fn saved_sudo_password(&self) -> Option<Zeroizing<String>> {
+        if !self.can_offer_password {
+            return None;
+        }
+        let route = self.route.lock().expect("route mutex");
+        fillable_password(&route.target.credential).map(|saved| Zeroizing::new(saved.to_string()))
     }
 
     /// The user pressed the chip or its shortcut at the `sudo` prompt.
@@ -278,6 +292,55 @@ impl ServerSession {
             })
             .collect();
         terminal.update(cx, |terminal, cx| terminal.type_paths(&typed, cx));
+    }
+
+    /// Upload an image pasted into a server shell, then type where it is.
+    fn upload_pasted_image(
+        &mut self,
+        terminal: &Entity<TerminalView>,
+        image: gpui::Image,
+        cx: &mut Context<Self>,
+    ) {
+        let browser = self.browser.as_ref().filter(|_| self.is_connected());
+        let Some(browser) = browser else {
+            cx.emit(ServerSessionEvent::Failed(
+                "Can't upload the image: SFTP is not open".to_string(),
+            ));
+            return;
+        };
+        tracing::info!(bytes = image.bytes.len(), "uploading a pasted image");
+        cx.emit(ServerSessionEvent::StatusChanged(
+            "Uploading the image\u{2026}".to_string(),
+        ));
+        let (sftp, home) = browser.read(cx).upload_home();
+        let upload = image_paste::upload(sftp, cx.background_executor().clone(), home, image);
+        let terminal = terminal.downgrade();
+        cx.spawn(async move |this, cx| {
+            let result = upload.await;
+            this.update(cx, |this, cx| {
+                let path = match result {
+                    Ok(path) => path,
+                    Err(e) => {
+                        tracing::warn!(?e, "a pasted image was not uploaded");
+                        cx.emit(ServerSessionEvent::Failed(format!(
+                            "Could not upload the image: {e}"
+                        )));
+                        return;
+                    }
+                };
+                cx.emit(ServerSessionEvent::StatusChanged(
+                    "Image uploaded".to_string(),
+                ));
+                let open = terminal.upgrade().filter(|t| this.terminals.contains(t));
+                let Some(terminal) = open.filter(|t| !t.read(cx).has_exited) else {
+                    return;
+                };
+                let typed = crate::ui::terminal_view::shell_quote(&path);
+                terminal.update(cx, |terminal, cx| terminal.type_paths(&[typed], cx));
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn is_server_terminal(&self, ix: usize, cx: &App) -> bool {
@@ -571,6 +634,7 @@ impl ServerSession {
             self.split = split_after_activate(self.split, self.active_terminal, new);
         }
         self.active_terminal = new;
+        self.tab_scroll.scroll_to_item(new);
         self.is_terminal_focus_pending = true;
     }
 
@@ -693,6 +757,7 @@ impl ServerSession {
         }
         self.split = split_after_activate(self.split, self.active_terminal, ix);
         self.active_terminal = ix;
+        self.tab_scroll.scroll_to_item(ix);
         self.is_terminal_focus_pending = true;
         cx.notify();
     }
@@ -1199,6 +1264,7 @@ impl ServerSession {
             .id("terminal-tab-strip")
             .min_w_0()
             .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .gap(rems_from_px(2.))
             .items_center();
         for ix in 0..self.terminals.len() {

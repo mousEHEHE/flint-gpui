@@ -12,9 +12,12 @@ use crate::ui::sftp_browser::SftpBrowser;
 pub enum SyncState {
     Idle,
     Uploading,
-    Synced { at: SystemTime },
+    Synced {
+        at: SystemTime,
+    },
     Conflict,
-    Error,
+    /// Why the last upload failed.
+    Error(String),
 }
 
 impl SyncState {
@@ -38,6 +41,8 @@ pub struct FileEditSession {
     /// Set when on_file_changed fires while an upload is already in progress.
     /// Cleared and re-triggers after the in-flight upload completes.
     pub pending_resync: bool,
+    /// Read as root, so only root may write it back.
+    pub is_root: bool,
     _watcher: notify::RecommendedWatcher,
     _bridge_task: Task<()>,
 }
@@ -78,7 +83,7 @@ impl FileEditSession {
                 if let Some(t) = last_change {
                     if t.elapsed() >= Duration::from_millis(500) {
                         this.update(cx, |browser, cx| {
-                            browser.on_file_changed(local.clone(), cx);
+                            browser.on_disk_change(local.clone(), cx);
                         })
                         .ok();
                         last_change = None;
@@ -97,6 +102,7 @@ impl FileEditSession {
             last_synced_local_mtime: None,
             sync_state: SyncState::Idle,
             pending_resync: false,
+            is_root: false,
             _watcher: watcher,
             _bridge_task: bridge_task,
         })

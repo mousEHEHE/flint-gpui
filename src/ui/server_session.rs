@@ -6,11 +6,13 @@ use std::time::{Duration, Instant};
 use crate::connection::{Connection, ForwardKind, ForwardSpec};
 use crate::file_associations::SharedFileAssociations;
 use crate::preferences::{Preferences, TerminalPosition};
+use crate::root_sftp::RootSftpError;
 use crate::shell::ShellHandle;
 use crate::ssh::{
     AuthCredential, AuthError, AuthPromptField, CancelFlag, ForwardState, SftpHandle,
     SshConnection, SshConnectionEvent, SshRoute, TransferOutcome,
 };
+use crate::terminal_folder::ShellFolder;
 use crate::theme as flint_theme;
 use crate::ui::peer_link::{Link, PeerLink};
 use crate::ui::rems_from_px;
@@ -83,6 +85,8 @@ pub struct TransferTask {
     pub total: u64,
     /// Waits for a free transfer slot; no bytes move yet.
     pub is_queued: bool,
+    /// Stopped by the user, to go on later. Stays among the running ones.
+    pub is_paused: bool,
     pub started: Instant,
     /// Recent progress ticks, for the live speed and the time left.
     pub rate: TransferRate,
@@ -190,6 +194,11 @@ pub enum ServerSessionEvent {
     },
     /// Remote OS auto-detected after connect (e.g. "Ubuntu 22.04").
     OsDetected(String),
+    /// Sudo wants a password for the files as root, and none is saved that may
+    /// be used, or `error` says what was wrong with the last one.
+    SudoPasswordNeeded {
+        error: Option<String>,
+    },
     /// Run this vault snippet in the session's terminal.
     RunSnippet(uuid::Uuid),
     /// The user (or `~/.ssh/known_hosts`) trusted this host key fingerprint.
@@ -457,6 +466,33 @@ pub(crate) fn failure_message(error: &AuthError, hop: &HopIdentity) -> String {
         format!("Jump host {}: {reason}", hop.name)
     } else {
         reason
+    }
+}
+
+/// The path to open for what a shell told, or why there is none.
+fn terminal_folder_path(
+    folder: ShellFolder,
+    username: &str,
+    home: Option<&str>,
+) -> Result<String, String> {
+    match folder {
+        ShellFolder::Path(path) => Ok(path),
+        ShellFolder::InHome { user, rest } if user == username => match home {
+            Some(home) => Ok(format!("{}{rest}", home.trim_end_matches('/'))),
+            None => Err("The home folder on this host is not known yet".to_string()),
+        }
+        .map(|path| {
+            if path.is_empty() {
+                "/".to_string()
+            } else {
+                path
+            }
+        }),
+        ShellFolder::InHome { user, .. } => Err(format!(
+            "The terminal is in the home folder of {user}, and only the shell knows where that is"
+        )),
+        ShellFolder::OtherHost(host) => Err(format!("The terminal is on another host now: {host}")),
+        ShellFolder::Unknown => Err("The shell has not told its folder".to_string()),
     }
 }
 
@@ -785,6 +821,7 @@ pub struct ServerSession {
     pub(crate) terminals: Vec<Entity<TerminalView>>,
     /// Index into `terminals` of the tab on screen.
     pub(crate) active_terminal: usize,
+    pub(crate) tab_scroll: gpui::ScrollHandle,
     /// The tab being renamed and its name field.
     pub(crate) tab_rename: Option<(Entity<TerminalView>, Entity<InputState>)>,
     /// The terminal tab whose right-click menu is open, and where.
@@ -814,6 +851,9 @@ pub struct ServerSession {
     /// Whether the terminals may offer the saved login password to `sudo`.
     /// Off for a team host: its password is not the user's own.
     pub(crate) can_offer_password: bool,
+    is_opening_root: bool,
+    /// Where the login user's `~` is, known once SFTP is open.
+    home_dir: Option<String>,
     /// `Some(attempt)` while an automatic reconnect is in flight (drives the
     /// "Reconnecting" banner). `None` once connected or permanently given up.
     pub reconnecting: Option<u32>,
@@ -1060,6 +1100,7 @@ impl ServerSession {
             browser: None,
             terminals: Vec::new(),
             active_terminal: 0,
+            tab_scroll: gpui::ScrollHandle::new(),
             tab_rename: None,
             tab_menu: None,
             is_terminal_focus_pending: false,
@@ -1072,6 +1113,8 @@ impl ServerSession {
             is_saving_password: true,
             passwords_to_save: Vec::new(),
             can_offer_password: false,
+            is_opening_root: false,
+            home_dir: None,
             reconnecting: None,
             host_key_prompt: None,
             auth_prompt: None,
@@ -1149,6 +1192,7 @@ impl ServerSession {
             browser: None,
             terminals: Vec::new(),
             active_terminal: 0,
+            tab_scroll: gpui::ScrollHandle::new(),
             tab_rename: None,
             tab_menu: None,
             is_terminal_focus_pending: true,
@@ -1161,6 +1205,8 @@ impl ServerSession {
             is_saving_password: false,
             passwords_to_save: Vec::new(),
             can_offer_password: false,
+            is_opening_root: false,
+            home_dir: None,
             reconnecting: None,
             host_key_prompt: None,
             auth_prompt: None,
@@ -1304,6 +1350,85 @@ impl ServerSession {
         .detach();
     }
 
+    /// Show the folder of the server terminal in front in the session's pane.
+    pub(crate) fn go_to_terminal_folder(&mut self, cx: &mut Context<Self>) {
+        let folder = match self.server_terminal(cx).filter(|_| !self.is_local) {
+            Some(terminal) => terminal.read(cx).shell.folder(),
+            None => {
+                cx.emit(ServerSessionEvent::Failed(
+                    "No terminal in this session".to_string(),
+                ));
+                return;
+            }
+        };
+        let home = self.home_dir.as_deref();
+        match terminal_folder_path(folder, &self.conn_info.username, home) {
+            Ok(path) => {
+                if let Some(browser) = self.browser.clone() {
+                    browser.update(cx, |browser, cx| browser.open_session_folder(path, cx));
+                }
+                // Without a browser it shows why there are no files.
+                self.show_file_panes(cx);
+            }
+            Err(reason) => cx.emit(ServerSessionEvent::Failed(reason)),
+        }
+    }
+
+    /// Switch the session's file pane to root. `typed` is what the user gave in
+    /// the dialog; without it sudo is tried with no password, then with the saved
+    /// one where a `sudo` prompt in the terminal would offer it.
+    pub(crate) fn open_as_root(
+        &mut self,
+        typed: Option<Zeroizing<String>>,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(conn), Some(browser)) = (self.connection.clone(), self.browser.clone()) else {
+            return;
+        };
+        if self.is_opening_root || !self.is_connected() {
+            return;
+        }
+        if let Some(reason) = browser.read(cx).user_switch_refusal() {
+            cx.emit(ServerSessionEvent::Failed(reason));
+            return;
+        }
+        self.is_opening_root = true;
+        cx.emit(ServerSessionEvent::StatusChanged(
+            "Opening files as root\u{2026}".to_string(),
+        ));
+        let saved = self.saved_sudo_password().filter(|_| typed.is_none());
+        cx.spawn(async move |this, cx| {
+            let mut opened = conn
+                .open_root_sftp(typed.as_deref().map(String::as_str))
+                .await;
+            let mut error = "Wrong password.";
+            if let (Err(RootSftpError::PasswordNeeded), Some(saved)) = (&opened, saved) {
+                opened = conn.open_root_sftp(Some(saved.as_str())).await;
+                error = "Sudo did not take the saved password.";
+            }
+            this.update(cx, |session, cx| {
+                session.is_opening_root = false;
+                // A reconnect starts as the normal user.
+                if session.browser.as_ref() != Some(&browser) {
+                    return;
+                }
+                match opened {
+                    Ok(root) => browser.update(cx, |browser, cx| browser.become_root(root, cx)),
+                    Err(RootSftpError::PasswordNeeded) => {
+                        cx.emit(ServerSessionEvent::SudoPasswordNeeded { error: None })
+                    }
+                    Err(RootSftpError::WrongPassword) => {
+                        let error = Some(error.to_string());
+                        cx.emit(ServerSessionEvent::SudoPasswordNeeded { error })
+                    }
+                    Err(error) => cx.emit(ServerSessionEvent::Failed(error.to_string())),
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// The session never connected and is showing the "could not connect" card.
     pub fn has_connect_failure(&self) -> bool {
         self.connect_failure.is_some()
@@ -1319,7 +1444,12 @@ impl ServerSession {
 
     /// Move a transfer from the running list to the history. Does nothing for
     /// an id that is not running, so a second report is harmless.
-    fn finish_transfer(&mut self, id: u64, outcome: TransferOutcome, cx: &mut Context<Self>) {
+    pub(crate) fn finish_transfer(
+        &mut self,
+        id: u64,
+        outcome: TransferOutcome,
+        cx: &mut Context<Self>,
+    ) {
         let Some(pos) = self.transfers.iter().position(|t| t.id == id) else {
             return;
         };
@@ -1342,13 +1472,27 @@ impl ServerSession {
             outcome,
         });
         self.transfer_history.insert(0, task);
-        self.transfer_history.truncate(HISTORY_CAP);
+        let cap = HISTORY_CAP.min(self.transfer_history.len());
+        let dropped = self.transfer_history.split_off(cap);
+        self.forget_transfers(&dropped, cx);
         self.end_batch_if_idle(cx);
         cx.notify();
     }
 
+    /// Their rows are gone, so nothing can resume them.
+    pub(crate) fn forget_transfers(&self, tasks: &[TransferTask], cx: &mut Context<Self>) {
+        let ids: Vec<u64> = tasks.iter().map(|task| task.id).collect();
+        if let Some(browser) = self.browser.as_ref().filter(|_| !ids.is_empty()) {
+            browser.update(cx, |browser, cx| browser.forget_stopped(&ids, cx));
+        }
+    }
+
+    fn has_running_transfer(&self) -> bool {
+        self.transfers.iter().any(|t| !t.is_paused)
+    }
+
     fn end_batch_if_idle(&mut self, cx: &mut Context<Self>) {
-        if !self.transfers.is_empty() || self.transfer_batch.is_empty() {
+        if self.has_running_transfer() || self.transfer_batch.is_empty() {
             return;
         }
         let batch = std::mem::take(&mut self.transfer_batch);
@@ -1360,7 +1504,7 @@ impl ServerSession {
     /// is told as well, so nothing new starts on that connection.
     fn fail_open_transfers(&mut self, reason: &str, cx: &mut Context<Self>) {
         if let Some(browser) = &self.browser {
-            browser.update(cx, |browser, _| browser.session_ended());
+            browser.update(cx, |browser, cx| browser.session_ended(cx));
         }
         self.fail_session_transfers(reason, cx);
     }
@@ -1369,7 +1513,7 @@ impl ServerSession {
         let ids: Vec<u64> = self
             .transfers
             .iter()
-            .filter(|t| t.uses_session)
+            .filter(|t| t.uses_session && !t.is_paused)
             .map(|t| t.id)
             .collect();
         if ids.is_empty() {
@@ -1382,10 +1526,10 @@ impl ServerSession {
             reason,
             "connection ended with transfers still running",
         );
-        for task in self.transfers.iter().filter(|t| t.uses_session) {
-            task.request_cancel();
-        }
         for id in ids {
+            if let Some(task) = self.transfers.iter().find(|t| t.id == id) {
+                task.request_cancel();
+            }
             self.finish_transfer(id, TransferOutcome::Failed(reason.to_string()), cx);
         }
     }
@@ -1433,6 +1577,7 @@ impl ServerSession {
         home_dir: String,
         cx: &mut Context<Self>,
     ) {
+        self.home_dir = Some(home_dir.clone());
         let conn_info = self.conn_info.clone();
         let file_associations = self.file_associations.clone();
         // On a reconnect, carry over the folders the old
@@ -1458,6 +1603,10 @@ impl ServerSession {
             .as_ref()
             .map(|old| old.update(cx, |old, _| old.take_open_files()))
             .unwrap_or_default();
+        let editor = self
+            .browser
+            .as_ref()
+            .and_then(|old| old.update(cx, |old, _| old.take_editor()));
         let browser = cx.new(|cx| {
             SftpBrowser::new(
                 conn_info,
@@ -1502,6 +1651,8 @@ impl ServerSession {
             BrowserEvent::CdTerminalHere(path) => {
                 this.cd_terminal_to(path, cx);
             }
+            BrowserEvent::TerminalFolderRequested => this.go_to_terminal_folder(cx),
+            BrowserEvent::OpenAsRootRequested => this.open_as_root(None, cx),
             BrowserEvent::EditInTerminal(path) => {
                 this.edit_in_terminal(path.clone(), cx);
             }
@@ -1534,6 +1685,7 @@ impl ServerSession {
                     done: 0,
                     total: 0,
                     is_queued: false,
+                    is_paused: false,
                     started: Instant::now(),
                     rate: TransferRate::default(),
                     outcome: None,
@@ -1564,6 +1716,15 @@ impl ServerSession {
                     cx.notify();
                 }
             }
+            BrowserEvent::TransferPaused { id } => {
+                if let Some(t) = this.transfers.iter_mut().find(|t| t.id == *id) {
+                    t.is_paused = true;
+                    t.is_queued = false;
+                    t.rate.reset();
+                    this.end_batch_if_idle(cx);
+                    cx.notify();
+                }
+            }
             BrowserEvent::TransferFinished { id, outcome } => {
                 this.finish_transfer(*id, outcome.clone(), cx);
             }
@@ -1578,8 +1739,15 @@ impl ServerSession {
             }
         })
         .detach();
+        let old_browser = self.browser.clone();
         browser.update(cx, |browser, cx| {
             browser.adopt_open_files(open_files, cx);
+            if let Some(editor) = editor {
+                browser.adopt_editor(editor, cx);
+            }
+            if let Some(old) = old_browser {
+                old.update(cx, |old, _| browser.adopt_stopped_transfers(old));
+            }
         });
         self.browser = Some(browser);
         self.restore_peer(left_server, cx);
@@ -1610,7 +1778,7 @@ impl ServerSession {
             self.connect_failure = Some(failure);
         } else {
             let preserved = match &self.browser {
-                Some(browser) => browser.update(cx, |b, _| b.cleanup_on_disconnect()),
+                Some(browser) => browser.update(cx, |b, cx| b.cleanup_on_disconnect(cx)),
                 None => PreservedFiles {
                     count: 0,
                     cache_root: PathBuf::new(),
@@ -2063,6 +2231,40 @@ impl ServerSession {
         true
     }
 
+    /// The file in the built-in editor, when it has text that is not saved.
+    pub fn unsaved_file(&self, cx: &App) -> Option<String> {
+        let editor = self.browser.as_ref()?.read(cx).editor()?.read(cx);
+        editor.is_changed(cx).then(|| editor.name().to_string())
+    }
+
+    /// False when the text could not be written; the editor says why.
+    pub fn save_editor(&self, cx: &mut App) -> bool {
+        let editor = self.browser.as_ref().and_then(|b| b.read(cx).editor());
+        match editor.cloned() {
+            Some(editor) => editor.update(cx, |editor, cx| editor.save(cx)),
+            None => true,
+        }
+    }
+
+    pub fn is_editor_file_sent(&self, cx: &App) -> Option<bool> {
+        self.browser.as_ref().map_or(Some(true), |browser| {
+            browser.read(cx).is_editor_file_sent(cx)
+        })
+    }
+
+    /// Drop the editor with its unsaved text.
+    pub fn discard_editor(&self, cx: &mut App) {
+        if let Some(browser) = &self.browser {
+            browser.update(cx, |browser, cx| browser.close_editor(cx));
+        }
+    }
+
+    pub fn rescue_editor(&self, cx: &mut App) {
+        if let Some(browser) = &self.browser {
+            browser.update(cx, |browser, cx| browser.rescue_editor(cx));
+        }
+    }
+
     /// Edited files that were not uploaded to the host.
     pub fn unsent_edits(&self, cx: &App) -> usize {
         self.browser
@@ -2084,9 +2286,16 @@ impl ServerSession {
         })
     }
 
+    /// The app quits: nothing else removes the part files of transfers.
+    pub(crate) fn remove_part_files(&self, cx: &mut Context<Self>) {
+        if let Some(browser) = &self.browser {
+            browser.update(cx, |browser, _| browser.forget_transfers());
+        }
+    }
+
     pub fn cleanup_before_close(&mut self, cx: &mut Context<Self>) {
         if let Some(browser) = &self.browser {
-            let preserved = browser.update(cx, |b, _| b.cleanup_on_disconnect());
+            let preserved = browser.update(cx, |b, cx| b.cleanup_on_disconnect(cx));
             if preserved.count > 0 {
                 tracing::info!(
                     count = preserved.count,
@@ -2100,7 +2309,7 @@ impl ServerSession {
     /// Spawn a 1 s repaint loop so elapsed-time labels advance while transfers
     /// are active. Self-terminates once nothing remains.
     fn ensure_tick(&mut self, cx: &mut Context<Self>) {
-        if self.ticking || self.transfers.is_empty() {
+        if self.ticking || !self.has_running_transfer() {
             return;
         }
         self.ticking = true;
@@ -2110,7 +2319,7 @@ impl ServerSession {
                 .await;
             let keep_going = this
                 .update(cx, |s, cx| {
-                    if s.transfers.is_empty() {
+                    if !s.has_running_transfer() {
                         s.ticking = false;
                         false
                     } else {
@@ -3125,6 +3334,30 @@ impl Render for ServerSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_terminal_folder_is_a_path_or_a_reason() {
+        let path = |folder, home| terminal_folder_path(folder, "bob", home);
+        let in_home = |user: &str, rest: &str| ShellFolder::InHome {
+            user: user.into(),
+            rest: rest.into(),
+        };
+        let home = Some("/home/bob");
+        let ok = |text: &str| Ok(text.to_string());
+        assert_eq!(path(ShellFolder::Path("/etc".into()), None), ok("/etc"));
+        assert_eq!(path(in_home("bob", ""), home), ok("/home/bob"));
+        assert_eq!(path(in_home("bob", "/a b"), home), ok("/home/bob/a b"));
+        assert_eq!(path(in_home("bob", "/x"), Some("/")), ok("/x"));
+        assert_eq!(path(in_home("bob", ""), Some("/")), ok("/"));
+        assert!(path(in_home("bob", ""), None).is_err());
+        // After `sudo -i` the tilde is another folder.
+        assert!(path(in_home("root", "/x"), home)
+            .unwrap_err()
+            .contains("root"));
+        let other = path(ShellFolder::OtherHost("db".into()), home);
+        assert!(other.unwrap_err().contains("db"));
+        assert!(path(ShellFolder::Unknown, home).is_err());
+    }
 
     #[test]
     fn unseen_output_counts_only_while_hidden_and_clears_on_show() {

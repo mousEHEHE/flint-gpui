@@ -32,13 +32,16 @@ For Linux and Intel Mac you need to build it yourself for now.
 - New ed25519 keys made in the app, in the same format `ssh-keygen` writes.
 - Add a key to a host's `authorized_keys` from Settings, over the sign-in the host already has.
 - Port forwarding: local, remote and dynamic.
-- Docker and Podman containers, open ports and tmux sessions of a server, in the Tools tab of the side panel. A port can be forwarded with one click.
+- Docker and Podman containers, systemd services with their logs, processes, open ports and tmux sessions of a server, in the Tools tab of the side panel. A port can be forwarded with one click.
 - Terminal with tabs and search. It can suggest commands from shell history of the server.
 - Two terminals side by side: Cmd+D (Ctrl+Shift+D on Windows and Linux), again to join them.
 - A terminal on your own computer too (macOS and Linux): Option+Cmd+T, or "Local terminal" in the command palette.
 - A local terminal next to a server's, in the same tab: Shift+Cmd+D (Ctrl+Alt+Shift+D on Linux), or the laptop button by the terminal tabs.
 - Powerline and Nerd Font icons in prompts and status bars (starship, Zellij, tmux) show without installing a font.
 - Two-panel file manager, local and remote, or two servers. Drag and drop works.
+- Pause and resume an upload or download, also after a lost connection.
+- Files as root over `sudo`, when the host has `sftp-server`.
+- Go to the terminal's folder in the file pane, when the shell tells it (OSC 7 or the window title).
 - Open a remote file in your local editor, it uploads back when you save (macOS and Windows).
 - Snippets.
 - Import from `~/.ssh/config`, and from PuTTY on Windows with its `.ppk` keys. A `.ppk` key can also be added in Settings.
@@ -83,7 +86,7 @@ sudo apt install build-essential clang cmake pkg-config \
 - No X11 forwarding.
 - No local terminal on Windows yet.
 - The vault does not lock by itself, only when you lock it.
-- A stopped file transfer starts from the beginning.
+- A paused file transfer does not survive closing its tab or the app.
 - Linux build is almost not tested.
 - Nobody did a security audit of it.
 

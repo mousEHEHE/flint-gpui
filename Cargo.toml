@@ -21,7 +21,24 @@ flint-core = { path = "../flint-core" }
 
 gpui = { package = "gpui-pre", version = "=0.3.9" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.9", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
-gpui-component = "=0.7.3"
+# Colours in the file preview and editor, one grammar per language.
+gpui-component = { version = "=0.7.3", features = [
+    "tree-sitter-bash",
+    "tree-sitter-yaml",
+    "tree-sitter-toml",
+    "tree-sitter-python",
+    "tree-sitter-javascript",
+    "tree-sitter-typescript",
+    "tree-sitter-go",
+    "tree-sitter-rust",
+    "tree-sitter-sql",
+    "tree-sitter-markdown",
+    "tree-sitter-html",
+    "tree-sitter-css",
+    "tree-sitter-php",
+    "tree-sitter-make",
+    "tree-sitter-diff",
+] }
 gpui-kit-assets = "=0.7.3"
 
 rust-embed = { version = "8", features = ["include-exclude"] }
