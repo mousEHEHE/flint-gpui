@@ -1,0 +1,47 @@
+# 0.3.0
+
+Servidor
+- Docker e Podman: Status, logs, shell e reinício no painel do servidor
+- Serviços: Unidades do systemd com as falhas no topo, journal em uma aba
+- Processos: CPU e memória ao vivo, busca, encerramento de processos
+- Portas abertas: O que escuta, o que a rede alcança, encaminhamento em um clique
+- tmux: Suas sessões, e hosts que sempre abrem em uma
+
+Terminal
+- Grade: Até 16 terminais em uma tela, digite em vários de uma vez
+- Marcas de comando: Pule de comando em comando, copie a saída de um só
+- Snippets pedem valores: O flint mostra o comando pronto antes de executá-lo
+- Imagens coladas: A imagem vai para o servidor e o caminho para o terminal
+
+Arquivos
+- Editor: Altere um arquivo no servidor sem baixá-lo
+- Trabalhe como root: Abra e salve arquivos do sistema via sudo
+- Pausar e retomar: Transferências continuam após uma conexão perdida
+
+Segurança
+- Códigos de uso único: O flint preenche o código TOTP quando o host pede
+- Cores de host: Marque a produção em vermelho e veja em todos os terminais
+- Lixeira: Hosts excluídos podem ser restaurados por 30 dias
+- Bloqueio automático: O cofre pode bloquear quando você se ausenta ou o computador dorme
+
+Também há novidades
+- Agentes de IA: O Claude Code pode usar os hosts que você permitir, via `flint mcp`
+- Importação: MobaXterm, Xshell, SecureCRT e CSV
+- Interface em dez idiomas
+
+Correções
+- Downloads acima de 1 GB não derrubam mais a conexão
+- Colar texto longo em um terminal local não o trava mais
+- Letras como й e ё e emojis combinados permanecem inteiros
+
+# 0.2.8
+
+Novidades
+- As configurações têm um novo layout
+- Pastas se expandem na barra lateral
+- Os menus funcionam pelo teclado
+- Temas podem ser importados e compartilhados
+
+Correções
+- As sessões se reconectam após o repouso
+- Arquivos locais excluídos vão para o Lixo

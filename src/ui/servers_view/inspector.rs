@@ -10,8 +10,10 @@ use super::{
     address_line, host_name, key_chip, online_dot, quiet_icon_button, seam_line, tag_chip,
     HostScope, ServersView, ServersViewEvent,
 };
+use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
+use crate::trn;
 use crate::ui::controls::TabStop as _;
 use crate::ui::host_icon::{host_glyph, host_icon};
 use crate::ui::server_form::{FormEvent, ServerFormView};
@@ -54,9 +56,9 @@ impl ServersView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let title = if form.read(cx).is_edit() {
-            "Edit host"
+            tr("Edit host")
         } else {
-            "New host"
+            tr("New host")
         };
         // Covering the list, the pane also holds what the list's title row did.
         let leading = (is_covering && !Preferences::is_sidebar_shown(cx)).then(|| {
@@ -90,7 +92,7 @@ impl ServersView {
                     .child(title),
             )
             .child(
-                quiet_icon_button("form-close", "icons/x.svg", "Close").on_click(
+                quiet_icon_button("form-close", "icons/x.svg", tr("Close")).on_click(
                     move |_, _, cx| close_form.update(cx, |_, cx| cx.emit(FormEvent::Cancelled)),
                 ),
             )
@@ -156,7 +158,7 @@ impl ServersView {
                 .flex_none()
                 .gap(gpui::px(2.))
                 .child(
-                    quiet_icon_button("inspector-edit", "icons/pen-line.svg", "Edit").on_click(
+                    quiet_icon_button("inspector-edit", "icons/pen-line.svg", tr("Edit")).on_click(
                         cx.listener(move |_, _, _, cx| {
                             cx.emit(ServersViewEvent::EditServerRequested(id))
                         }),
@@ -189,10 +191,14 @@ impl ServersView {
             )
             .children(controls)
             .child(
-                quiet_icon_button("hide-inspector", "icons/panel-right.svg", "Hide details")
-                    .on_click(|_, _, cx| {
-                        Preferences::update(cx, |prefs| prefs.is_inspector_shown = false)
-                    }),
+                quiet_icon_button(
+                    "hide-inspector",
+                    "icons/panel-right.svg",
+                    tr("Hide details"),
+                )
+                .on_click(|_, _, cx| {
+                    Preferences::update(cx, |prefs| prefs.is_inspector_shown = false)
+                }),
             )
             .children(window_controls)
     }
@@ -200,12 +206,12 @@ impl ServersView {
     fn inspector_empty(&self, cx: &mut Context<Self>) -> Div {
         let (title, hint): (SharedString, &str) = match self.selected.len() {
             0 => (
-                "No host selected".into(),
-                "Pick a host to see its details. Double-click it or press Enter to connect.",
+                tr("No host selected").into(),
+                tr("Pick a host to see its details. Double-click it or press Enter to connect."),
             ),
             count => (
-                format!("{count} hosts selected").into(),
-                "Move or delete them together from the bar above the list.",
+                trn!(count, "{count} host selected", "{count} hosts selected").into(),
+                tr("Move or delete them together from the bar above the list."),
             ),
         };
         v_flex()
@@ -260,13 +266,13 @@ impl ServersView {
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(flint_theme::status_online())
                         .child(online_dot())
-                        .child("Connected"),
+                        .child(tr("Connected")),
                 )
             })
             .child(self.inspector_actions(&summary, cx))
             .child(self.connection_section(&summary, auth, cx))
             .when_some(notes, |el, notes| {
-                el.child(section_label("Notes")).child(
+                el.child(section_label(tr("Notes"))).child(
                     div()
                         .text_size(rems_from_px(12.5))
                         .text_color(cx.theme().foreground)
@@ -274,7 +280,7 @@ impl ServersView {
                 )
             })
             .when(!snippets.is_empty(), |el| {
-                el.child(section_label("Snippets"))
+                el.child(section_label(tr("Snippets")))
                     .children(snippets.iter().map(|snippet| {
                         let first_line = snippet
                             .script
@@ -365,8 +371,10 @@ impl ServersView {
                                     .cursor_pointer()
                                     .hover(|s| s.bg(flint_theme::element_hover()))
                                     .tooltip(|window, cx| {
-                                        gpui_component::tooltip::Tooltip::new("Copy SSH command")
-                                            .build(window, cx)
+                                        gpui_component::tooltip::Tooltip::new(tr(
+                                            "Copy SSH command",
+                                        ))
+                                        .build(window, cx)
                                     })
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.copy_ssh_command(id, cx)
@@ -420,7 +428,7 @@ impl ServersView {
                             .size(rems_from_px(14.))
                             .text_color(ink),
                     )
-                    .child(div().flex_1().child("Open terminal"))
+                    .child(div().flex_1().child(tr("Open terminal")))
                     .child(key_chip("\u{21B5}", ink.opacity(0.08), ink.opacity(0.55)))
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(ServersViewEvent::OpenServer(open_entry.clone()))
@@ -450,7 +458,7 @@ impl ServersView {
                             .size(rems_from_px(14.))
                             .text_color(flint_theme::muted_gray()),
                     )
-                    .child("Files")
+                    .child(tr("Files"))
                     .on_click(
                         cx.listener(move |_, _, _, cx| cx.emit(ServersViewEvent::OpenInSplit(id))),
                     ),
@@ -515,32 +523,32 @@ impl ServersView {
 
         v_flex()
             .text_color(fg)
-            .child(section_label("Connection"))
+            .child(section_label(tr("Connection")))
             .child(info_row(
-                "Address",
+                tr("Address"),
                 mono(crate::ui::bracket_ipv6(&summary.host)),
             ))
-            .child(info_row("Port", mono(summary.port.to_string())))
+            .child(info_row(tr("Port"), mono(summary.port.to_string())))
             .when(!summary.username.is_empty(), |el| {
-                el.child(info_row("User", mono(summary.username.clone())))
+                el.child(info_row(tr("User"), mono(summary.username.clone())))
             })
-            .children(auth.map(|auth| info_row("Auth", plain(auth))))
-            .children(group_link.map(|link| info_row("Group", link)))
-            .children(tags.map(|tags| info_row("Tags", tags)))
-            .children(os.map(|os| info_row("OS", os)))
+            .children(auth.map(|auth| info_row(tr("Auth"), plain(auth))))
+            .children(group_link.map(|link| info_row(tr("Group"), link)))
+            .children(tags.map(|tags| info_row(tr("Tags"), tags)))
+            .children(os.map(|os| info_row(tr("OS"), os)))
             .children(
                 summary
                     .team_name
                     .clone()
-                    .map(|team| info_row("Team", plain(team.into()))),
+                    .map(|team| info_row(tr("Team"), plain(team.into()))),
             )
     }
 
     /// How the host signs in, by name only: never a secret.
     fn auth_label(&self, entry: &ServerEntry, cx: &Context<Self>) -> SharedString {
         match &entry.auth {
-            AuthMethod::Password(_) => "Password".into(),
-            AuthMethod::Agent => "SSH agent".into(),
+            AuthMethod::Password(_) => tr("Password").into(),
+            AuthMethod::Agent => tr("SSH agent").into(),
             AuthMethod::PrivateKey { key_id } => self.key_label(*key_id, cx),
         }
     }
@@ -553,7 +561,7 @@ impl ServersView {
         });
         match key {
             Some((name, key_type)) => format!("{key_type} \u{00B7} {name}").into(),
-            None => "Key".into(),
+            None => tr("Key").into(),
         }
     }
 }

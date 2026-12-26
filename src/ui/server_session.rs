@@ -4,7 +4,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::connection::{Connection, ForwardKind, ForwardSpec};
+use crate::core_errors::tr_error;
 use crate::file_associations::SharedFileAssociations;
+use crate::i18n::tr;
 use crate::preferences::{Preferences, TerminalPosition};
 use crate::root_sftp::RootSftpError;
 use crate::shell::ShellHandle;
@@ -15,6 +17,7 @@ use crate::ssh::{
 use crate::terminal_folder::ShellFolder;
 use crate::theme as flint_theme;
 use crate::tmux::{session_name, TmuxPane};
+use crate::ui::controls::{self, TrPlaceholder as _};
 use crate::ui::peer_link::{Link, PeerLink};
 use crate::ui::rems_from_px;
 use crate::ui::server_panel::{ServerPanel, ServerPanelEvent};
@@ -27,7 +30,8 @@ use crate::ui::terminal_view::TerminalView;
 use crate::ui::tmux_tabs::{self, TmuxSessions, TmuxTab};
 use crate::ui::transfer_rate::TransferRate;
 use crate::ui::VaultState;
-use crate::ui::{float_chrome, resize_edge, ResizeEdge};
+use crate::ui::{bracket_ipv6, float_chrome, resize_edge, ResizeEdge};
+use crate::{key, trf, trn};
 use gpui::prelude::*;
 use gpui::{
     div, px, AnyElement, App, AsyncApp, BackgroundExecutor, ClipboardItem, Context, Div,
@@ -41,6 +45,7 @@ use gpui_component::{
     input::{Input, InputEvent, InputState},
     resizable::{h_resizable, resizable_panel, v_resizable, ResizableState},
     spinner::Spinner,
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
 };
 use zeroize::Zeroizing;
@@ -201,6 +206,10 @@ pub enum ServerSessionEvent {
     SudoPasswordNeeded {
         error: Option<String>,
     },
+    /// The user leaves root, and these edited files could not be saved on the host.
+    LeaveRootQuestion {
+        failed: Vec<String>,
+    },
     /// Run this vault snippet in the session's terminal.
     RunSnippet(uuid::Uuid),
     /// The user (or `~/.ssh/known_hosts`) trusted this host key fingerprint.
@@ -238,8 +247,27 @@ pub(crate) struct HopIdentity {
     /// Display label, falling back to the address when the label is empty.
     pub(crate) name: String,
     pub(crate) host: String,
+    pub(crate) port: u16,
     pub(crate) username: String,
     pub(crate) is_jump: bool,
+}
+
+impl HopIdentity {
+    /// The name the user gave it, and the address with the port.
+    fn name_and_address(&self) -> String {
+        let address = format!("{}:{}", bracket_ipv6(&self.host), self.port);
+        if self.is_jump {
+            trf!(
+                "jump host {name} ({host})",
+                name = self.name,
+                host = address
+            )
+        } else if self.name == self.host {
+            address
+        } else {
+            format!("{} ({address})", self.name)
+        }
+    }
 }
 
 /// A host-key decision waiting on the user. The SSH handshake is parked until
@@ -385,7 +413,8 @@ type SessionSftp = Result<(SftpHandle, Option<SftpHandle>, String), String>;
 
 async fn open_session_sftp(conn: &SshConnection) -> SessionSftp {
     let (primary, prefetch) = futures::join!(conn.open_sftp(), conn.open_sftp());
-    let (primary, home_dir) = primary.map_err(|e| format!("Could not open SFTP: {e}"))?;
+    let (primary, home_dir) =
+        primary.map_err(|e| trf!("Could not open SFTP: {error}", error = tr_error(&e)))?;
     let prefetch = match prefetch {
         Ok((handle, _)) => Some(handle),
         Err(e) => {
@@ -446,10 +475,10 @@ enum SessionOutcome {
     Gone,
 }
 
-pub(crate) const CONNECTION_CLOSED: &str = "The host closed the connection.";
-const STOPPED_BY_USER: &str = "You stopped reconnecting.";
+pub(crate) const CONNECTION_CLOSED: &str = key!("The host closed the connection.");
+const STOPPED_BY_USER: &str = key!("You stopped reconnecting.");
 
-fn capitalize_first(text: &str) -> String {
+pub(crate) fn capitalize_first(text: &str) -> String {
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
@@ -485,7 +514,7 @@ fn terminal_folder_path(
         ShellFolder::Path(path) => Ok(path),
         ShellFolder::InHome { user, rest } if user == username => match home {
             Some(home) => Ok(format!("{}{rest}", home.trim_end_matches('/'))),
-            None => Err("The home folder on this host is not known yet".to_string()),
+            None => Err(tr("The home folder on this host is not known yet").to_string()),
         }
         .map(|path| {
             if path.is_empty() {
@@ -494,21 +523,48 @@ fn terminal_folder_path(
                 path
             }
         }),
-        ShellFolder::InHome { user, .. } => Err(format!(
-            "The terminal is in the home folder of {user}, and only the shell knows where that is"
+        ShellFolder::InHome { user, .. } => Err(trf!(
+            "The terminal is in the home folder of {user}, and only the shell knows where that is",
+            user = user
         )),
-        ShellFolder::OtherHost(host) => Err(format!("The terminal is on another host now: {host}")),
-        ShellFolder::Unknown => Err("The shell has not told its folder".to_string()),
+        ShellFolder::OtherHost(host) => Err(trf!(
+            "The terminal is on another host now: {host}",
+            host = host
+        )),
+        ShellFolder::Unknown => Err(tr("The shell has not told its folder").to_string()),
     }
 }
 
 fn tmux_folder(pane: Option<TmuxPane>) -> Result<String, String> {
     match pane {
-        None => Err("tmux has not told the terminal's folder".to_string()),
+        None => Err(tr("tmux has not told the terminal's folder").to_string()),
         Some(pane) if pane.is_on_other_host => {
-            Err("The terminal is on another host now".to_string())
+            Err(tr("The terminal is on another host now").to_string())
         }
         Some(pane) => Ok(pane.folder),
+    }
+}
+
+/// Why `cd` must not be typed into a terminal: its keys would not reach a shell of this host.
+/// `pane` is what tmux tells when the terminal is inside it.
+fn cd_refusal(
+    folder: &ShellFolder,
+    pane: Option<&TmuxPane>,
+    is_alt_screen: bool,
+) -> Option<String> {
+    // tmux itself is on the alternate screen, and a shell in it tells its folder only to tmux.
+    if pane.map_or(is_alt_screen, |pane| pane.is_busy) {
+        return Some(tr("Terminal is busy with a full-screen program").to_string());
+    }
+    match (pane, folder) {
+        (Some(pane), _) if pane.is_on_other_host => {
+            Some(tr("The terminal is on another host now").to_string())
+        }
+        (None, ShellFolder::OtherHost(host)) => Some(trf!(
+            "The terminal is on another host now: {host}",
+            host = host
+        )),
+        _ => None,
     }
 }
 
@@ -527,10 +583,6 @@ fn explain_connect_error(message: &str, address: Option<(&str, u16)>) -> Option<
     if says(&["ssh agent", "authentication timed out"]) {
         return None;
     }
-    let (host, on_port) = match address {
-        Some((host, port)) => (host.to_string(), format!(" on port {port}")),
-        None => ("The other side".to_string(), String::new()),
-    };
 
     if says(&[
         "failed to lookup address",
@@ -540,37 +592,55 @@ fn explain_connect_error(message: &str, address: Option<(&str, u16)>) -> Option<
         "no such host",
     ]) || has_code(&[11001, 11002, 11004])
     {
-        let subject = match address {
-            Some((host, _)) => format!("The host name {host}"),
-            None => "The host name".to_string(),
-        };
-        return Some(format!(
-            "{subject} was not found. Check the spelling and your network or VPN."
-        ));
+        return Some(match address {
+            Some((host, _)) => trf!(
+                "The host name {host} was not found. Check the spelling and your network or VPN.",
+                host = host
+            ),
+            None => tr("The host name was not found. Check the spelling and your network or VPN.")
+                .to_string(),
+        });
     }
     if says(&["connection refused"]) || has_code(&[61, 111, 10061]) {
-        return Some(format!(
-            "{host} refused the connection{on_port}. Check the port and that SSH is running there."
-        ));
+        return Some(match address {
+            Some((host, port)) => trf!(
+                "{host} refused the connection on port {port}. Check the port and that SSH is running there.",
+                host = host,
+                port = port
+            ),
+            None => tr("The other side refused the connection. Check the port and that SSH is running there.")
+            .to_string(),
+        });
     }
     if says(&["no route to host", "network is unreachable", "host is down"])
         || has_code(&[51, 64, 65, 101, 113, 10051, 10065])
     {
         return Some(
-            "There is no network route to the host. Check the address and your network or VPN."
+            tr("There is no network route to the host. Check the address and your network or VPN.")
                 .to_string(),
         );
     }
     if says(&["handshake timed out"]) {
-        return Some(format!(
-            "{host} accepted the connection{on_port} but did not answer as an SSH server. \
-             Check the port."
-        ));
+        return Some(match address {
+            Some((host, port)) => trf!(
+                "{host} accepted the connection on port {port} but did not answer as an SSH server. Check the port.",
+                host = host,
+                port = port
+            ),
+            None => tr("The other side accepted the connection but did not answer as an SSH server. Check the port.")
+            .to_string(),
+        });
     }
     if says(&["timed out", "connection timeout"]) || has_code(&[60, 110, 10060]) {
-        return Some(format!(
-            "{host} did not answer{on_port}. Check the address, the port and any firewall."
-        ));
+        return Some(match address {
+            Some((host, port)) => trf!(
+                "{host} did not answer on port {port}. Check the address, the port and any firewall.",
+                host = host,
+                port = port
+            ),
+            None => tr("The other side did not answer. Check the address, the port and any firewall.")
+            .to_string(),
+        });
     }
     if says(&[
         "connection reset",
@@ -583,10 +653,18 @@ fn explain_connect_error(message: &str, address: Option<(&str, u16)>) -> Option<
         "disconnected",
     ]) || has_code(&[32, 53, 54, 103, 104, 10053, 10054])
     {
-        return Some(format!(
-            "{host} closed the connection before the session opened. Check that the port is for \
-             SSH. The host may also be busy or block this computer."
-        ));
+        return Some(match address {
+            Some((host, _)) => trf!(
+                "{host} closed the connection before the session opened. Check that the port is \
+                 for SSH. The host may also be busy or block this computer.",
+                host = host
+            ),
+            None => tr(
+                "The other side closed the connection before the session opened. Check that \
+                 the port is for SSH. The host may also be busy or block this computer.",
+            )
+            .to_string(),
+        });
     }
     None
 }
@@ -605,21 +683,26 @@ fn shown_connect_time(
 /// Status line text for a finished connect, e.g. "Connected to prod-db in 380 ms".
 pub(crate) fn connect_time_message(host: &str, elapsed: Duration) -> String {
     if elapsed < Duration::from_secs(10) {
-        format!("Connected to {host} in {} ms", elapsed.as_millis())
+        trf!(
+            "Connected to {host} in {time} ms",
+            host = host,
+            time = elapsed.as_millis()
+        )
     } else {
-        format!("Connected to {host} in {:.1} s", elapsed.as_secs_f64())
+        let time = format!("{:.1}", elapsed.as_secs_f64());
+        trf!("Connected to {host} in {time} s", host = host, time = time)
     }
 }
 
 /// The line on the "connection lost" card about edited files that were not
 /// uploaded.
 fn preserved_files_note(count: usize, cache_path: &str) -> String {
-    let files = if count == 1 {
-        "1 file".to_string()
-    } else {
-        format!("{count} files")
-    };
-    format!("{files} with unsaved changes kept in {cache_path}")
+    trn!(
+        count,
+        "{count} file with unsaved changes kept in {folder}",
+        "{count} files with unsaved changes kept in {folder}",
+        folder = cache_path
+    )
 }
 
 /// Drive one SSH connection to completion: wait for it to authenticate, build the
@@ -946,7 +1029,7 @@ pub struct ServerSession {
     sftp_error: Option<String>,
     /// Polls only while on screen. Made here and not on first show: gpui
     /// does not redraw a cached view for an entity created during a render.
-    server_panel: Entity<ServerPanel>,
+    pub(crate) server_panel: Entity<ServerPanel>,
     /// A terminal on this computer: no connection, no file panes, no panel.
     pub(crate) is_local: bool,
     /// Two terminal tabs side by side; see `terminal_tabs::split_after_activate`.
@@ -962,7 +1045,7 @@ impl EventEmitter<ServerSessionEvent> for ServerSession {}
 /// Whether a session printed something while another one was in front.
 #[derive(Default)]
 pub(crate) struct UnseenOutput {
-    is_shown: bool,
+    pub(crate) is_shown: bool,
     // The connect and the first prompt are no news: output counts only after the first look.
     has_been_shown: bool,
     pub(crate) has_unseen: bool,
@@ -1199,8 +1282,8 @@ impl ServerSession {
         );
         let conn_info = Connection {
             id: server_id.clone(),
-            name: "Local".to_string(),
-            host: "this computer".to_string(),
+            name: tr("Local").to_string(),
+            host: tr("this computer").to_string(),
             port: 0,
             username: String::new(),
         };
@@ -1368,7 +1451,7 @@ impl ServerSession {
     fn cd_terminal_to(&mut self, path: &str, cx: &mut Context<Self>) {
         let Some(terminal) = self.server_terminal(cx).map(|terminal| terminal.read(cx)) else {
             cx.emit(ServerSessionEvent::Failed(
-                "No terminal in this session".to_string(),
+                tr("No terminal in this session").to_string(),
             ));
             return;
         };
@@ -1377,32 +1460,35 @@ impl ServerSession {
             .as_ref()
             .is_some_and(|snapshot| snapshot.alt_screen);
         let shell = terminal.shell.clone();
-        // tmux itself is on the alternate screen, so it is asked what the pane shows.
+        let folder = shell.folder();
         let Some((conn, session)) = self.tmux_session_of(terminal) else {
-            self.send_cd(shell, is_alt_screen, path, cx);
+            self.send_cd(shell, cd_refusal(&folder, None, is_alt_screen), path, cx);
             return;
         };
         let path = path.to_string();
         cx.spawn(async move |this, cx| {
             let pane = conn.tmux_pane(&session).await;
-            let is_busy = pane.map_or(is_alt_screen, |pane| pane.is_busy);
-            this.update(cx, |this, cx| this.send_cd(shell, is_busy, &path, cx))
+            let refusal = cd_refusal(&folder, pane.as_ref(), is_alt_screen);
+            this.update(cx, |this, cx| this.send_cd(shell, refusal, &path, cx))
                 .ok();
         })
         .detach();
     }
 
-    fn send_cd(&self, shell: ShellHandle, is_busy: bool, path: &str, cx: &mut Context<Self>) {
-        // The keys would go to vim or htop, not to a shell.
-        if is_busy {
-            cx.emit(ServerSessionEvent::Failed(
-                "Terminal is busy with a full-screen program".to_string(),
-            ));
+    fn send_cd(
+        &self,
+        shell: ShellHandle,
+        refusal: Option<String>,
+        path: &str,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) = refusal {
+            cx.emit(ServerSessionEvent::Failed(reason));
             return;
         }
         let Some(input) = crate::shell::cd_input(path) else {
             cx.emit(ServerSessionEvent::Failed(
-                "Can't cd: the folder name has a control character".to_string(),
+                tr("Can't cd: the folder name has a control character").to_string(),
             ));
             return;
         };
@@ -1417,7 +1503,7 @@ impl ServerSession {
     pub(crate) fn go_to_terminal_folder(&mut self, cx: &mut Context<Self>) {
         let Some(terminal) = self.server_terminal(cx).filter(|_| !self.is_local) else {
             cx.emit(ServerSessionEvent::Failed(
-                "No terminal in this session".to_string(),
+                tr("No terminal in this session").to_string(),
             ));
             return;
         };
@@ -1470,17 +1556,17 @@ impl ServerSession {
         }
         self.is_opening_root = true;
         cx.emit(ServerSessionEvent::StatusChanged(
-            "Opening files as root\u{2026}".to_string(),
+            tr("Opening files as root\u{2026}").to_string(),
         ));
         let saved = self.saved_sudo_password().filter(|_| typed.is_none());
         cx.spawn(async move |this, cx| {
             let mut opened = conn
                 .open_root_sftp(typed.as_deref().map(String::as_str))
                 .await;
-            let mut error = "Wrong password.";
+            let mut error = tr("Wrong password.");
             if let (Err(RootSftpError::PasswordNeeded), Some(saved)) = (&opened, saved) {
                 opened = conn.open_root_sftp(Some(saved.as_str())).await;
-                error = "Sudo did not take the saved password.";
+                error = tr("Sudo did not take the saved password.");
             }
             this.update(cx, |session, cx| {
                 session.is_opening_root = false;
@@ -1497,7 +1583,7 @@ impl ServerSession {
                         let error = Some(error.to_string());
                         cx.emit(ServerSessionEvent::SudoPasswordNeeded { error })
                     }
-                    Err(error) => cx.emit(ServerSessionEvent::Failed(error.to_string())),
+                    Err(error) => cx.emit(ServerSessionEvent::Failed(tr_error(&error))),
                 }
             })
             .ok();
@@ -1561,6 +1647,12 @@ impl ServerSession {
         if let Some(browser) = self.browser.as_ref().filter(|_| !ids.is_empty()) {
             browser.update(cx, |browser, cx| browser.forget_stopped(&ids, cx));
         }
+    }
+
+    /// How many run, and how many are paused.
+    pub(crate) fn transfer_counts(&self) -> (usize, usize) {
+        let paused = self.transfers.iter().filter(|t| t.is_paused).count();
+        (self.transfers.len() - paused, paused)
     }
 
     fn has_running_transfer(&self) -> bool {
@@ -1702,7 +1794,7 @@ impl ServerSession {
                 cx.emit(ServerSessionEvent::Progress(msg.clone()));
             }
             BrowserEvent::Error(msg) => {
-                cx.emit(ServerSessionEvent::Failed(capitalize_first(msg)));
+                cx.emit(ServerSessionEvent::Failed(capitalize_first(&tr_error(msg))));
             }
             BrowserEvent::ConflictDetected { local, .. } => {
                 if this.pending_conflict.iter().any(|(file, _)| file == local) {
@@ -1729,6 +1821,11 @@ impl ServerSession {
             }
             BrowserEvent::TerminalFolderRequested => this.go_to_terminal_folder(cx),
             BrowserEvent::OpenAsRootRequested => this.open_as_root(None, cx),
+            BrowserEvent::LeaveRootQuestion { failed } => {
+                cx.emit(ServerSessionEvent::LeaveRootQuestion {
+                    failed: failed.clone(),
+                });
+            }
             BrowserEvent::EditInTerminal(path) => {
                 this.edit_in_terminal(path.clone(), cx);
             }
@@ -1894,8 +1991,9 @@ impl ServerSession {
             .detach();
         }
         let host = self.hop_identity(link, entry_id).name;
-        cx.emit(ServerSessionEvent::StatusChanged(format!(
-            "{host}: waiting for the next one-time code"
+        cx.emit(ServerSessionEvent::StatusChanged(trf!(
+            "{host}: waiting for the next one-time code",
+            host = host
         )));
         cx.notify();
     }
@@ -1904,9 +2002,9 @@ impl ServerSession {
         let left = self
             .code_wait_until?
             .checked_duration_since(Instant::now())?;
-        Some(format!(
-            "Waiting for the next one-time code\u{2026} ({} s)",
-            left.as_secs() + 1
+        Some(trf!(
+            "Waiting for the next one-time code\u{2026} ({seconds} s)",
+            seconds = left.as_secs() + 1
         ))
     }
 
@@ -1988,7 +2086,7 @@ impl ServerSession {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Password")
+                .tr_placeholder(key!("Password"), window, cx)
         });
         cx.subscribe(&input, |this, _input, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -2076,7 +2174,11 @@ impl ServerSession {
         // An auto-start that failed has no other way to reach the user: the
         // popover may well be closed.
         if let Some(reason) = forward.failure() {
-            let message = format!("Port forward '{}' stopped: {reason}", forward.name);
+            let message = trf!(
+                "Port forward '{name}' stopped: {reason}",
+                name = forward.name,
+                reason = tr_error(reason)
+            );
             cx.emit(ServerSessionEvent::Failed(message));
         }
         cx.notify();
@@ -2178,6 +2280,7 @@ impl ServerSession {
             return HopIdentity {
                 name: target.display_name().to_string(),
                 host: target.host.clone(),
+                port: target.port,
                 username: target.username.clone(),
                 is_jump: false,
             };
@@ -2185,6 +2288,7 @@ impl ServerSession {
         HopIdentity {
             name: hop.display_name().to_string(),
             host: hop.host.clone(),
+            port: hop.port,
             username: hop.username.clone(),
             is_jump: entry_id != target.id,
         }
@@ -2402,13 +2506,39 @@ impl ServerSession {
     }
 
     /// The app quits: nothing else removes the part files of transfers.
-    pub(crate) fn remove_part_files(&self, cx: &mut Context<Self>) {
-        if let Some(browser) = &self.browser {
-            browser.update(cx, |browser, _| browser.forget_transfers());
+    /// The answers come when the servers are done with it.
+    pub(crate) fn remove_part_files(
+        &self,
+        cx: &mut Context<Self>,
+    ) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+        let Some(browser) = &self.browser else {
+            return Vec::new();
+        };
+        browser.update(cx, |browser, _| browser.forget_transfers())
+    }
+
+    /// The part files on the servers go while the tab is closed already.
+    fn close_connections_after(
+        &self,
+        part_files: Vec<tokio::sync::oneshot::Receiver<()>>,
+        cx: &mut Context<Self>,
+    ) {
+        if part_files.is_empty() {
+            return;
         }
+        let peer = self.peer.as_ref().and_then(|peer| peer.connection.clone());
+        let connections = (self.connection.clone(), peer);
+        let timeout = cx.background_executor().timer(PART_FILES_TIMEOUT);
+        cx.background_spawn(async move {
+            futures::future::select(futures::future::join_all(part_files), timeout).await;
+            drop(connections);
+        })
+        .detach();
     }
 
     pub fn cleanup_before_close(&mut self, cx: &mut Context<Self>) {
+        let part_files = self.remove_part_files(cx);
+        self.close_connections_after(part_files, cx);
         if let Some(browser) = &self.browser {
             let preserved = browser.update(cx, |b, cx| b.cleanup_on_disconnect(cx));
             if preserved.count > 0 {
@@ -2558,23 +2688,24 @@ impl ServerSession {
                     .text_color(theme.foreground)
                     .child(
                         self.code_wait_note()
-                            .unwrap_or_else(|| format!("Reconnecting to {host}\u{2026}")),
+                            .unwrap_or_else(|| trf!("Reconnecting to {host}\u{2026}", host = host)),
                     ),
             )
             .child(
                 div()
                     .flex_none()
                     .text_color(theme.muted_foreground)
-                    .child(format!(
-                        "Attempt {attempt}, stops after {} min",
-                        RECONNECT_WINDOW.as_secs() / 60
+                    .child(trf!(
+                        "Attempt {attempt}, stops after {minutes} min",
+                        attempt = attempt,
+                        minutes = RECONNECT_WINDOW.as_secs() / 60
                     )),
             )
             .child(
                 Button::new("reconnect-now")
                     .small()
                     .flex_none()
-                    .child("Try now")
+                    .child(tr("Try now"))
                     .on_click(cx.listener(|this, _, _, _| {
                         let _ = this.retry_now.try_send(());
                     })),
@@ -2584,7 +2715,7 @@ impl ServerSession {
                     .small()
                     .flex_none()
                     .ghost()
-                    .child("Stop")
+                    .child(tr("Stop"))
                     .on_click(cx.listener(|this, _, _, cx| this.stop_reconnecting(cx))),
             );
         Some(
@@ -2607,12 +2738,13 @@ impl ServerSession {
         let theme = cx.theme();
         let hop = self.hop_identity(Link::Session, &failure.entry_id);
         let edit_label = if hop.is_jump {
-            "Edit jump host"
+            tr("Edit jump host")
         } else {
-            "Edit host"
+            tr("Edit host")
         };
         let entry_id = failure.entry_id.clone();
         let message = failure.message.clone();
+        let copied = message.clone();
         let password_input = self
             .password_input
             .as_ref()
@@ -2621,15 +2753,19 @@ impl ServerSession {
         let is_password_missing = password_input.is_some()
             && is_hop_password_empty(&self.route.lock().expect("route mutex"), &failure.entry_id);
         let title = if is_password_missing {
-            "Enter the password".to_string()
+            tr("Enter the password").to_string()
         } else {
-            format!("Could not connect to {}", self.conn_info.display_name())
+            trf!(
+                "Could not connect to {host}",
+                host = self.conn_info.display_name()
+            )
         };
 
         let explanation = if is_password_missing {
-            Some(format!(
-                "No password is saved for {}@{}.",
-                hop.username, hop.host
+            Some(trf!(
+                "No password is saved for {user}@{host}.",
+                user = hop.username,
+                host = hop.host
             ))
         } else {
             self.explain_failure(&message)
@@ -2659,13 +2795,27 @@ impl ServerSession {
                             .font_semibold()
                             .text_color(theme.foreground)
                             .child(title),
+                    )
+                    .child(
+                        controls::icon_button(
+                            "connect-failure-copy",
+                            Icon::new(IconName::Copy),
+                            false,
+                            cx,
+                        )
+                        // As high as the title.
+                        .size(rems_from_px(18.))
+                        .tooltip(|window, cx| Tooltip::new(tr("Copy error")).build(window, cx))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
+                        })),
                     ),
             )
             .child(
                 div()
                     .text_size(rems_from_px(12.))
                     .text_color(theme.muted_foreground)
-                    .child(explanation.unwrap_or_else(|| message.clone())),
+                    .child(explanation.unwrap_or_else(|| capitalize_first(&tr_error(&message)))),
             )
             .children(original);
 
@@ -2673,22 +2823,23 @@ impl ServerSession {
             card = card.child(Input::new(input).small()).child(
                 h_flex()
                     .gap_2()
+                    .flex_wrap()
                     .items_center()
+                    .justify_between()
                     .child(
                         Checkbox::new("connect-failure-save-password")
                             .checked(self.is_saving_password)
-                            .label("Save this password")
+                            .label(tr("Save this password"))
                             .on_click(cx.listener(|this, checked: &bool, _, cx| {
                                 this.is_saving_password = *checked;
                                 cx.notify();
                             })),
                     )
-                    .child(div().flex_1())
                     .child(
                         Button::new("connect-failure-password")
                             .small()
                             .primary()
-                            .child("Connect")
+                            .child(tr("Connect"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.submit_password(cx);
                             })),
@@ -2698,23 +2849,15 @@ impl ServerSession {
 
         let mut actions = h_flex()
             .gap_2()
+            .flex_wrap()
             .justify_end()
             .child(
                 Button::new("connect-failure-close")
                     .small()
                     .ghost()
-                    .child("Close")
+                    .child(tr("Close"))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(ServerSessionEvent::CloseRequested);
-                    })),
-            )
-            .child(
-                Button::new("connect-failure-copy")
-                    .small()
-                    .ghost()
-                    .child("Copy error")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(message.clone()));
                     })),
             )
             .child(
@@ -2734,7 +2877,7 @@ impl ServerSession {
                 Button::new("connect-failure-retry")
                     .small()
                     .primary()
-                    .child("Retry")
+                    .child(tr("Retry"))
                     .on_click(cx.listener(|_, _, _, cx| {
                         cx.emit(ServerSessionEvent::ReconnectRequested);
                     })),
@@ -2761,12 +2904,7 @@ impl ServerSession {
         // Name the machine that presented the key. On a jumped session that is
         // often a bastion, and blaming the target would send the user looking
         // at the wrong server.
-        let hop = self.hop_identity(link, &prompt.entry_id);
-        let host = if hop.is_jump {
-            format!("jump host {} ({})", hop.name, hop.host)
-        } else {
-            hop.host.clone()
-        };
+        let host = self.hop_identity(link, &prompt.entry_id).name_and_address();
         let mismatch = prompt.stored_fingerprint.is_some();
 
         let fingerprint_row = |label: &str, value: String, color: gpui::Hsla| {
@@ -2803,26 +2941,26 @@ impl ServerSession {
                         .text_color(theme.danger)
                         .text_size(rems_from_px(13.))
                         .font_semibold()
-                        .child(format!("Host key for {host} changed")),
+                        .child(trf!("Host key for {host} changed", host = host)),
                 )
                 .child(
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(theme.foreground)
-                        .child(
+                        .child(tr(
                             "The host presented a different key than the one you trusted \
                              before. It may have been reinstalled, or someone may be \
                              intercepting the connection. Do not trust the new key unless \
                              you know why it changed.",
-                        ),
+                        )),
                 )
                 .child(fingerprint_row(
-                    "Previously trusted",
+                    tr("Previously trusted"),
                     prompt.stored_fingerprint.clone().unwrap_or_default(),
                     theme.muted_foreground,
                 ))
                 .child(fingerprint_row(
-                    &format!("Presented now ({})", prompt.key_type),
+                    &trf!("Presented now ({key_type})", key_type = prompt.key_type),
                     prompt.fingerprint.clone(),
                     theme.danger,
                 ))
@@ -2834,7 +2972,7 @@ impl ServerSession {
                             Button::new("hostkey-reject")
                                 .small()
                                 .primary()
-                                .child("Cancel connection")
+                                .child(tr("Cancel connection"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.respond_host_key(link, false, cx);
                                 })),
@@ -2843,7 +2981,7 @@ impl ServerSession {
                             Button::new("hostkey-accept")
                                 .small()
                                 .danger()
-                                .child("Trust new key")
+                                .child(tr("Trust new key"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.respond_host_key(link, true, cx);
                                 })),
@@ -2856,19 +2994,19 @@ impl ServerSession {
                         .text_size(rems_from_px(13.))
                         .font_semibold()
                         .text_color(theme.foreground)
-                        .child(format!("Verify host key for {host}")),
+                        .child(trf!("Verify host key for {host}", host = host)),
                 )
                 .child(
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(theme.muted_foreground)
-                        .child(
+                        .child(tr(
                             "First connection to this host. Compare this fingerprint \
                              with the one the host reports before you trust it.",
-                        ),
+                        )),
                 )
                 .child(fingerprint_row(
-                    &format!("Fingerprint ({})", prompt.key_type),
+                    &trf!("Fingerprint ({key_type})", key_type = prompt.key_type),
                     prompt.fingerprint.clone(),
                     theme.foreground,
                 ))
@@ -2880,7 +3018,7 @@ impl ServerSession {
                             Button::new("hostkey-reject")
                                 .small()
                                 .ghost()
-                                .child("Cancel")
+                                .child(tr("Cancel"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.respond_host_key(link, false, cx);
                                 })),
@@ -2888,7 +3026,7 @@ impl ServerSession {
                         .child(
                             Button::new("hostkey-accept")
                                 .small()
-                                .child("Trust and connect")
+                                .child(tr("Trust and connect"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.respond_host_key(link, true, cx);
                                 })),
@@ -2912,12 +3050,16 @@ impl ServerSession {
         let username = hop.username.clone();
 
         let title = if prompt.name.trim().is_empty() {
-            format!("Authentication for {host}")
+            trf!("Authentication for {host}", host = host)
         } else {
             prompt.name.trim().to_string()
         };
         let subtitle = if prompt.instructions.trim().is_empty() {
-            format!("{username}@{host} asks for another sign-in step.")
+            trf!(
+                "{user}@{host} asks for another sign-in step.",
+                user = username,
+                host = host
+            )
         } else {
             prompt.instructions.trim().to_string()
         };
@@ -2947,12 +3089,12 @@ impl ServerSession {
                 div()
                     .text_size(rems_from_px(11.))
                     .text_color(theme.warning)
-                    .child(format!(
-                        "Asked by jump host {} ({}@{}) on the way to {}.",
-                        hop.name,
-                        username,
-                        host,
-                        target.display_name(),
+                    .child(trf!(
+                        "Asked by jump host {name} ({user}@{host}) on the way to {target}.",
+                        name = hop.name,
+                        user = username,
+                        host = host,
+                        target = target.display_name(),
                     )),
             );
         }
@@ -2982,7 +3124,7 @@ impl ServerSession {
                     Button::new("auth-prompt-cancel")
                         .small()
                         .ghost()
-                        .child("Cancel")
+                        .child(tr("Cancel"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.respond_auth_prompt(link, false, cx);
                         })),
@@ -2990,7 +3132,7 @@ impl ServerSession {
                 .child(
                     Button::new("auth-prompt-submit")
                         .small()
-                        .child("Continue")
+                        .child(tr("Continue"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.respond_auth_prompt(link, true, cx);
                         })),
@@ -3108,6 +3250,9 @@ const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// a healthy session loses the user's shell.
 const WAKE_PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 
+/// How long a closed tab keeps its connections for the part files on the servers.
+const PART_FILES_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// How long to retry a dropped connection before giving up and showing the
 /// permanent "connection lost" modal.
 const RECONNECT_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -3181,12 +3326,12 @@ impl ServerSession {
                 Some(message) => el.child(message.clone()).child(
                     Button::new("sftp-retry")
                         .small()
-                        .child("Try again")
+                        .child(tr("Try again"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_sftp(cx))),
                 ),
                 None => el
                     .child(Spinner::new().color(muted))
-                    .child("Opening SFTP\u{2026}"),
+                    .child(tr("Opening SFTP\u{2026}")),
             })
             .into_any_element()
     }
@@ -3330,7 +3475,8 @@ impl Render for ServerSession {
                     .then(|| self.explain_failure(&info.reason))
                     .flatten();
                 let original = explanation.is_some().then(|| original_error(&info.reason));
-                let reason = explanation.unwrap_or_else(|| info.reason.clone());
+                let reason =
+                    explanation.unwrap_or_else(|| capitalize_first(&tr_error(&info.reason)));
                 let preserved_count = info.preserved.count;
                 let cache_path = info.preserved.cache_root.to_string_lossy().into_owned();
                 div()
@@ -3345,7 +3491,7 @@ impl Render for ServerSession {
                                         .text_color(theme.danger)
                                         .text_size(rems_from_px(13.))
                                         .font_semibold()
-                                        .child(format!("Connection to {} lost", host)),
+                                        .child(trf!("Connection to {name} lost", name = host)),
                                 )
                                 .child(
                                     div()
@@ -3373,7 +3519,7 @@ impl Render for ServerSession {
                                             Button::new("close-disconnect")
                                                 .small()
                                                 .ghost()
-                                                .child("Close")
+                                                .child(tr("Close"))
                                                 .on_click(cx.listener(|_, _, _, cx| {
                                                     cx.emit(ServerSessionEvent::CloseRequested);
                                                 })),
@@ -3381,7 +3527,7 @@ impl Render for ServerSession {
                                         .child(
                                             Button::new("reconnect-disconnect")
                                                 .small()
-                                                .child("Reconnect")
+                                                .child(tr("Reconnect"))
                                                 .on_click(cx.listener(|_, _, _, cx| {
                                                     cx.emit(ServerSessionEvent::ReconnectRequested);
                                                 })),
@@ -3408,15 +3554,17 @@ impl Render for ServerSession {
                         .text_color(theme.muted_foreground)
                         .child(match (self.code_wait_note(), self.reconnecting) {
                             (Some(note), _) => note,
-                            (None, Some(n)) => format!("Reconnecting… (attempt {n})"),
-                            (None, None) => "Connecting…".to_string(),
+                            (None, Some(n)) => {
+                                trf!("Reconnecting… (attempt {attempt})", attempt = n)
+                            }
+                            (None, None) => tr("Connecting…").to_string(),
                         }),
                 )
                 .child(
                     Button::new("cancel-connect")
                         .small()
                         .ghost()
-                        .child("Cancel")
+                        .child(tr("Cancel"))
                         .on_click(cx.listener(|_, _, _, cx| {
                             cx.emit(ServerSessionEvent::CloseRequested);
                         })),
@@ -3479,6 +3627,26 @@ mod tests {
     }
 
     #[test]
+    fn cd_is_typed_only_into_a_shell_of_this_host() {
+        let here = ShellFolder::Path("/srv".into());
+        let other = ShellFolder::OtherHost("db".into());
+        assert_eq!(cd_refusal(&here, None, false), None);
+        assert!(cd_refusal(&here, None, true).is_some(), "vim has the keys");
+        assert!(cd_refusal(&other, None, false).unwrap().contains("db"));
+
+        let pane = |is_busy, is_on_other_host| TmuxPane {
+            is_busy,
+            is_on_other_host,
+            folder: "/srv".into(),
+        };
+        // tmux itself is on the alternate screen; what it tells of the pane counts.
+        assert_eq!(cd_refusal(&other, Some(&pane(false, false)), true), None);
+        assert!(cd_refusal(&here, Some(&pane(true, false)), true).is_some());
+        assert!(cd_refusal(&here, Some(&pane(false, true)), true).is_some());
+        assert!(cd_refusal(&here, None, true).is_some(), "tmux did not say");
+    }
+
+    #[test]
     fn unseen_output_counts_only_while_hidden_and_clears_on_show() {
         let mut unseen = UnseenOutput::default();
         assert!(!unseen.note_output(), "never shown: the connect burst");
@@ -3513,9 +3681,25 @@ mod tests {
         HopIdentity {
             name: "bastion".to_string(),
             host: "box".to_string(),
+            port: 2222,
             username: "deploy".to_string(),
             is_jump,
         }
+    }
+
+    #[test]
+    fn a_host_key_is_shown_with_the_name_and_the_address() {
+        let hop = identity(false);
+        assert_eq!(hop.name_and_address(), "bastion (box:2222)");
+        let jump = identity(true);
+        assert_eq!(jump.name_and_address(), "jump host bastion (box:2222)");
+        // One without a name of its own is called by its address.
+        let unnamed = HopIdentity {
+            name: "::1".to_string(),
+            host: "::1".to_string(),
+            ..identity(false)
+        };
+        assert_eq!(unnamed.name_and_address(), "[::1]:2222");
     }
 
     #[test]

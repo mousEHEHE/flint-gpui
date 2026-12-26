@@ -5,8 +5,10 @@ use std::collections::HashMap;
 
 use flint_core::remote_command::CommandOutput;
 
-use super::{clean_text, host_message, next_word, ToolError};
+use super::{carries_the_connection, clean_text, host_message, next_word, ToolError};
+use crate::i18n::tr;
 use crate::shell::shell_quote;
+use crate::{key, trf};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessSource {
@@ -82,7 +84,7 @@ impl Process {
     pub fn carries_the_connection(&self) -> bool {
         [&self.name, &self.system_name]
             .iter()
-            .any(|name| ["sshd", "sshd-session", "dropbear"].contains(&name.as_str()))
+            .any(|name| carries_the_connection(name))
     }
 
     pub fn details(&self) -> String {
@@ -104,8 +106,15 @@ pub enum Signal {
 impl Signal {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Terminate => "Terminate",
-            Self::Kill => "Force stop",
+            Self::Terminate => tr("Terminate"),
+            Self::Kill => tr("Force stop"),
+        }
+    }
+
+    pub fn question(self, name: &str) -> String {
+        match self {
+            Self::Terminate => trf!("Terminate {name}?", name = name),
+            Self::Kill => trf!("Force stop {name}?", name = name),
         }
     }
 
@@ -118,6 +127,9 @@ impl Signal {
     }
 }
 
+/// What the script below says; `host_message` translates it on the way back.
+const ENDED: &str = key!("This process has already ended.");
+
 /// Fails unless `id` is still the process the user saw.
 pub fn check_script(id: &ProcessId) -> String {
     let pid = id.pid;
@@ -129,7 +141,7 @@ pub fn check_script(id: &ProcessId) -> String {
         StartTime::Date(date) => (format!("set -- $(ps -o lstart= -p {pid})"), date.clone()),
     };
     format!(
-        "{read}\n[ \"$*\" = {} ] || {{ echo 'This process has already ended.' >&2; exit 1; }}\n",
+        "{read}\n[ \"$*\" = {} ] || {{ echo '{ENDED}' >&2; exit 1; }}\n",
         shell_quote(&started)
     )
 }
@@ -170,7 +182,7 @@ pub fn read_processes(
         .filter(|_| output.is_success() || output.is_truncated)
         .ok_or_else(|| {
             ToolError::new(
-                "The processes of this host could not be read.",
+                tr("The processes of this host could not be read."),
                 (!output.is_success()).then(|| host_message(output)),
             )
         })
@@ -593,15 +605,16 @@ mod tests {
 
     #[test]
     fn a_process_that_carries_the_connection_is_known() {
-        let commands = "5 root sshd: mouse [priv]\n6 root my-own-title\n7 root vim sshd\n";
+        let commands = "5 root sshd: mouse [priv]\n6 root my-own-title\n7 root vim sshd\n8 root /usr/sbin/tailscaled --port 1\n";
         let stats = [
             stat(5, "sshd", 1, 0, 1),
             stat(6, "sshd-session", 1, 0, 1),
             stat(7, "vim", 1, 0, 1),
+            stat(8, "tailscaled", 1, 0, 1),
         ];
         let rows = linux("1.00", commands, &stats).processes;
         let risky: Vec<_> = rows.iter().map(Process::carries_the_connection).collect();
-        assert_eq!(risky, [true, true, false]);
+        assert_eq!(risky, [true, true, false, true]);
     }
 
     #[test]

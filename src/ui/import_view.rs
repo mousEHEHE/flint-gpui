@@ -1,11 +1,12 @@
 //! Dialog content for importing hosts and snippets from `~/.ssh/config`,
-//! PuTTY, `termius-export` JSON files (flint's own format) and flint backups.
-//! Scans the config and PuTTY on open and loads a file on demand. Rows
+//! PuTTY, the files of other programs, `termius-export` JSON files (flint's own
+//! format) and flint backups. Scans the config and PuTTY on open and loads a
+//! file on demand, whose format it recognizes. Rows
 //! that are already in the vault start unchecked. The selected ones are
 //! written into the vault.
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui::prelude::*;
@@ -14,23 +15,29 @@ use gpui_component::{
     checkbox::Checkbox,
     h_flex,
     input::{InputEvent, InputState},
-    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Disableable as _,
 };
 use secrecy::SecretString;
 use uuid::Uuid;
 
+use crate::core_errors::tr_error;
+use crate::i18n::{tr, tr_in};
 use crate::import::{
     backup_host, parse_termius_export, scan_all, ImportSource, ImportedHost, ImportedJump,
     ImportedSnippet, JumpTarget,
 };
+use crate::import_files::{self, FileHosts};
+use crate::mcp::escape::visible_line;
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
 use crate::ui::controls::{self, TabStop as _};
 use crate::ui::{dialog_max_height, VaultState};
 use crate::ui::{rems_from_px, scaled_px};
-use crate::vault::backup::{Backup, BackupChoice, BackupError, SealedBackup, BACKUP_EXTENSION};
-use crate::vault::{AuthMethod, ServerEntry, ServerEntrySummary, SnippetBody, VaultManager};
+use crate::vault::backup::{Backup, BackupChoice, BackupError, SealedBackup};
+use crate::vault::{
+    AuthMethod, HostSnippet, ServerEntry, ServerEntrySummary, SnippetBody, VaultManager,
+};
+use crate::{key, trf, trn};
 
 /// Whether Termius data was found on this computer, probed once at startup.
 pub struct TermiusOnDisk(bool);
@@ -137,7 +144,13 @@ fn load_host(mut host: ImportedHost) -> LoadedHost {
     }
 }
 
-/// One termius-export file, read and parsed.
+/// What a picked file or folder holds.
+enum Picked {
+    Backup(SealedBackup),
+    Hosts(LoadedFile),
+}
+
+/// A file or folder of another program, read and parsed.
 struct LoadedFile {
     hosts: Vec<LoadedHost>,
     snippets: Vec<ImportedSnippet>,
@@ -146,10 +159,43 @@ struct LoadedFile {
     warnings: Vec<String>,
 }
 
-/// The error text is user-facing.
-fn load_termius_file(path: &Path) -> Result<LoadedFile, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    loaded_file_from_import(parse_termius_export(&text)?, Vec::new())
+impl From<FileHosts> for LoadedFile {
+    fn from(file: FileHosts) -> Self {
+        Self {
+            hosts: file.hosts.into_iter().map(load_host).collect(),
+            snippets: Vec::new(),
+            skipped: file.skipped,
+            warnings: file.warnings,
+        }
+    }
+}
+
+/// The format is recognized by the content. The error text is user-facing.
+fn load_picked(path: &Path) -> Result<Picked, String> {
+    if path.is_dir() {
+        let file = import_files::read_folder(path);
+        return file.map(|file| Picked::Hosts(file.into())).map_err(unread);
+    }
+    // Opening a pipe would wait for ever.
+    if !path.is_file() {
+        return Err(unread(tr("not a file").to_string()));
+    }
+    match SealedBackup::read(path) {
+        Ok(sealed) => return Ok(Picked::Backup(sealed)),
+        Err(BackupError::NotABackup) => {}
+        Err(e) => return Err(backup_problem(&e)),
+    }
+    let text = import_files::read_text(path).map_err(unread)?;
+    let file = if text.trim_start().starts_with('{') {
+        parse_termius_export(&text).and_then(|import| loaded_file_from_import(import, Vec::new()))
+    } else {
+        import_files::parse_file(path, &text).map(LoadedFile::from)
+    };
+    file.map(Picked::Hosts).map_err(unread)
+}
+
+fn unread(error: String) -> String {
+    trf!("Could not read it: {error}", error = error)
 }
 
 /// Read the installed Termius directly. Same shape as a loaded file so the UI
@@ -228,11 +274,14 @@ impl ImportView {
 
     fn add_scanned(
         &mut self,
-        loaded: Vec<LoadedHost>,
+        mut loaded: Vec<LoadedHost>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let existing = Self::existing_addresses(&self.vault_state, cx);
+        if let Some(vm) = self.vault_state.read(cx).manager() {
+            warn_about_other_routes(vm, &mut loaded);
+        }
         let mut candidates: Vec<Candidate> = loaded
             .into_iter()
             .map(|host| Self::make_candidate(host, &existing, window, cx))
@@ -278,7 +327,7 @@ impl ImportView {
             cx.new(|cx| {
                 InputState::new(window, cx)
                     .masked(true)
-                    .placeholder("key passphrase")
+                    .placeholder(tr("key passphrase"))
             })
         });
         Candidate {
@@ -354,23 +403,27 @@ impl ImportView {
         cx.notify();
     }
 
-    /// Pick a flint backup and ask for its password under the toolbar.
-    fn pick_backup(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Pick a file or a folder and add what is in it as candidates. A flint backup asks for
+    /// its password under the toolbar first.
+    fn pick(&mut self, is_folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |this, cx| {
-            let handle = rfd::AsyncFileDialog::new()
-                .add_filter("flint backup", &[BACKUP_EXTENSION])
-                .pick_file()
-                .await;
+            let dialog = rfd::AsyncFileDialog::new();
+            let handle = match is_folder {
+                true => dialog.pick_folder().await,
+                false => dialog.pick_file().await,
+            };
             let Some(handle) = handle else { return };
-            let path = handle.path().to_path_buf();
-            let sealed = cx
+            let path: PathBuf = handle.path().to_path_buf();
+            let picked = cx
                 .background_executor()
-                .spawn(async move { SealedBackup::read(&path) })
+                .spawn(async move { load_picked(&path) })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                match sealed {
-                    Ok(sealed) => this.ask_backup_password(sealed, window, cx),
-                    Err(e) => this.file_error = Some(backup_problem(&e)),
+                match picked {
+                    Ok(Picked::Backup(sealed)) => this.ask_backup_password(sealed, window, cx),
+                    Ok(Picked::Hosts(file)) => this.add_file_candidates(file, window, cx),
+                    // The rows of an earlier file stay, and so does their skipped line.
+                    Err(e) => this.file_error = Some(e),
                 }
                 cx.notify();
             })
@@ -388,7 +441,7 @@ impl ImportView {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Backup password")
+                .placeholder(tr("Backup password"))
         });
         cx.subscribe_in(
             &password,
@@ -457,7 +510,7 @@ impl ImportView {
         self.open_backup = None;
         let vault_state = self.vault_state.clone();
         let Some(vault) = vault_state.read(cx).manager() else {
-            self.file_error = Some(VAULT_LOCKED.to_string());
+            self.file_error = Some(tr(VAULT_LOCKED).to_string());
             return;
         };
         let known = vault.already_here(&backup);
@@ -493,7 +546,8 @@ impl ImportView {
             });
         }
         if backup.entries.is_empty() && backup.snippets.is_empty() && unused.is_none() {
-            self.file_error = Some("The backup holds nothing that is not here yet.".to_string());
+            self.file_error =
+                Some(tr("The backup holds nothing that is not here yet.").to_string());
         }
         self.open_backup = Some(OpenBackup {
             records: backup,
@@ -512,39 +566,9 @@ impl ImportView {
         }
     }
 
-    /// Pick a termius-export JSON and add its hosts and snippets as
-    /// candidates. Picking again replaces the previous file's rows.
-    fn pick_termius_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        cx.spawn_in(window, async move |this, cx| {
-            let handle = rfd::AsyncFileDialog::new()
-                .add_filter("termius-export JSON", &["json"])
-                .pick_file()
-                .await;
-            let Some(handle) = handle else { return };
-            let path = handle.path().to_path_buf();
-            let loaded = cx
-                .background_executor()
-                .spawn(async move { load_termius_file(&path) })
-                .await;
-            this.update_in(cx, |this, window, cx| {
-                match loaded {
-                    Ok(file) => this.add_file_candidates(file, window, cx),
-                    Err(e) => {
-                        // The rows of an earlier file stay, and so does their
-                        // skipped line.
-                        this.file_error = Some(format!("Could not load export: {e}"));
-                        cx.notify();
-                    }
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
     /// Read the Termius installed on this computer and add its hosts and
     /// snippets as candidates. All disk and keychain access runs off the main
-    /// thread. Like picking a file, this replaces any previous Termius rows.
+    /// thread. Like picking a file, this replaces the rows of the file before.
     #[cfg(windows)]
     pub fn pick_installed_termius(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A second read would show a second Keychain prompt.
@@ -582,17 +606,17 @@ impl ImportView {
         self.file_error = if !file.hosts.is_empty() || !file.snippets.is_empty() {
             None
         } else if file.skipped.is_empty() {
-            Some("The export file contains no hosts or snippets.".to_string())
+            Some(tr("There are no hosts or snippets in it.").to_string())
         } else {
-            Some("The export file contains no hosts or snippets that could be read.".to_string())
+            Some(tr("There are no hosts or snippets in it that can be imported.").to_string())
         };
         if !file.skipped.is_empty() {
-            tracing::warn!(skipped = ?file.skipped, "termius export: some records were skipped");
+            tracing::warn!(skipped = ?file.skipped, "import: some records were skipped");
         }
         self.file_skipped = file.skipped;
         self.file_warnings = file.warnings;
         self.candidates
-            .retain(|c| c.host.source != ImportSource::Termius);
+            .retain(|c| !c.host.source.is_other_program_file());
         let existing = Self::existing_addresses(&self.vault_state, cx);
         let new: Vec<Candidate> = file
             .hosts
@@ -655,7 +679,7 @@ impl ImportView {
 
         // Closing with "Imported 0 hosts." would read as a success.
         let Some(counts) = counts else {
-            self.file_error = Some(VAULT_LOCKED.to_string());
+            self.file_error = Some(tr(VAULT_LOCKED).to_string());
             cx.notify();
             return;
         };
@@ -669,17 +693,20 @@ impl ImportView {
     }
 }
 
-const VAULT_LOCKED: &str = "The vault is locked. Unlock it and try again.";
+const VAULT_LOCKED: &str = key!("The vault is locked. Unlock it and try again.");
 
 fn backup_problem(error: &BackupError) -> String {
-    format!("Could not open the backup: {error}.")
+    trf!(
+        "Could not open the backup: {error}.",
+        error = tr_error(error)
+    )
 }
 
 /// The secondary text of the "Other keys and proxies" row, or `None` without such a row.
 fn unused_summary(names: &[&str], has_proxy_rule: bool) -> Option<String> {
     let mut parts: Vec<&str> = names.to_vec();
     if has_proxy_rule {
-        parts.push("the default proxy setting");
+        parts.push(tr("the default proxy setting"));
     }
     (!parts.is_empty()).then(|| parts.join(", "))
 }
@@ -704,6 +731,10 @@ pub struct ImportCounts {
     keys_missing: usize,
     /// Forwards of a backup that no longer start by themselves.
     autostarts_off: usize,
+    /// Hosts of a backup that no longer forward the agent.
+    agents_off: usize,
+    /// Hosts of a backup whose startup snippet was not chosen.
+    startups_lost: usize,
     /// Why the vault file could not be written. The entries are in the
     /// running vault either way; this says they were not persisted.
     save_error: Option<String>,
@@ -712,44 +743,102 @@ pub struct ImportCounts {
 impl ImportCounts {
     /// The status line, and whether it is a problem to look at.
     pub fn message(&self) -> (String, bool) {
-        let hosts = plural(self.added, "host");
         // A failed save still leaves the hosts in the running vault.
         // Say so, or the list and the status line disagree.
         let mut message = match &self.save_error {
-            Some(error) => format!(
-                "Imported {hosts}, but the vault could not be saved ({error}). \
-                 They will be gone on restart."
+            Some(error) => trn!(
+                self.added,
+                "Imported {count} host, but the vault could not be saved ({error}). \
+                 They will be gone on restart.",
+                "Imported {count} hosts, but the vault could not be saved ({error}). \
+                 They will be gone on restart.",
+                error = error
             ),
-            None => format!("Imported {hosts}."),
+            None => trn!(
+                self.added,
+                "Imported {count} host.",
+                "Imported {count} hosts."
+            ),
         };
-        let mut add = |count: usize, noun: &str, rest: &str| {
+        let details = [
+            (
+                self.snippets_added,
+                trn!(
+                    self.snippets_added,
+                    "{count} snippet added.",
+                    "{count} snippets added."
+                ),
+            ),
+            (
+                self.keys_added,
+                trn!(
+                    self.keys_added,
+                    "{count} key added.",
+                    "{count} keys added."
+                ),
+            ),
+            (
+                self.proxies_added,
+                trn!(
+                    self.proxies_added,
+                    "{count} proxy added.",
+                    "{count} proxies added."
+                ),
+            ),
+            (
+                self.autostarts_off,
+                trn!(
+                    self.autostarts_off,
+                    "{count} forward set to be started by hand.",
+                    "{count} forwards set to be started by hand."
+                ),
+            ),
+            (
+                self.agents_off,
+                trn!(
+                    self.agents_off,
+                    "SSH agent forwarding is now off for {count} host. Turn it on in the settings of a host you trust.",
+                    "SSH agent forwarding is now off for {count} hosts. Turn it on in the settings of a host you trust."
+                ),
+            ),
+            (
+                self.startups_lost,
+                trn!(
+                    self.startups_lost,
+                    "{count} host came without its startup snippet, which was not selected.",
+                    "{count} hosts came without their startup snippets, which were not selected."
+                ),
+            ),
+            (
+                self.keys_failed,
+                trn!(
+                    self.keys_failed,
+                    "{count} key file could not be read. Set the credentials by hand.",
+                    "{count} key files could not be read. Set the credentials by hand."
+                ),
+            ),
+            (
+                self.keys_missing,
+                trn!(
+                    self.keys_missing,
+                    "{count} host had a key that is not in the backup. Set the credentials by hand.",
+                    "{count} hosts had a key that is not in the backup. Set the credentials by hand."
+                ),
+            ),
+            (
+                self.jumps_skipped,
+                trn!(
+                    self.jumps_skipped,
+                    "{count} ProxyJump could not be linked. Those hosts connect directly.",
+                    "{count} ProxyJumps could not be linked. Those hosts connect directly."
+                ),
+            ),
+        ];
+        for (count, text) in details {
             if count > 0 {
-                message.push_str(&format!(" {} {rest}", plural(count, noun)));
+                message.push_str(&format!(" {text}"));
             }
-        };
-        add(self.snippets_added, "snippet", "added.");
-        add(self.keys_added, "key", "added.");
-        // Not "proxys".
-        match self.proxies_added {
-            1 => add(1, "proxy", "added."),
-            count => add(count, "proxie", "added."),
         }
-        add(self.autostarts_off, "forward", "set to be started by hand.");
-        add(
-            self.keys_failed,
-            "key file",
-            "could not be read. Set the credentials by hand.",
-        );
-        add(
-            self.keys_missing,
-            "host",
-            "had a key that is not in the backup. Set the credentials by hand.",
-        );
-        add(
-            self.jumps_skipped,
-            "ProxyJump",
-            "could not be linked. Those hosts connect directly.",
-        );
         let has_problem = self.save_error.is_some()
             || self.keys_failed + self.keys_missing + self.jumps_skipped > 0;
         (message, has_problem)
@@ -777,10 +866,12 @@ fn write_all(
         counts.proxies_added = brought.proxies;
         counts.keys_missing = brought.keys_missing;
         counts.autostarts_off = brought.autostarts_off;
+        counts.agents_off = brought.agents_off;
+        counts.startups_lost = brought.startups_lost;
     });
     if let Err(e) = saved {
         tracing::error!(?e, added = counts.added, "failed to save after an import");
-        counts.save_error = Some(e.to_string());
+        counts.save_error = Some(tr_error(&e));
     }
     counts
 }
@@ -823,6 +914,11 @@ fn write_selected(
         }
 
         for (host, pem, passphrase) in selected {
+            let remote_command = host.remote_command.as_ref().map(|command| HostSnippet {
+                id: Uuid::new_v4(),
+                name: "Remote command".to_string(),
+                script: command.clone(),
+            });
             let auth = resolve_auth(
                 vm,
                 host,
@@ -841,7 +937,10 @@ fn write_selected(
                     .clone()
                     .unwrap_or_else(|| default_user.clone()),
                 auth,
-                notes: Some(format!("Imported from {}", host.source.display_label())),
+                notes: host
+                    .notes
+                    .clone()
+                    .or_else(|| Some(format!("Imported from {}", host.source.display_label()))),
                 os: host.os.clone(),
                 last_opened_at: None,
                 host_key_fingerprint: None,
@@ -854,17 +953,21 @@ fn write_selected(
                 // defined further down the config, which has no vault id
                 // before every entry exists.
                 jump_host: None,
-                forwards: Vec::new(),
-                startup_snippet: host
-                    .startup_snippet
-                    .as_deref()
-                    .and_then(|name| vm.find_snippet_by_name(name)),
-                snippets: Vec::new(),
+                forwards: host.forwards.clone(),
+                startup_snippet: match &remote_command {
+                    Some(snippet) => Some(snippet.id),
+                    None => host
+                        .startup_snippet
+                        .as_deref()
+                        .and_then(|name| vm.find_snippet_by_name(name)),
+                },
+                snippets: remote_command.into_iter().collect(),
                 forward_agent: host.forward_agent,
                 proxy_command: host.proxy_command.clone(),
                 color: None,
                 totp: None,
                 is_tmux: false,
+                had_extras: false,
                 created_at: now,
                 updated_at: now,
             };
@@ -889,21 +992,13 @@ fn write_selected(
             added = counts.added,
             "failed to write the vault after import"
         );
-        counts.save_error = Some(e.to_string());
+        counts.save_error = Some(tr_error(&e));
     }
     counts
 }
 
 /// How many skipped records the dialog names before it only counts them.
 const SKIPPED_NAMED_MAX: usize = 5;
-
-/// "1 host", "3 hosts". Only for nouns that take a plain "s".
-pub(crate) fn plural(count: usize, noun: &str) -> String {
-    if count == 1 {
-        return format!("1 {noun}");
-    }
-    format!("{count} {noun}s")
-}
 
 /// The "Skipped N records: ..." line under the header, or `None` when the
 /// file was read in full.
@@ -918,14 +1013,15 @@ fn skipped_summary(skipped: &[String]) -> Option<String> {
         .collect::<Vec<_>>()
         .join(", ");
     let rest = skipped.len().saturating_sub(SKIPPED_NAMED_MAX);
-    let more = if rest == 0 {
-        String::new()
-    } else {
-        format!(", and {rest} more")
+    let names = match rest {
+        0 => named,
+        rest => trf!("{names}, and {rest} more", names = named, rest = rest),
     };
-    Some(format!(
-        "Skipped {} in the export file: {named}{more}.",
-        plural(skipped.len(), "record")
+    Some(trn!(
+        skipped.len(),
+        "Skipped {count} record: {names}.",
+        "Skipped {count} records: {names}.",
+        names = names
     ))
 }
 
@@ -955,10 +1051,11 @@ fn take_key_pem(host: &mut ImportedHost) -> Option<String> {
 
 /// Does a row with no usable key and no stored password go to the SSH agent?
 /// That is what `ssh` does for an ssh config host, and a Termius host with no
-/// credentials says the same. PuTTY sessions keep the empty password, which
-/// ends in a password prompt.
+/// credentials says the same. The sessions of the other programs keep the empty
+/// password, which ends in a password prompt.
 fn falls_back_to_agent(host: &ImportedHost) -> bool {
-    host.password.is_none() && host.source != ImportSource::Putty
+    use ImportSource::{Backup, SshConfig, Termius};
+    host.password.is_none() && matches!(host.source, SshConfig | Termius | Backup)
 }
 
 /// Name for the vault copy of a row's key: the name the source gave it, the
@@ -977,7 +1074,7 @@ fn imported_key_name(host: &ImportedHost) -> String {
 }
 
 /// Auth for one imported row: the key, then the stored password, then the
-/// agent, then an empty password (PuTTY only, see `falls_back_to_agent`).
+/// agent, then an empty password (see `falls_back_to_agent`).
 /// `keys_failed` counts rows that carried key material we could not use.
 fn resolve_auth(
     vm: &mut VaultManager,
@@ -1034,28 +1131,38 @@ fn resolve_group_and_tags(vm: &mut VaultManager, host: &ImportedHost) -> (Option
 }
 
 /// Apply the `ProxyJump` links the ssh config declared, now that every
-/// imported host has a vault id. Returns how many hops were dropped. Those
-/// hosts stay direct, so the user has to be told.
+/// imported host has a vault id. Returns how many hosts were left without
+/// theirs. Those stay direct, so the user has to be told.
 fn link_jump_hosts(
     vm: &mut VaultManager,
     selected: &[(ImportedHost, Option<String>, Option<String>)],
     created: &[Option<Uuid>],
 ) -> usize {
     let entries = vm.list_entries().unwrap_or_default();
+    // The row a hop is named after comes before a host saved under the same name.
+    let rows: HashMap<&str, Uuid> = selected
+        .iter()
+        .zip(created)
+        .filter(|((host, _, _), _)| host.source == ImportSource::SshConfig)
+        .filter_map(|((host, _, _), id)| Some((host.label.as_str(), (*id)?)))
+        .collect();
     let mut skipped = 0usize;
 
     for ((host, _, _), entry_id) in selected.iter().zip(created) {
         let Some(entry_id) = *entry_id else { continue };
-        let target = match &host.jump {
+        let route = match &host.jump {
             None => continue,
-            Some(ImportedJump::MultiHop(raw)) | Some(ImportedJump::Malformed(raw)) => {
-                tracing::warn!(host = host.label, jump = raw, "ProxyJump cannot be linked");
+            Some(ImportedJump::Unusable(reason)) => {
+                tracing::warn!(host = host.label, reason, "ProxyJump cannot be linked");
                 skipped += 1;
                 continue;
             }
-            Some(ImportedJump::Single(target)) => target,
+            Some(ImportedJump::Route(route)) => route,
         };
-        let Some(jump_id) = find_jump_entry(&entries, target) else {
+        // The hops before the last one are the links of the last one.
+        let Some(target) = route.last() else { continue };
+        let row = rows.get(target.name.as_str()).copied();
+        let Some(jump_id) = row.or_else(|| find_jump_entry(&entries, target)) else {
             tracing::warn!(
                 host = host.label,
                 jump = target.name,
@@ -1072,17 +1179,42 @@ fn link_jump_hosts(
     skipped
 }
 
-/// Match a `ProxyJump` hop to a vault entry: by the alias first (it becomes
-/// the imported host's label), then by the address it resolves to.
+/// A saved jump host keeps its own route. When the config has another one for it, the hosts
+/// behind it say so.
+fn warn_about_other_routes(vm: &VaultManager, loaded: &mut [LoadedHost]) {
+    let entries = vm.list_entries().unwrap_or_default();
+    for host in loaded.iter_mut().map(|loaded| &mut loaded.host) {
+        let Some(ImportedJump::Route(route)) = &host.jump else {
+            continue;
+        };
+        let saved = route.last().and_then(|hop| find_jump_entry(&entries, hop));
+        let Some(chain) = saved.and_then(|id| vm.resolve_jump_chain_for(id).ok()) else {
+            continue;
+        };
+        let place = |host: &str, port: u16| (host.to_lowercase(), port);
+        let saved: Vec<_> = chain.iter().map(|e| place(&e.host, e.port)).collect();
+        let wanted: Vec<_> = route.iter().map(|hop| place(&hop.host, hop.port)).collect();
+        // One saved under the same name for another address is another host.
+        let is_same_hop = saved.last() == wanted.last();
+        if let Some(entry) = chain.last().filter(|_| is_same_hop && saved != wanted) {
+            let warning = trf!("{name} is saved with another route", name = entry.label);
+            host.warnings.push(warning);
+        }
+    }
+}
+
+/// Match a `ProxyJump` hop to a vault entry: by the address it resolves to,
+/// where the one named like the alias goes first, then by that name alone.
 fn find_jump_entry(entries: &[ServerEntrySummary], target: &JumpTarget) -> Option<Uuid> {
+    let is_named = |e: &&ServerEntrySummary| e.label == target.name;
+    let is_there = |e: &&ServerEntrySummary| {
+        e.host.eq_ignore_ascii_case(&target.host) && e.port == target.port
+    };
     entries
         .iter()
-        .find(|e| e.label == target.name)
-        .or_else(|| {
-            entries
-                .iter()
-                .find(|e| e.host.eq_ignore_ascii_case(&target.host) && e.port == target.port)
-        })
+        .find(|e| is_named(e) && is_there(e))
+        .or_else(|| entries.iter().find(is_there))
+        .or_else(|| entries.iter().find(is_named))
         .map(|e| e.id)
 }
 
@@ -1096,21 +1228,22 @@ impl Render for ImportView {
         let selected = self.selected_count();
 
         let summary = if total == 0 && self.is_scanning {
-            "Looking for hosts in ~/.ssh/config and PuTTY sessions…".to_string()
+            tr("Looking for hosts in ~/.ssh/config and PuTTY sessions…").to_string()
         } else if total == 0 {
-            "Nothing in ~/.ssh/config or PuTTY. \
-             You can still load a flint backup or a termius-export JSON file."
-                .to_string()
+            tr("Nothing in ~/.ssh/config or PuTTY. \
+             You can still import from a file or a folder.")
+            .to_string()
         } else if snippet_count == 0 {
-            format!(
-                "Found {}. Hosts already in the vault are unchecked.",
-                plural(host_count, "host")
+            trn!(
+                host_count,
+                "Found {count} host. Hosts already in the vault are unchecked.",
+                "Found {count} hosts. Hosts already in the vault are unchecked."
             )
         } else {
-            format!(
-                "Found {} and {}. The ones already in the vault are unchecked.",
-                plural(host_count, "host"),
-                plural(snippet_count, "snippet")
+            trf!(
+                "Found {hosts} and {snippets}. The ones already in the vault are unchecked.",
+                hosts = trn!(host_count, "{count} host", "{count} hosts"),
+                snippets = trn!(snippet_count, "{count} snippet", "{count} snippets")
             )
         };
 
@@ -1120,8 +1253,12 @@ impl Render for ImportView {
             .child(
                 v_flex()
                     .gap(rems_from_px(2.))
-                    .child(controls::dialog_title("Import"))
-                    .child(controls::description_text(summary)),
+                    .child(controls::dialog_title(tr("Import")))
+                    .child(controls::description_text(summary))
+                    .child(controls::description_text(tr(
+                        "From a file: flint backup, termius-export JSON, MobaXterm, Xshell, \
+                         SecureCRT or CSV. From a folder: Xshell, SecureCRT or MobaXterm.",
+                    ))),
             );
 
         let mut notes: Vec<gpui::AnyElement> = Vec::new();
@@ -1158,13 +1295,19 @@ impl Render for ImportView {
             );
         }
 
-        let cancel =
-            controls::quiet_button("import-cancel", if total == 0 { "Close" } else { "Cancel" })
-                .on_click(cx.listener(|_, _, _, cx| {
-                    cx.emit(ImportViewEvent::Cancelled);
-                }));
+        let cancel = controls::quiet_button(
+            "import-cancel",
+            if total == 0 {
+                tr("Close")
+            } else {
+                tr("Cancel")
+            },
+        )
+        .on_click(cx.listener(|_, _, _, cx| {
+            cx.emit(ImportViewEvent::Cancelled);
+        }));
         let confirm = (total > 0).then(|| {
-            controls::primary_button("import-confirm", format!("Import {selected}"))
+            controls::primary_button("import-confirm", trf!("Import {count}", count = selected))
                 .disabled(selected == 0)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.import_selected(cx);
@@ -1186,7 +1329,7 @@ impl ImportView {
         let select_all = (total > 0).then(|| {
             Checkbox::new("import-all")
                 .checked(selected == total)
-                .label("Select all")
+                .label(tr("Select all"))
                 .on_click(cx.listener(|this, checked: &bool, _, cx| {
                     this.set_all(*checked, cx);
                 }))
@@ -1199,32 +1342,25 @@ impl ImportView {
             actions = actions.child(
                 controls::quiet_button(
                     "import-termius-installed",
-                    "Import from Termius on this computer",
+                    tr("Import from Termius on this computer"),
                 )
                 .loading(self.is_reading_termius)
                 .disabled(self.is_reading_termius)
-                .tooltip(
-                    "Read the Termius installed here directly. \
-                     Needs access to its data and the system keychain.",
-                )
+                .tooltip(tr("Read the Termius installed here directly. \
+                     Needs access to its data and the system keychain."))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.pick_installed_termius(window, cx);
                 })),
             );
         }
         actions = actions.child(
-            controls::quiet_button("import-termius-file", "Load termius-export JSON…")
-                .tooltip("flint's own termius-export JSON format.")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.pick_termius_file(window, cx);
-                })),
+            controls::quiet_button("import-file", tr("From a file…"))
+                .on_click(cx.listener(|this, _, window, cx| this.pick(false, window, cx))),
         );
         actions = actions.child(
-            controls::quiet_button("import-backup-file", "Load flint backup…")
-                .tooltip("A file made with \"Export to a file\" in the settings.")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.pick_backup(window, cx);
-                })),
+            controls::quiet_button("import-folder", tr("From a folder…"))
+                .tooltip(tr("The Sessions folder of Xshell or SecureCRT."))
+                .on_click(cx.listener(|this, _, window, cx| this.pick(true, window, cx))),
         );
         h_flex()
             .px(rems_from_px(ROW_PADDING))
@@ -1243,7 +1379,7 @@ impl ImportView {
         for (ix, c) in self.candidates.iter().enumerate() {
             if previous_source != Some(c.host.source) {
                 list_items.push(section_head(
-                    c.host.source.display_label(),
+                    tr(c.host.source.display_label()),
                     previous_source.is_none(),
                 ));
                 previous_source = Some(c.host.source);
@@ -1265,13 +1401,22 @@ impl ImportView {
             };
             let jump_badge = match &c.host.jump {
                 None => None,
-                Some(ImportedJump::Single(target)) => Some((format!("via {}", target.name), muted)),
-                Some(ImportedJump::MultiHop(_)) => {
-                    Some(("multi-hop jump skipped".to_string(), warning))
+                Some(ImportedJump::Route(route)) => {
+                    let hops: Vec<&str> = route.iter().map(|hop| hop.name.as_str()).collect();
+                    Some((trf!("via {jump}", jump = hops.join(" → ")), muted))
                 }
-                Some(ImportedJump::Malformed(_)) => {
-                    Some(("jump not understood".to_string(), warning))
-                }
+                Some(ImportedJump::Unusable(reason)) => Some((tr(reason).to_string(), warning)),
+            };
+            let forwards: Vec<String> = c
+                .host
+                .forwards
+                .iter()
+                .map(|forward| forward.spec().route_label())
+                .collect();
+            let row_warning = match c.host.warnings.as_slice() {
+                [] => None,
+                [only] => Some(only.clone()),
+                [first, rest @ ..] => Some(format!("{first}, +{}", rest.len())),
             };
 
             // Only a backup's rows name a key without carrying it.
@@ -1280,46 +1425,69 @@ impl ImportView {
             let command = c.host.proxy_command.clone();
             let command = command.filter(|_| c.backup_id.is_some());
             let check = Checkbox::new(("import-check", ix)).checked(c.is_selected);
+            let mut details: Vec<gpui::AnyElement> = Vec::new();
+            if !c.host.group_path.is_empty() {
+                details.push(badge(&c.host.group_path.join(" / "), muted));
+            }
+            details.extend(c.host.tags.iter().map(|t| badge(&format!("#{t}"), muted)));
+            if has_backup_key || c.key_pem.is_some() || c.host.identity_file.is_some() {
+                // A default key shows its file name, so it is clear
+                // which key is copied into the vault.
+                let text = match c.host.is_default_identity {
+                    true => imported_key_name(&c.host),
+                    false => tr_in("import", "key").to_string(),
+                };
+                details.push(badge(&text, muted));
+            }
+            if !has_backup_key && c.key_pem.is_none() && falls_back_to_agent(&c.host) {
+                details.push(badge(tr_in("import", "agent"), muted));
+            }
+            let has_command = command.is_some();
+            details.extend(command.map(|command| command_badge(ix, &command, warning)));
+            if let Some(name) = c.host.startup_snippet.as_deref() {
+                details.push(badge(&trf!("startup: {command}", command = name), muted));
+            }
+            if let Some(command) = c.host.remote_command.clone() {
+                let text = trf!("startup: {command}", command = command);
+                details.push(badge_with_more(
+                    ("import-remote", ix),
+                    &text,
+                    command,
+                    muted,
+                ));
+            }
+            if !forwards.is_empty() {
+                let text = trn!(forwards.len(), "{count} forward", "{count} forwards");
+                let all = forwards.join("\n");
+                details.push(badge_with_more(("import-forwards", ix), &text, all, muted));
+            }
+            if let Some(text) = row_warning {
+                let all = c.host.warnings.join("\n");
+                details.push(badge_with_more(
+                    ("import-warnings", ix),
+                    &text,
+                    all,
+                    warning,
+                ));
+            }
+            details.extend(jump_badge.map(|(text, color)| badge(&text, color)));
+            details.extend(c.is_in_vault.then(|| exists_marker(cx)));
+
             let row = list_row(("import-row", ix), check, name, addr, true)
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)))
-                .when(!c.host.group_path.is_empty(), |el| {
-                    el.child(badge(&c.host.group_path.join(" / "), muted))
-                })
-                .children(c.host.tags.iter().map(|t| badge(&format!("#{t}"), muted)))
-                .when(
-                    has_backup_key || c.key_pem.is_some() || c.host.identity_file.is_some(),
-                    |el| {
-                        // A default key shows its file name, so it is clear
-                        // which key is copied into the vault.
-                        let text = if c.host.is_default_identity {
-                            imported_key_name(&c.host)
-                        } else {
-                            "key".to_string()
-                        };
-                        el.child(badge(&text, muted))
-                    },
-                )
-                .when(
-                    !has_backup_key && c.key_pem.is_none() && falls_back_to_agent(&c.host),
-                    |el| el.child(badge("agent", muted)),
-                )
-                .when_some(command, |el, command| {
-                    el.child(
-                        div()
-                            .id(("import-command", ix))
-                            .child(badge("runs a local command", warning))
-                            .tooltip(move |window, cx| {
-                                Tooltip::new(command.clone()).build(window, cx)
-                            }),
-                    )
-                })
-                .when_some(c.host.startup_snippet.as_deref(), |el, name| {
-                    el.child(badge(&format!("startup: {name}"), muted))
-                })
-                .when_some(jump_badge, |el, (text, color)| {
-                    el.child(badge(&text, color))
-                })
-                .when(c.is_in_vault, |el| el.child(exists_marker(cx)));
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle(ix, cx)));
+            let row = match details.len() {
+                0..=2 if !has_command => row.children(details),
+                // More would leave no room for the address.
+                _ => row.flex_wrap().gap_y_0().child(
+                    h_flex()
+                        .w_full()
+                        .flex_wrap()
+                        .gap_x(rems_from_px(8.))
+                        .pl(rems_from_px(22.))
+                        .pb(rems_from_px(6.))
+                        .children(details),
+                ),
+            };
 
             // The only place this dialog asks for a passphrase: under
             // the row of an encrypted key whose passphrase is not known.
@@ -1338,7 +1506,7 @@ impl ImportView {
                                 div()
                                     .text_size(rems_from_px(12.))
                                     .text_color(flint_theme::muted_gray())
-                                    .child("Passphrase"),
+                                    .child(tr("Passphrase")),
                             )
                             .child(div().flex_1().child(controls::text_field(input)))
                     });
@@ -1352,7 +1520,7 @@ impl ImportView {
         }
 
         if !self.snippets.is_empty() {
-            list_items.push(section_head("Snippets", self.candidates.is_empty()));
+            list_items.push(section_head(tr("Snippets"), self.candidates.is_empty()));
         }
         for (ix, c) in self.snippets.iter().enumerate() {
             let preview = c.snippet.script.lines().next().unwrap_or_default().trim();
@@ -1370,11 +1538,11 @@ impl ImportView {
         let backup = self.open_backup.as_ref();
         if let Some((backup, names)) = backup.and_then(|b| Some((b, b.unused.clone()?))) {
             let is_first = self.candidates.is_empty() && self.snippets.is_empty();
-            list_items.push(section_head("Not used by a host", is_first));
+            list_items.push(section_head(tr("Not used by a host"), is_first));
             let row = list_row(
                 "import-unused-row",
                 Checkbox::new("import-unused-check").checked(backup.is_unused_selected),
-                "Other keys and proxies".to_string(),
+                tr("Other keys and proxies").to_string(),
                 names,
                 false,
             )
@@ -1397,7 +1565,7 @@ fn render_password_row(locked: &LockedBackup, cx: &mut Context<ImportView>) -> i
                 .child(controls::text_field(&locked.password).mask_toggle()),
         )
         .child(
-            controls::quiet_button("import-backup-open", "Open")
+            controls::quiet_button("import-backup-open", tr("Open"))
                 .loading(is_opening)
                 .disabled(is_opening)
                 .on_click(cx.listener(|this, _, window, cx| this.open_picked_backup(window, cx))),
@@ -1453,9 +1621,41 @@ fn list_row(
 fn badge(text: &str, color: gpui::Hsla) -> gpui::AnyElement {
     div()
         .flex_none()
+        .max_w(rems_from_px(200.))
+        .truncate()
         .text_size(rems_from_px(11.))
         .text_color(color)
         .child(text.to_string())
+        .into_any_element()
+}
+
+/// A badge with the whole story in its tooltip.
+fn badge_with_more(
+    id: impl Into<gpui::ElementId>,
+    text: &str,
+    more: String,
+    color: gpui::Hsla,
+) -> gpui::AnyElement {
+    div()
+        .id(id)
+        .flex_none()
+        .child(badge(text, color))
+        .tooltip(controls::long_tooltip(more))
+        .into_any_element()
+}
+
+/// The command a host runs on this computer to connect. Nothing of it can hide or turn text.
+fn command_badge(ix: usize, command: &str, color: gpui::Hsla) -> gpui::AnyElement {
+    let command = visible_line(command);
+    div()
+        .id(("import-command", ix))
+        .flex_none()
+        .max_w_full()
+        .truncate()
+        .text_size(rems_from_px(11.))
+        .text_color(color)
+        .child(trf!("runs on this computer: {command}", command = command))
+        .tooltip(controls::long_tooltip(command))
         .into_any_element()
 }
 
@@ -1473,7 +1673,7 @@ fn exists_marker(cx: &Context<ImportView>) -> gpui::AnyElement {
         .bg(warning.opacity(0.12))
         .text_size(rems_from_px(11.))
         .text_color(warning)
-        .child("exists")
+        .child(tr("exists"))
         .into_any_element()
 }
 
@@ -1515,25 +1715,22 @@ mod tests {
         }
     }
 
+    fn quick_kdf() -> crate::vault::format::KdfParams {
+        crate::vault::format::KdfParams {
+            m_cost: 8,
+            t_cost: 1,
+            p_cost: 1,
+        }
+    }
+
     fn test_vault(dir: &tempfile::TempDir) -> VaultManager {
         VaultManager::create_with_params(
             &dir.path().join("vault.bin"),
             &secrecy::SecretString::new("pw".to_string()),
-            crate::vault::format::KdfParams {
-                m_cost: 8,
-                t_cost: 1,
-                p_cost: 1,
-            },
+            quick_kdf(),
         )
         .unwrap()
         .0
-    }
-
-    #[test]
-    fn plural_adds_an_s_except_for_one() {
-        assert_eq!(plural(0, "host"), "0 hosts");
-        assert_eq!(plural(1, "host"), "1 host");
-        assert_eq!(plural(2, "snippet"), "2 snippets");
     }
 
     #[test]
@@ -1546,17 +1743,17 @@ mod tests {
         ];
         assert_eq!(
             skipped_summary(&two).unwrap(),
-            "Skipped 2 records in the export file: host \"a\" (no address), \
+            "Skipped 2 records: host \"a\" (no address), \
              key #2 (missing field `pem`)."
         );
         assert_eq!(
             skipped_summary(&two[..1]).unwrap(),
-            "Skipped 1 record in the export file: host \"a\" (no address)."
+            "Skipped 1 record: host \"a\" (no address)."
         );
 
         let many: Vec<String> = (1..=8).map(|n| format!("host #{n} (bad)")).collect();
         let summary = skipped_summary(&many).unwrap();
-        assert!(summary.starts_with("Skipped 8 records in"), "{summary}");
+        assert!(summary.starts_with("Skipped 8 records: "), "{summary}");
         assert!(summary.contains("host #5 (bad), and 3 more."), "{summary}");
         assert!(!summary.contains("host #6"), "{summary}");
     }
@@ -1580,6 +1777,10 @@ mod tests {
             jump: None,
             forward_agent: false,
             proxy_command: None,
+            remote_command: None,
+            forwards: Vec::new(),
+            notes: None,
+            warnings: Vec::new(),
             source: ImportSource::Termius,
         }
     }
@@ -1786,6 +1987,138 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
         assert_eq!(vm.get_entry(db.id).unwrap().startup_snippet, None);
     }
 
+    fn config_hosts(text: &str) -> Vec<(ImportedHost, Option<String>, Option<String>)> {
+        let dir = tempfile::tempdir().unwrap();
+        crate::import::parse_ssh_config(text, dir.path())
+            .into_iter()
+            .map(|host| (host, None, None))
+            .collect()
+    }
+
+    fn way_to(vm: &VaultManager, label: &str) -> Vec<String> {
+        let entries = vm.list_entries().unwrap();
+        let id = entries.iter().find(|e| e.label == label).unwrap().id;
+        let chain = vm.resolve_jump_chain_for(id).unwrap();
+        chain.into_iter().map(|entry| entry.label).collect()
+    }
+
+    #[test]
+    fn a_chain_of_jump_hosts_is_made_and_linked() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vm = test_vault(&dir);
+        let hosts = config_hosts(
+            "Host web\n  ProxyJump one,two,three\n\nHost three\n\nHost lone\n  ProxyJump one\n",
+        );
+        let counts = write_selected(&mut vm, &hosts, &[]);
+        assert_eq!((counts.added, counts.jumps_skipped), (6, 0));
+        assert_eq!(
+            way_to(&vm, "web"),
+            ["one", "two", "three via one, two", "web"]
+        );
+        assert_eq!(way_to(&vm, "lone"), ["one", "lone"]);
+        assert_eq!(way_to(&vm, "three"), ["three"]);
+    }
+
+    #[test]
+    fn a_hop_that_was_unchecked_leaves_the_host_direct_and_is_counted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vm = test_vault(&dir);
+        let mut hosts = config_hosts("Host web\n  ProxyJump gate\n");
+        hosts.retain(|(host, ..)| host.label == "web");
+        assert_eq!(write_selected(&mut vm, &hosts, &[]).jumps_skipped, 1);
+        assert_eq!(way_to(&vm, "web"), ["web"]);
+    }
+
+    #[test]
+    fn a_saved_jump_host_keeps_its_route_and_the_list_says_so() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vm = test_vault(&dir);
+        let saved = config_hosts("Host gate\n  HostName 10.0.0.1\n  ProxyJump old\n");
+        write_selected(&mut vm, &saved, &[]);
+
+        let warnings = |text: &str| {
+            let hosts = config_hosts(text).into_iter();
+            let mut loaded: Vec<LoadedHost> = hosts.map(|(host, ..)| load_host(host)).collect();
+            warn_about_other_routes(&vm, &mut loaded);
+            loaded.remove(0).host.warnings
+        };
+        let other = "Host web\n  ProxyJump new,gate\n\nHost gate\n  HostName 10.0.0.1\n";
+        assert_eq!(warnings(other), ["gate is saved with another route"]);
+        assert!(warnings(&other.replace("new", "old")).is_empty());
+        assert!(warnings("Host web\n  ProxyJump unknown\n").is_empty());
+        // Another host that only shares the name.
+        let namesake = "Host web\n  ProxyJump gate\n\nHost gate\n  HostName 10.0.0.2\n";
+        assert!(warnings(namesake).is_empty());
+
+        let mut hosts = config_hosts(other);
+        hosts.truncate(1);
+        let counts = write_selected(&mut vm, &hosts, &[]);
+        assert_eq!(counts.jumps_skipped, 0);
+        assert_eq!(way_to(&vm, "web"), ["old", "gate", "web"]);
+
+        // Imported again on purpose, the new one is what the config meant.
+        let hosts = config_hosts("Host db\n  ProxyJump gate\n\nHost gate\n  HostName 10.0.0.1\n");
+        write_selected(&mut vm, &hosts, &[]);
+        assert_eq!(way_to(&vm, "db"), ["gate", "db"]);
+    }
+
+    #[test]
+    fn a_remote_command_and_forwards_are_saved_with_the_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vm = test_vault(&dir);
+        let hosts =
+            config_hosts("Host web\n  RemoteCommand tmux new -A\n  LocalForward 8080 db:80\n");
+        write_selected(&mut vm, &hosts, &[]);
+
+        let id = vm.list_entries().unwrap()[0].id;
+        let web = vm.get_entry(id).unwrap();
+        assert_eq!(web.snippets[0].script, "tmux new -A");
+        assert_eq!(web.startup_snippet, Some(web.snippets[0].id));
+        assert_eq!(web.forwards.len(), 1);
+        assert!(!web.forwards[0].auto_start);
+        assert!(vm.list_snippets().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_picked_file_is_recognized_by_its_content() {
+        let dir = tempfile::tempdir().unwrap();
+        let load = |name: &str, content: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            load_picked(&path)
+        };
+        let source = |picked: Result<Picked, String>| match picked {
+            Ok(Picked::Hosts(file)) => file.hosts[0].host.source,
+            Ok(Picked::Backup(_)) => panic!("not a backup"),
+            Err(e) => panic!("{e}"),
+        };
+        let csv = load("hosts.txt", b"host,notes\nweb,mine\n");
+        assert_eq!(source(csv), ImportSource::Csv);
+        let xshell = load("web.xsh", b"[CONNECTION]\nHost=web\n");
+        assert_eq!(source(xshell), ImportSource::Xshell);
+        assert!(load("a.json", b"{ \"hosts\": 1 }").is_err());
+        assert!(load("a.bin", &[0, 1, 2]).is_err());
+        assert!(load_picked(&dir.path().join("missing")).is_err());
+
+        let password = secrecy::SecretString::new("a long backup password".to_string());
+        let path = dir.path().join("mine.csv");
+        let vm = test_vault(&dir);
+        vm.backup().write(&path, &password, &quick_kdf()).unwrap();
+        assert!(matches!(load_picked(&path), Ok(Picked::Backup(_))));
+    }
+
+    #[test]
+    fn a_session_of_another_program_asks_for_the_password() {
+        use ImportSource::{Csv, MobaXterm, SecureCrt, Xshell};
+        for source in [Csv, MobaXterm, SecureCrt, Xshell] {
+            let host = ImportedHost {
+                source,
+                ..ssh_config_host(None, false)
+            };
+            assert!(!falls_back_to_agent(&host));
+        }
+    }
+
     /// A re-import must reuse the snippet already stored, not stack up copies.
     #[test]
     fn a_snippet_that_is_already_stored_is_reused() {
@@ -1836,6 +2169,7 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
             color: None,
             totp: None,
             is_tmux: false,
+            had_extras: false,
             created_at: 1,
             updated_at: 1,
         }
@@ -1858,7 +2192,7 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
         let row = backup_host(&backup, &web);
         assert_eq!(row.key_name.as_deref(), Some("deploy"));
         assert_eq!(row.proxy_command.as_deref(), Some("nc %h %p"));
-        assert!(matches!(&row.jump, Some(ImportedJump::Single(jump)) if jump.name == "gate"));
+        assert!(matches!(&row.jump, Some(ImportedJump::Route(route)) if route[0].name == "gate"));
         // The list needs to know there is a password, not which.
         let row = backup_host(&backup, &gate);
         assert_eq!(row.password.as_deref(), Some(""));
@@ -1900,9 +2234,12 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
             added: 1,
             proxies_added: 2,
             autostarts_off: 1,
+            agents_off: 2,
+            startups_lost: 1,
             ..Default::default()
         };
         let (message, has_problem) = counts.message();
+        assert!(message.contains("off for 2 hosts.") && message.contains("1 host came without"));
         assert!(message.starts_with("Imported 1 host. 2 proxies added. 1 forward"));
         assert!(!message.contains("key") && !has_problem);
         let counts = ImportCounts {
@@ -1928,6 +2265,17 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
         ];
         let found = find_jump_entry(&entries, &target("gate", "gate.internal", 22)).unwrap();
         assert_eq!(found, entries[1].id);
+    }
+
+    #[test]
+    fn a_jump_hop_at_another_address_is_the_last_choice() {
+        let entries = vec![
+            summary("gate", "10.0.0.9", 22),
+            summary("bastion", "gate.internal", 22),
+        ];
+        let hop = target("gate", "gate.internal", 22);
+        assert_eq!(find_jump_entry(&entries, &hop), Some(entries[1].id));
+        assert_eq!(find_jump_entry(&entries[..1], &hop), Some(entries[0].id));
     }
 
     /// A hop covered only by a wildcard block (`Host dev-*`) is no host's

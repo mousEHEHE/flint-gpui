@@ -6,50 +6,53 @@ use gpui::{Context, SharedString, Window};
 use gpui_component::{h_flex, tooltip::Tooltip, v_flex, Icon};
 use uuid::Uuid;
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::controls::{self, group};
 use crate::ui::rems_from_px;
 use crate::vault::{TrashReason, TrashSummary, VaultError, VaultManager, TRASH_DAYS};
+use crate::{key, trf};
 
 use super::common::{fmt_relative, list_title};
 use super::view::SettingsView;
 
 /// Added to a delete question whose record goes to the trash.
-pub(super) const KEPT_NOTE: &str = "It stays in Settings, Recently deleted for 30 days.";
+pub(super) const KEPT_NOTE: &str = key!("It stays in Settings, Recently deleted for 30 days.");
 
 impl SettingsView {
     pub(super) fn render_trash(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let vault = self.vault_state.read(cx).manager();
         let items = vault.map(VaultManager::trash).unwrap_or_default();
         let empty = (!items.is_empty()).then(|| {
-            controls::danger_button("trash-empty", "Empty…", true, cx)
+            controls::danger_button("trash-empty", tr("Empty…"), true, cx)
                 .on_click(cx.listener(|this, _, window, cx| this.confirm_empty_trash(window, cx)))
         });
-        let header = controls::title_row(list_title("Recently deleted", items.len()));
-        let about = format!(
+        let header = controls::title_row(list_title(tr("Recently deleted"), items.len()));
+        let about = trf!(
             "Kept on this device for {TRASH_DAYS} days, or less when there is a lot. An edit that \
-             lost to another device's is here too."
+             lost to another device's is here too.",
+            TRASH_DAYS = TRASH_DAYS
         );
-        let count = items.len();
-        let rows = items.iter().enumerate().map(|(ix, item)| {
-            self.render_trash_row(ix, count, item, cx)
-                .into_any_element()
-        });
+        let rows = items
+            .iter()
+            .enumerate()
+            .map(|(ix, item)| self.render_trash_row(ix, item, cx).into_any_element());
         let list = if items.is_empty() {
-            controls::list_empty("Nothing was deleted lately.").mt(rems_from_px(20.))
+            vec![controls::list_empty(tr("Nothing was deleted lately.")).into_any_element()]
         } else {
-            group("", rows.collect())
+            rows.collect()
         };
         let error = self.trash_error.clone();
         controls::page(
             "trash-page",
             header.children(empty),
             v_flex()
-                .child(controls::description_text(about))
+                .child(controls::description_text(about).mt(rems_from_px(18.)))
                 .children(error.map(|text| {
                     controls::status_line(text, crate::theme::red_error()).mt(rems_from_px(10.))
                 }))
-                .child(list),
+                .child(group("", list).mt(rems_from_px(12.))),
         )
         .track_scroll(&self.page_scroll)
     }
@@ -57,13 +60,12 @@ impl SettingsView {
     fn render_trash_row(
         &self,
         ix: usize,
-        count: usize,
         item: &TrashSummary,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = item.id;
         let restore =
-            controls::quiet_button(("trash-restore", ix), "Restore").on_click(cx.listener(
+            controls::quiet_button(("trash-restore", ix), tr("Restore")).on_click(cx.listener(
                 move |this, _, _, cx| this.change_trash(|vault| vault.restore_from_trash(id), cx),
             ));
         let name = item.name.clone();
@@ -73,11 +75,11 @@ impl SettingsView {
             true,
             cx,
         )
-        .tooltip(|window, cx| Tooltip::new("Delete forever").build(window, cx))
+        .tooltip(|window, cx| Tooltip::new(tr("Delete forever")).build(window, cx))
         .on_click(cx.listener(move |this, _, window, cx| {
             this.confirm_delete_forever(id, &name, window, cx)
         }));
-        controls::list_row(("trash-row", ix), ix == 0, ix + 1 == count, false)
+        controls::list_row(("trash-row", ix), false)
             .child(
                 v_flex()
                     .flex_1()
@@ -107,7 +109,7 @@ impl SettingsView {
         self.trash_error = match changed {
             Some(Err(e)) => {
                 tracing::error!(?e, "failed to change the recently deleted records");
-                Some(e.to_string())
+                Some(tr_error(&e))
             }
             _ => None,
         };
@@ -121,15 +123,15 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let title = format!("Delete \"{name}\" forever?");
-        self.ask_then_change(title.into(), "Delete", window, cx, move |vault| {
+        let title = trf!("Delete \"{name}\" forever?", name = name);
+        self.ask_then_change(title.into(), tr("Delete"), window, cx, move |vault| {
             vault.delete_from_trash(id)
         });
     }
 
     fn confirm_empty_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let title = "Empty recently deleted?".into();
-        self.ask_then_change(title, "Empty", window, cx, VaultManager::empty_trash);
+        let title = tr("Empty recently deleted?").into();
+        self.ask_then_change(title, tr("Empty"), window, cx, VaultManager::empty_trash);
     }
 
     fn ask_then_change(
@@ -142,7 +144,7 @@ impl SettingsView {
     ) {
         let question = Question {
             title,
-            message: "This cannot be undone.".into(),
+            message: tr("This cannot be undone.").into(),
             preview: None,
             confirm_label: confirm_label.into(),
             is_danger: true,
@@ -158,16 +160,16 @@ impl SettingsView {
 /// "Host · Deleted on another device · ops / Servers".
 fn about_item(item: &TrashSummary) -> String {
     let kind = match item.kind {
-        "host" => "Host",
-        "key" => "SSH key",
-        "snippet" => "Snippet",
-        _ => "Proxy",
+        "host" => tr("Host"),
+        "key" => tr("SSH key"),
+        "snippet" => tr("Snippet"),
+        _ => tr("Proxy"),
     };
     let reason = match item.reason {
-        TrashReason::DeletedHere => "Deleted here",
-        TrashReason::DeletedElsewhere => "Deleted on another device",
-        TrashReason::ReplacedElsewhere => "Your edit, replaced by another device's",
-        TrashReason::ReplacedByRestore => "Replaced by a restored version",
+        TrashReason::DeletedHere => tr("Deleted here"),
+        TrashReason::DeletedElsewhere => tr("Deleted on another device"),
+        TrashReason::ReplacedElsewhere => tr("Your edit, replaced by another device's"),
+        TrashReason::ReplacedByRestore => tr("Replaced by a restored version"),
     };
     let parts = [Some(kind), Some(reason), item.team_name.as_deref()];
     parts

@@ -2,32 +2,35 @@ use gpui::prelude::*;
 use gpui::{div, App, Context, Entity, SharedString, Window};
 use gpui_component::{
     h_flex,
-    select::Select,
     slider::{Slider, SliderEvent, SliderState},
-    v_flex, Sizable as _,
+    v_flex, ActiveTheme as _, IconName,
 };
 
+use crate::core_errors::tr_error;
+use crate::i18n::{self, tr, Language, TRANSLATIONS};
 use crate::preferences::{
     AppIcon, Pane, Preferences, TerminalScheme, ThemePreference, DEFAULT_UI_FONT_SIZE,
     MAX_PANE_TRANSPARENCY,
 };
 use crate::theme::ThemeLibrary;
 use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::rems_from_px;
 use crate::ui::theme_preview;
+use crate::{key, trf, trn};
 
 use super::common::{
     count_set, findable, is_modified, note_line, reset_to_default, row, with_reset,
 };
 use super::view::{InstalledTerminalFonts, SettingsView};
 use super::SettingsSection;
-use crate::ui::controls::{self, group, Choice, ListSelect, SelectChoice, TabStop as _};
+use crate::ui::controls::{self, group, Choice, SelectChoice, TabStop as _};
 
 pub(super) const PANES: [(Pane, &str); 4] = [
-    (Pane::Sidebar, "Sidebar"),
-    (Pane::Content, "Content"),
-    (Pane::SidePanel, "Side panel"),
-    (Pane::Terminal, "Terminal"),
+    (Pane::Sidebar, key!("Sidebar")),
+    (Pane::Content, key!("Content")),
+    (Pane::SidePanel, key!("Side panel")),
+    (Pane::Terminal, key!("Terminal")),
 ];
 
 impl SettingsView {
@@ -36,146 +39,140 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let mode = cx.global::<Preferences>().theme;
-        let mut theme_rows = vec![findable(
-            "Theme",
-            controls::block(render_theme_modes(cx)).children(terminal_scheme_note(cx)),
-        )
-        .into_any_element()];
-        if mode != ThemePreference::Light {
-            theme_rows.push(self.render_theme_grid(false, cx).into_any_element());
-        }
-        if mode != ThemePreference::Dark {
-            theme_rows.push(self.render_theme_grid(true, cx).into_any_element());
-        }
-        if cfg!(any(target_os = "macos", windows)) {
-            let icons = with_reset(
-                "app-icon-reset",
-                is_modified(cx, |p| p.app_icon),
-                |_, cx| {
-                    reset_to_default(cx, |p, default| p.app_icon = default.app_icon);
-                    crate::app_icon::apply(cx);
-                    cx.refresh_windows();
-                },
-                render_app_icons(cx),
-                cx,
-            );
-            theme_rows.push(
-                row(
-                    "App icon",
-                    Some("Auto follows the light or dark mode".into()),
-                    icons,
-                )
-                .into_any_element(),
-            );
-        }
-        theme_rows.push(self.render_theme_files(cx).into_any_element());
-
         v_flex()
-            .child(group("Theme", theme_rows))
-            .child(group("Window", self.render_window_rows(cx)))
-            .child(group("Interface", self.render_interface_rows(window, cx)))
+            .child(group(tr("Theme"), self.render_theme_rows(cx)))
+            .child(group(
+                tr("Interface"),
+                self.render_interface_rows(window, cx),
+            ))
             .child(self.render_advanced(window, cx))
-            .child(group("", vec![render_reset_all(cx).into_any_element()]))
     }
 
-    fn render_theme_grid(&self, is_light: bool, cx: &mut Context<Self>) -> gpui::Div {
-        let (label, reset_id, toggle_id, description) = if is_light {
-            (
-                "Light theme",
-                "light-theme-reset",
-                "light-themes-toggle",
-                "Used in light mode",
-            )
-        } else {
-            (
-                "Dark theme",
-                "dark-theme-reset",
-                "dark-themes-toggle",
-                "Used in dark mode",
-            )
+    fn render_theme_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mode = cx.global::<Preferences>().theme;
+        let modes = [
+            ThemePreference::Dark,
+            ThemePreference::Light,
+            ThemePreference::System,
+        ];
+        let mode_switch = controls::segmented(
+            "theme-mode",
+            modes.map(|mode| (mode, mode.label().into())).to_vec(),
+            Some(mode),
+            set_theme_preference,
+        );
+        // Whether each grid is the light one.
+        let grids: &[bool] = match mode {
+            ThemePreference::Dark => &[false],
+            ThemePreference::Light => &[true],
+            ThemePreference::System => &[false, true],
         };
-        let chosen = Preferences::theme_id(is_light, cx);
         let is_open = self.is_every_theme_shown;
-
-        let library = cx.default_global::<ThemeLibrary>();
-        let mut themes = library.previews(is_light);
-        let count = themes.len();
-        let current = library
-            .preview_or_default(&chosen, is_light)
-            .map_or(chosen.as_str(), |theme| theme.id.as_str());
-        if !is_open {
-            themes = collapsed(themes, |theme| theme.id == current);
+        let (mut shown, mut others) = (Vec::new(), Vec::new());
+        for is_light in grids.iter().copied() {
+            let chosen = Preferences::theme_id(is_light, cx);
+            let library = cx.default_global::<ThemeLibrary>();
+            let current = library
+                .preview_or_default(&chosen, is_light)
+                .map_or(chosen.as_str(), |theme| theme.id.as_str());
+            let mut themes = library.previews(is_light);
+            themes.sort_by_key(|theme| {
+                FIRST_THEMES
+                    .iter()
+                    .position(|id| theme.id == *id)
+                    .unwrap_or(FIRST_THEMES.len())
+            });
+            let (first, rest) = split_themes(themes, is_open, |theme| theme.id == current);
+            let label = (grids.len() > 1).then(|| theme_label(is_light));
+            shown.push(findable(
+                theme_label(is_light),
+                theme_cards(label, &first, current, is_light),
+            ));
+            if !rest.is_empty() {
+                others.push(theme_cards(label, &rest, current, is_light));
+            }
         }
-        let grid = theme_preview::grid(&themes, current, move |id, _, cx| {
-            crate::theme::set_theme_choice(is_light, id.to_string(), cx)
-        });
 
-        let toggle = (count > COLLAPSED_THEMES).then(|| {
-            let label = if is_open {
-                "Show fewer".to_string()
-            } else {
-                format!("Show all {count} themes")
-            };
-            controls::quiet_button(toggle_id, label).on_click(cx.listener(|this, _, _, cx| {
+        let mut rows = vec![v_flex()
+            .child(row(tr("Mode"), None, mode_switch))
+            .children(shown)
+            .children(terminal_scheme_note(cx))
+            .into_any_element()];
+        if !others.is_empty() {
+            let grids = grids.to_vec();
+            let is_changed = grids.iter().any(|is_light| {
+                Preferences::theme_id(*is_light, cx) != default_theme_id(*is_light)
+            });
+            let toggle = controls::quiet_button(
+                "other-themes-toggle",
+                if is_open { tr("Hide") } else { tr("Show") },
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
                 this.is_every_theme_shown = !this.is_every_theme_shown;
                 cx.notify();
-            }))
-        });
-        let control = with_reset(
-            reset_id,
-            chosen != default_theme_id(is_light),
-            move |_, cx| crate::theme::set_theme_choice(is_light, default_theme_id(is_light), cx),
-            div().children(toggle),
-            cx,
-        );
-        v_flex()
-            .child(row(label, Some(description.into()), control))
-            .child(
-                div()
-                    .px(rems_from_px(controls::ROW_INSET))
-                    .pb(rems_from_px(12.))
-                    .child(grid),
-            )
-    }
-
-    fn render_window_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let mut rows = Vec::new();
-        if crate::theme::can_blur() {
-            let translucency = with_reset(
-                "translucency-reset",
-                is_modified(cx, |p| p.translucency),
-                |window, cx| {
-                    let amount = Preferences::default().translucency;
-                    crate::theme::set_translucency(amount, window, cx)
+            }));
+            let control = with_reset(
+                "theme-reset",
+                is_changed,
+                move |_, cx| {
+                    for is_light in grids.iter().copied() {
+                        crate::theme::set_theme_choice(is_light, default_theme_id(is_light), cx);
+                    }
                 },
-                render_translucency(cx),
+                toggle,
                 cx,
             );
             rows.push(
-                row(
-                    "Translucency",
-                    Some(
-                        "How much of the desktop shows through. Off makes the window solid.".into(),
-                    ),
-                    translucency,
-                )
-                .into_any_element(),
+                v_flex()
+                    .child(row(tr("Other themes"), None, control))
+                    .when(is_open, |el| el.children(others))
+                    .into_any_element(),
             );
+        }
+        rows.push(self.render_theme_files(cx).into_any_element());
+        if crate::theme::can_blur() {
+            rows.push(self.render_transparency(cx).into_any_element());
         }
         rows
     }
 
+    /// The slider follows the preference, like those of the panes.
+    fn render_transparency(&self, cx: &mut Context<Self>) -> gpui::Div {
+        let amount = Preferences::translucency(cx);
+        let control = with_reset(
+            "translucency-reset",
+            is_modified(cx, |p| p.translucency),
+            |window, cx| {
+                let amount = Preferences::default().translucency;
+                crate::theme::set_translucency(amount, window, cx)
+            },
+            slider_control(
+                "translucency",
+                &self.transparency_slider,
+                if amount == 0 {
+                    tr("Off").into()
+                } else {
+                    format!("{amount}%").into()
+                },
+                false,
+                move |step, window, cx| {
+                    crate::theme::set_translucency(amount.saturating_add_signed(step), window, cx)
+                },
+                cx,
+            ),
+            cx,
+        );
+        row(tr("Window transparency"), None, control)
+    }
+
     fn render_advanced(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui::Div {
+        // Before a slider is drawn, so that Reset and a theme reload move it too.
+        self.sync_sliders(window, cx);
         let mut rows = Vec::new();
         if crate::theme::can_blur() {
             let title = row(
-                "Adjust panes separately",
-                Some(
-                    "How see-through each pane is. The same number looks the same on every pane. \
-                     Themes set the starting values."
-                        .into(),
-                ),
+                tr("Adjust panes separately"),
+                Some(tr("The same number looks the same on every pane").into()),
                 with_reset(
                     "pane-translucency-reset",
                     Preferences::pane_transparency(cx).is_any_set(),
@@ -185,11 +182,12 @@ impl SettingsView {
                 ),
             );
             rows.push(title.into_any_element());
-            rows.extend(self.render_pane_sliders(window, cx));
+            rows.extend(self.render_pane_sliders(cx));
         }
         rows.push(self.render_mono_font_row(window, cx));
         let changed = advanced_changes(cx.global::<Preferences>(), crate::theme::can_blur());
-        self.advanced_group(SettingsSection::Appearance, changed, rows, cx)
+        let reset_all = render_reset_all(cx);
+        self.advanced_group(SettingsSection::Appearance, changed, rows, reset_all, cx)
     }
 
     fn render_mono_font_row(
@@ -205,7 +203,7 @@ impl SettingsView {
             .unwrap_or_default()
             .into();
         let data_items = font_choices(
-            "Bundled (Cascadia Code)",
+            tr("Bundled (Cascadia Code)"),
             Some(crate::theme::DEFAULT_MONO_FONT),
             &fonts,
         );
@@ -222,60 +220,56 @@ impl SettingsView {
                 crate::theme::apply_fonts(cx);
                 cx.refresh_windows();
             },
-            font_select(&self.data_font_select, "data-font-select", "Search fonts"),
+            controls::font_dropdown(&self.data_font_select, "data-font-select", window, cx),
             cx,
         );
         row(
-            "Monospaced font",
-            Some(
-                "Addresses, paths and file sizes in lists and panels. The terminal has \
-                 its own font. Lists every installed family; pick a monospaced one."
-                    .into(),
-            ),
+            tr("Monospaced font"),
+            Some(tr("Addresses, paths and file sizes in lists and panels").into()),
             data_font_control,
         )
         .into_any_element()
     }
 
-    /// The sliders follow the preference, so Reset and a theme reload move them too.
-    fn render_pane_sliders(
-        &self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Vec<gpui::AnyElement> {
+    fn sync_sliders(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let transparency = [(&self.transparency_slider, Preferences::translucency(cx))];
+        let panes: Vec<_> = self
+            .pane_sliders
+            .iter()
+            .map(|(pane, state)| (state, crate::theme::pane_transparency(*pane, cx)))
+            .collect();
+        for (state, amount) in transparency.into_iter().chain(panes) {
+            if slider_amount(state.read(cx).value().start()) != amount {
+                state.update(cx, |state, cx| {
+                    state.set_value(f32::from(amount), window, cx)
+                });
+            }
+        }
+    }
+
+    fn render_pane_sliders(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let is_master_off = Preferences::translucency(cx) == 0;
         PANES
             .iter()
             .zip(&self.pane_sliders)
             .map(|((pane, label), (_, state))| {
                 let amount = crate::theme::pane_transparency(*pane, cx);
-                if slider_amount(state.read(cx).value().start()) != amount {
-                    state.update(cx, |state, cx| {
-                        state.set_value(f32::from(amount), window, cx)
-                    });
-                }
-                let value = format!("{amount}%");
-                row(
-                    *label,
-                    None,
-                    h_flex()
-                        .gap(rems_from_px(10.))
-                        .items_center()
-                        .child(
-                            Slider::new(state)
-                                .disabled(is_master_off)
-                                .w(rems_from_px(160.)),
+                let control = slider_control(
+                    label,
+                    state,
+                    format!("{amount}%").into(),
+                    is_master_off,
+                    move |step, _, cx| {
+                        let amount = amount.saturating_add_signed(step);
+                        crate::theme::set_pane_transparency(
+                            *pane,
+                            amount.min(MAX_PANE_TRANSPARENCY),
+                            cx,
                         )
-                        .child(
-                            div()
-                                .w(rems_from_px(36.))
-                                .text_right()
-                                .text_size(rems_from_px(12.))
-                                .text_color(crate::theme::muted_gray())
-                                .child(value),
-                        ),
-                )
-                .into_any_element()
+                    },
+                    cx,
+                );
+                row(tr(label), None, control).into_any_element()
             })
             .collect()
     }
@@ -294,9 +288,9 @@ impl SettingsView {
             .into();
         let ui_items = font_choices(
             if cfg!(target_os = "macos") {
-                "System default"
+                tr("System default")
             } else {
-                "Inter (default)"
+                tr("Inter (default)")
             },
             None,
             &fonts,
@@ -333,71 +327,226 @@ impl SettingsView {
                 crate::theme::apply_fonts(cx);
                 crate::theme::apply_ui_scale(cx);
             },
-            font_select(&self.ui_font_select, "ui-font-select", "Search fonts"),
+            controls::font_dropdown(&self.ui_font_select, "ui-font-select", window, cx),
             cx,
         );
 
-        vec![
-            row(
-                "Interface size",
-                Some("Scales the whole window. Auto follows the display.".into()),
-                scale_control,
-            )
-            .into_any_element(),
-            row(
-                "Interface font",
-                Some("Menus, labels and buttons".into()),
-                ui_font_control,
-            )
-            .into_any_element(),
-            row(
-                "Interface font size",
-                Some("Text size at 100% interface size".into()),
-                size_control,
-            )
-            .into_any_element(),
-        ]
+        let mut rows = vec![
+            row(tr("Language"), language_note(), self.render_language(cx)).into_any_element(),
+            row(tr("Scale"), None, scale_control).into_any_element(),
+            row(tr("Font"), None, ui_font_control).into_any_element(),
+            row(tr("Text size"), None, size_control).into_any_element(),
+        ];
+        if cfg!(any(target_os = "macos", windows)) {
+            let icons = with_reset(
+                "app-icon-reset",
+                is_modified(cx, |p| p.app_icon),
+                |_, cx| {
+                    reset_to_default(cx, |p, default| p.app_icon = default.app_icon);
+                    crate::app_icon::apply(cx);
+                    cx.refresh_windows();
+                },
+                render_app_icons(cx),
+                cx,
+            );
+            rows.push(row(tr("App icon"), None, icons).into_any_element());
+        }
+        rows
+    }
+
+    /// Each language under its own name, so that anyone finds the way back.
+    fn render_language(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = cx.global::<Preferences>().language;
+        let choice = |language: Language, name: &'static str| {
+            Choice::new(name, language == current, move |window, cx| {
+                Preferences::update(cx, |prefs| prefs.language = language);
+                apply_language(window, cx);
+            })
+        };
+        let mut choices = vec![
+            choice(Language::System, tr("System")),
+            choice(Language::English, "English"),
+        ];
+        let translations = TRANSLATIONS.iter();
+        choices.extend(translations.map(|known| choice(known.language, known.name)));
+        self.dropdown("ui-language", choices, cx)
     }
 
     /// The themes folder, import, copy, share, and what went wrong reading the folder.
     fn render_theme_files(&self, cx: &mut Context<Self>) -> gpui::Div {
         let problems = theme_problems(cx.default_global::<ThemeLibrary>());
-        let buttons = h_flex()
-            .flex_wrap()
-            .px(rems_from_px(controls::ROW_INSET))
-            .pb(rems_from_px(12.))
+        let import = controls::quiet_button("theme-import", tr("Import…"))
+            .on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx)));
+        let control = h_flex()
             .gap(rems_from_px(8.))
-            .child(
-                controls::quiet_button("theme-import", "Import theme…")
-                    .on_click(cx.listener(|this, _, window, cx| this.import_theme(window, cx))),
-            )
-            .child(
-                controls::quiet_button("themes-folder", "Open themes folder")
-                    .on_click(|_, _, cx| crate::theme::open_themes_folder(cx)),
-            )
-            .child(
-                controls::quiet_button("theme-duplicate", "Duplicate & edit")
-                    .on_click(cx.listener(|this, _, window, cx| this.duplicate_theme(window, cx))),
-            )
-            .child(
-                controls::quiet_button("theme-share", "Share…")
-                    .on_click(cx.listener(|this, _, window, cx| this.share_theme(window, cx))),
-            );
+            .child(import)
+            .child(self.render_theme_menu(cx));
         v_flex()
-            .child(row("Theme files", None, div()))
-            .child(buttons)
+            .child(row(tr("Your themes"), None, control))
             .children(note_line(&self.theme_file_note))
             .when_some(problems, |el, text| {
                 el.child(
                     div()
-                        .px(rems_from_px(controls::ROW_INSET))
                         .pb(rems_from_px(10.))
-                        .text_size(rems_from_px(11.5))
+                        .text_size(rems_from_px(12.))
                         .text_color(crate::theme::warning())
                         .child(text),
                 )
             })
     }
+
+    fn render_theme_menu(&self, cx: &mut Context<Self>) -> PopoverMenu {
+        const MENU: &str = "theme-menu";
+        let is_open = self.open_dropdown.is_open(MENU);
+        let view = cx.entity();
+        let close = move |cx: &mut App| {
+            view.update(cx, |this, cx| {
+                this.open_dropdown.set_open(MENU.into(), false);
+                cx.notify();
+            })
+        };
+        let item = |id: &'static str,
+                    label: &'static str,
+                    pick: fn(&mut Self, &mut Window, &mut Context<Self>)| {
+            let (view, close) = (cx.entity(), close.clone());
+            ContextMenuItem::new(id, label, move |_, window, cx| {
+                close(cx);
+                view.update(cx, |this, cx| pick(this, window, cx));
+            })
+        };
+        let items = [
+            item("themes-folder", tr("Open themes folder"), |_, _, cx| {
+                crate::theme::open_themes_folder(cx)
+            }),
+            item(
+                "theme-duplicate",
+                tr("Duplicate & edit"),
+                Self::duplicate_theme,
+            ),
+            item("theme-share", tr("Share…"), Self::share_theme),
+        ];
+        let trigger =
+            controls::icon_button("theme-menu-trigger", IconName::Ellipsis.into(), false, cx)
+                .bg(crate::theme::element())
+                .border_1()
+                .border_color(controls::control_edge())
+                .text_color(crate::theme::text())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.open_dropdown.set_open(MENU.into(), !is_open);
+                    cx.notify();
+                }));
+        PopoverMenu::new(MENU, is_open, trigger)
+            .items(items)
+            .on_dismiss(move |_, _, cx| close(cx))
+    }
+}
+
+/// Offered before the other built-in themes, the dark ones and the light ones.
+const FIRST_THEMES: [&str; 8] = [
+    "glass-dark",
+    "graphite",
+    "midnight",
+    "nord",
+    "glass-light",
+    "github-light",
+    "one-light",
+    "paper",
+];
+/// As many cards as fit in one row of the page.
+const SHOWN_THEMES: usize = 4;
+/// One of four pictures across the page.
+const PICTURE_WIDTH: f32 = 149.5;
+
+/// The themes always in view and the rest, behind "Show". While the rest is hidden the
+/// current one takes the last place in view; with all of them open nothing moves on a pick.
+fn split_themes<T: Copy>(
+    mut themes: Vec<T>,
+    is_open: bool,
+    is_current: impl Fn(T) -> bool,
+) -> (Vec<T>, Vec<T>) {
+    let current = themes.iter().position(|theme| is_current(*theme));
+    if let Some(at) = current.filter(|at| !is_open && *at >= SHOWN_THEMES) {
+        themes.swap(SHOWN_THEMES - 1, at);
+    }
+    let rest = themes.split_off(themes.len().min(SHOWN_THEMES));
+    (themes, rest)
+}
+
+fn theme_label(is_light: bool) -> &'static str {
+    if is_light {
+        tr("Light theme")
+    } else {
+        tr("Dark theme")
+    }
+}
+
+fn theme_cards(
+    label: Option<&'static str>,
+    themes: &[&crate::theme::ThemePreview],
+    current: &str,
+    is_light: bool,
+) -> gpui::Div {
+    let label = label.map(|label| {
+        div()
+            .pb(rems_from_px(8.))
+            .text_size(rems_from_px(12.))
+            .text_color(crate::theme::muted_gray())
+            .child(label)
+    });
+    let grid = theme_preview::grid(themes, current, PICTURE_WIDTH, 14., move |id, _, cx| {
+        crate::theme::set_theme_choice(is_light, id.to_string(), cx)
+    });
+    v_flex()
+        .pt(rems_from_px(4.))
+        .pb(rems_from_px(12.))
+        .children(label)
+        .child(grid.grid().grid_cols(SHOWN_THEMES as u16))
+}
+
+/// A slider and its value. The library's slider takes no keys, so left and right move it here.
+fn slider_control(
+    id: &'static str,
+    state: &Entity<SliderState>,
+    value: SharedString,
+    is_disabled: bool,
+    on_step: impl Fn(i8, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> impl IntoElement {
+    let knob = cx.theme().switch_thumb;
+    h_flex()
+        .id(id)
+        .gap(rems_from_px(12.))
+        .items_center()
+        .rounded(rems_from_px(crate::theme::control_radius()))
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .when(!is_disabled, |el| {
+            el.tab_stop_ring().on_key_down(move |event, window, cx| {
+                let step = match event.keystroke.key.as_str() {
+                    "left" => -5,
+                    "right" => 5,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                on_step(step, window, cx);
+            })
+        })
+        .child(
+            Slider::new(state)
+                .disabled(is_disabled)
+                .bg(crate::theme::accent())
+                .text_color(knob)
+                .w(rems_from_px(150.)),
+        )
+        .child(
+            div()
+                .min_w(rems_from_px(38.))
+                .whitespace_nowrap()
+                .text_right()
+                .text_size(rems_from_px(13.))
+                .text_color(crate::theme::text())
+                .child(value),
+        )
 }
 
 /// How many values under "Advanced" differ from the defaults. The panes are
@@ -425,7 +574,10 @@ pub(crate) fn ui_scale_choices(cx: &App) -> Vec<Choice> {
         .chain(steps.into_iter().map(Some))
         .map(|choice| {
             let label = match choice {
-                None => format!("Auto ({})", percent(crate::theme::auto_ui_scale_now())),
+                None => trf!(
+                    "Auto ({percent})",
+                    percent = percent(crate::theme::auto_ui_scale_now())
+                ),
                 Some(scale) => percent(scale),
             };
             Choice::new(label, current == choice, move |_, cx| {
@@ -445,19 +597,19 @@ fn default_theme_id(is_light: bool) -> String {
 }
 
 fn render_reset_all(cx: &App) -> gpui::Div {
-    let button = controls::danger_button("appearance-reset-all", "Reset all", true, cx).on_click(
-        |_, window, cx| {
+    let button = controls::danger_button("appearance-reset-all", tr("Reset all"), true, cx)
+        .on_click(|_, window, cx| {
             let question = Question {
-                title: "Reset all appearance settings?".into(),
-                message: "Theme, window and interface settings go back to their defaults.".into(),
+                title: tr("Reset all appearance settings?").into(),
+                message: tr("Theme, window and interface settings go back to their defaults.")
+                    .into(),
                 preview: None,
-                confirm_label: "Reset".into(),
+                confirm_label: tr("Reset").into(),
                 is_danger: true,
             };
             confirm_dialog::ask(question, window, cx, reset_appearance);
-        },
-    );
-    row("Reset all appearance settings", None, button)
+        });
+    row(tr("Reset all appearance settings"), None, button)
 }
 
 fn reset_appearance(window: &mut Window, cx: &mut App) {
@@ -496,64 +648,31 @@ pub(crate) fn set_theme_preference(pref: ThemePreference, window: &mut Window, c
 fn terminal_scheme_note(cx: &App) -> Option<gpui::Div> {
     let scheme = Preferences::terminal_scheme(cx);
     (scheme != TerminalScheme::FollowTheme).then(|| {
-        controls::description_text(format!(
-            "The terminal keeps its own colours ({}). Change that in Settings, Terminal, \
-             Color scheme.",
-            scheme.label()
+        controls::description_text(trf!(
+            "The terminal keeps its own colours ({scheme}). Change that in Settings, Terminal, \
+             Colors.",
+            scheme = scheme.label()
         ))
+        .pb(rems_from_px(12.))
     })
 }
 
-/// Dark, Light and System as small pictures of the window in the theme each
-/// would use.
-fn render_theme_modes(cx: &mut Context<SettingsView>) -> gpui::Div {
-    let current = cx.global::<Preferences>().theme;
-    let dark_id = Preferences::theme_id(false, cx);
-    let light_id = Preferences::theme_id(true, cx);
-    let library = cx.default_global::<ThemeLibrary>();
-    let dark = library.preview_or_default(&dark_id, false);
-    let light = library.preview_or_default(&light_id, true);
-    h_flex().gap(rems_from_px(12.)).children(
-        [
-            ThemePreference::Dark,
-            ThemePreference::Light,
-            ThemePreference::System,
-        ]
-        .into_iter()
-        .enumerate()
-        .filter_map(|(ix, pref)| {
-            let picture = match pref {
-                ThemePreference::Dark => theme_preview::miniature(dark?, MODE_WIDTH),
-                ThemePreference::Light => theme_preview::miniature(light?, MODE_WIDTH),
-                ThemePreference::System => {
-                    theme_preview::split_miniature(dark?, light?, MODE_WIDTH)
-                }
-            };
-            let card =
-                theme_preview::card(("theme-mode", ix), picture, pref.label(), pref == current);
-            Some(card.on_click(move |_, window, cx| set_theme_preference(pref, window, cx)))
-        }),
-    )
+/// Names the row in English too, for someone who cannot read the language it is in.
+fn language_note() -> Option<SharedString> {
+    (i18n::code() != "en").then(|| "Language".into())
 }
 
-const MODE_WIDTH: f32 = 116.;
-const COLLAPSED_THEMES: usize = 6;
-
-/// The first few, with the current one in the last place if it is further down.
-fn collapsed<T: Copy>(mut items: Vec<T>, is_current: impl Fn(T) -> bool) -> Vec<T> {
-    let current = items
-        .iter()
-        .copied()
-        .skip(COLLAPSED_THEMES)
-        .find(|item| is_current(*item));
-    items.truncate(COLLAPSED_THEMES);
-    if let Some(current) = current {
-        items[COLLAPSED_THEMES - 1] = current;
-    }
-    items
+pub(super) fn apply_language(window: &mut Window, cx: &mut App) {
+    i18n::set(cx.global::<Preferences>().language);
+    // The app menu is made again with the keys.
+    crate::ui::keymap::apply(cx);
+    gpui_component::Root::update(window, cx, |root, _, _| {
+        root.text_style().font_fallbacks = crate::theme::font_fallbacks();
+    });
+    cx.refresh_windows();
 }
 
-/// Auto and each icon as a small picture, marked like the theme modes.
+/// Auto and each icon as a small picture, marked like the theme cards.
 fn render_app_icons(cx: &App) -> gpui::Div {
     let current = Preferences::app_icon(cx);
     h_flex().gap(rems_from_px(12.)).children(
@@ -607,22 +726,22 @@ fn render_app_icons(cx: &App) -> gpui::Div {
 
 /// Fallback notes first, then the count and the first few skipped entries.
 fn theme_problems(library: &ThemeLibrary) -> Option<String> {
-    let mut lines = library.notes.clone();
+    let mut lines: Vec<String> = library.notes.iter().map(tr_error).collect();
     if !library.warnings.is_empty() {
         let shown: Vec<String> = library
             .warnings
             .iter()
             .take(3)
             .map(|w| match w.key.as_str() {
-                "" => format!("{} {}", w.file, w.reason),
-                key => format!("{}: \"{key}\" {}", w.file, w.reason),
+                "" => format!("{} {}", w.file, tr_error(&w.reason)),
+                key => format!("{}: \"{key}\" {}", w.file, tr_error(&w.reason)),
             })
             .collect();
-        let count = library.warnings.len();
-        let noun = if count == 1 { "problem" } else { "problems" };
-        lines.push(format!(
-            "{count} {noun} in theme files, skipped: {}",
-            shown.join("; ")
+        lines.push(trn!(
+            library.warnings.len(),
+            "{count} problem in theme files, skipped: {shown}",
+            "{count} problems in theme files, skipped: {shown}",
+            shown = shown.join("; ")
         ));
     }
     (!lines.is_empty()).then(|| lines.join("\n"))
@@ -630,6 +749,32 @@ fn theme_problems(library: &ThemeLibrary) -> Option<String> {
 
 fn slider_amount(value: f32) -> u8 {
     value.round().clamp(0., f32::from(MAX_PANE_TRANSPARENCY)) as u8
+}
+
+/// Changes the window on every drag step that moves the value.
+pub(super) fn transparency_slider(
+    window: &mut Window,
+    cx: &mut Context<SettingsView>,
+) -> Entity<SliderState> {
+    let amount = Preferences::translucency(cx);
+    let state = cx.new(|_| {
+        SliderState::new()
+            .min(0.)
+            .max(100.)
+            .step(1.)
+            .default_value(f32::from(amount))
+    });
+    cx.subscribe_in(&state, window, |_, _, event: &SliderEvent, window, cx| {
+        let SliderEvent::Change(value) = event else {
+            return;
+        };
+        let amount = slider_amount(value.start());
+        if Preferences::translucency(cx) != amount {
+            crate::theme::set_translucency(amount, window, cx);
+        }
+    })
+    .detach();
+    state
 }
 
 /// Writes the pane's amount on every drag step that changes it.
@@ -664,7 +809,7 @@ pub(crate) fn render_translucency(cx: &App) -> gpui::Div {
             .into_iter()
             .map(|amount| {
                 let label = match amount {
-                    0 => "Off".to_string(),
+                    0 => tr("Off").to_string(),
                     n => n.to_string(),
                 };
                 (amount, label.into())
@@ -710,17 +855,6 @@ pub(super) fn font_choices(
         .collect()
 }
 
-/// Hundreds of families: a searchable list that only draws the rows in view.
-fn font_select(select: &ListSelect, id: &'static str, search: &'static str) -> impl IntoElement {
-    div().w(rems_from_px(controls::CONTROL_WIDTH)).child(
-        controls::styled_as_dropdown(Select::new(&select.state))
-            .id(id)
-            .small()
-            .menu_width(rems_from_px(280.))
-            .search_placeholder(search),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -736,11 +870,16 @@ mod tests {
     }
 
     #[test]
-    fn the_current_theme_stays_in_the_collapsed_grid() {
-        let all: Vec<u8> = (0..9).collect();
-        assert_eq!(collapsed(all.clone(), |n| n == 2), [0, 1, 2, 3, 4, 5]);
-        assert_eq!(collapsed(all, |n| n == 8), [0, 1, 2, 3, 4, 8]);
-        assert_eq!(collapsed(vec![0, 1], |n| n == 1), [0, 1]);
+    fn the_current_theme_is_always_in_view() {
+        let all: Vec<u8> = (0..7).collect();
+        let split = |is_open, current| split_themes(all.clone(), is_open, |n| n == current);
+        assert_eq!(split(false, 2), (vec![0, 1, 2, 3], vec![4, 5, 6]));
+        assert_eq!(split(false, 5), (vec![0, 1, 2, 5], vec![4, 3, 6]));
+        assert_eq!(split(true, 5), (vec![0, 1, 2, 3], vec![4, 5, 6]));
+        assert_eq!(
+            split_themes(vec![0, 1], false, |n| n == 1),
+            (vec![0, 1], vec![])
+        );
     }
 
     #[test]

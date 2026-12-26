@@ -12,18 +12,20 @@ use gpui::prelude::*;
 use gpui::{div, AnyElement, Context, Hsla, SharedString};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
-    h_flex,
-    tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
+    h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
 };
 
 use crate::connection::{is_loopback_bind, ForwardKind, ForwardSpec};
+use crate::core_errors::tr_error;
 use crate::host_tools::ports::{self, OpenPort};
+use crate::i18n::tr;
 use crate::ssh::ForwardState;
 use crate::theme;
+use crate::ui::controls;
 use crate::ui::rems_from_px;
 use crate::ui::server_session::{ForwardRuntime, ServerSession, ServerSessionEvent};
 use crate::ui::terminal_tabs::{header_button, SESSION_HEADER_HEIGHT};
+use crate::{trf, trn};
 
 const POPOVER_W: f32 = 340.0;
 
@@ -82,8 +84,9 @@ impl ServerSession {
                     return None;
                 }
                 let Some(bind_port) = bind_port else {
-                    cx.emit(ServerSessionEvent::Failed(format!(
-                        "Could not forward port {port}: no free port on this computer"
+                    cx.emit(ServerSessionEvent::Failed(trf!(
+                        "Could not forward port {port}: no free port on this computer",
+                        port = port
                     )));
                     return None;
                 };
@@ -125,7 +128,7 @@ impl ServerSession {
             spec: spec.clone(),
             name: match open.processes.first() {
                 Some(process) => process.clone(),
-                None => format!("Port {}", open.port),
+                None => trf!("Port {port}", port = open.port),
             },
             auto_start: false,
             is_session_only: true,
@@ -159,7 +162,7 @@ impl ServerSession {
             header_button("forward-chip", cx)
                 .gap(rems_from_px(4.))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_forwards(cx)))
-                .child("Forwards")
+                .child(tr("Forwards"))
                 .children(count)
                 .into_any_element(),
         )
@@ -214,15 +217,15 @@ impl ServerSession {
                     .w_full()
                     .text_size(rems_from_px(12.))
                     .text_color(theme::muted_gray())
-                    .child(
+                    .child(tr(
                         "A forward opens a port here or on the host through this connection. \
                          It is saved with the host, under Advanced.",
-                    ),
+                    )),
             )
             .child(
                 Button::new("forwards-add")
                     .small()
-                    .child("Add forward\u{2026}")
+                    .child(tr("Add forward\u{2026}"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_forwards(cx);
                         cx.emit(ServerSessionEvent::EditRequested {
@@ -247,7 +250,7 @@ impl ServerSession {
                     .text_size(rems_from_px(11.))
                     .font_semibold()
                     .text_color(theme::text_dim())
-                    .child("PORT FORWARDING"),
+                    .child(tr("PORT FORWARDING")),
             )
             .child(div().flex_1())
             .child(
@@ -303,7 +306,7 @@ impl ServerSession {
                                         .text_size(rems_from_px(11.))
                                         .font_semibold()
                                         .text_color(theme::warning())
-                                        .child("PUBLIC"),
+                                        .child(tr("PUBLIC")),
                                 )
                             })
                             .when(forward.is_session_only, |el| {
@@ -312,7 +315,7 @@ impl ServerSession {
                                         .flex_shrink_0()
                                         .text_size(rems_from_px(11.))
                                         .text_color(theme::text_dim())
-                                        .child("this session"),
+                                        .child(tr("this session")),
                                 )
                             })
                             .child(div().flex_1())
@@ -330,9 +333,7 @@ impl ServerSession {
                                     .truncate()
                                     .text_size(rems_from_px(11.5))
                                     .text_color(state_color(&forward.state))
-                                    .tooltip(move |window, cx| {
-                                        Tooltip::new(tooltip_text.clone()).build(window, cx)
-                                    })
+                                    .tooltip(controls::long_tooltip(tooltip_text))
                                     .child(label)
                             }),
                     )
@@ -349,7 +350,7 @@ impl ServerSession {
                 Button::new(SharedString::from(format!("forward-toggle-{id}")))
                     .ghost()
                     .small()
-                    .child(if is_bound { "Stop" } else { "Start" })
+                    .child(if is_bound { tr("Stop") } else { tr("Start") })
                     .when(!is_live, |b| b.disabled(true))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.toggle_forward(id.clone(), cx);
@@ -364,7 +365,7 @@ impl ForwardRuntime {
     pub(crate) fn leads_to(&self, open: &OpenPort) -> bool {
         self.spec.kind == ForwardKind::Local
             && self.spec.target_port == open.port
-            && self.spec.target_host == open.target_host()
+            && open.is_reached_at(&self.spec.target_host)
     }
 }
 
@@ -374,21 +375,24 @@ fn state_label(state: &ForwardState, bind_port: u16) -> String {
         // A remote forward on port 0 gets its port from the server, so the
         // route line does not show it.
         ForwardState::Bound { bound_port, active } if *bound_port != bind_port => {
-            format!("port {bound_port} \u{00b7} {}", activity_label(*active))
+            trf!(
+                "port {port} \u{00b7} {activity}",
+                port = bound_port,
+                activity = activity_label(*active)
+            )
         }
         ForwardState::Bound { active, .. } => activity_label(*active),
-        ForwardState::Stopped { reason: None } => "stopped".to_string(),
+        ForwardState::Stopped { reason: None } => tr("stopped").to_string(),
         ForwardState::Stopped {
             reason: Some(reason),
-        } => reason.clone(),
+        } => tr_error(reason),
     }
 }
 
 fn activity_label(active: u32) -> String {
     match active {
-        0 => "listening".to_string(),
-        1 => "1 connection".to_string(),
-        n => format!("{n} connections"),
+        0 => tr("listening").to_string(),
+        n => trn!(n, "{count} connection", "{count} connections"),
     }
 }
 
@@ -412,5 +416,5 @@ fn forward_kind_pill(kind: ForwardKind) -> impl IntoElement {
         .bg(theme::element())
         .text_size(rems_from_px(11.))
         .text_color(theme::muted_gray())
-        .child(kind.display_label())
+        .child(tr(kind.display_label()))
 }

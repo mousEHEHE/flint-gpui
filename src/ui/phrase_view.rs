@@ -7,6 +7,9 @@ use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::phrase_panel::{phrase_file_text, phrase_panel};
 use crate::ui::rems_from_px;
 use crate::ui::{controls, lock_screen, VaultState};
@@ -146,7 +149,7 @@ impl PhraseView {
         cx.spawn_in(window, async move |this, cx| {
             let handle = rfd::AsyncFileDialog::new()
                 .set_file_name(PHRASE_FILE_NAME)
-                .add_filter("Text", &["txt"])
+                .add_filter(tr("Text"), &["txt"])
                 .save_file()
                 .await;
             let Some(handle) = handle else {
@@ -167,7 +170,7 @@ impl PhraseView {
                 }
                 Err(e) => {
                     tracing::error!(?e, path = %shown_path, "failed to save recovery phrase");
-                    Err(format!("Could not save the file: {e}"))
+                    Err(trf!("Could not save the file: {e}", e = tr_error(&e)))
                 }
             };
             this.update(cx, |this, cx| {
@@ -199,13 +202,15 @@ impl Render for PhraseView {
         let theme = cx.theme();
 
         let subtitle: &'static str = if is_rotation {
-            "The old phrase no longer works. This one is shown once."
+            tr("The old phrase no longer works. This one is shown once.")
         } else {
-            "Shown once. Forgot your password? These 24 words are the only way back in."
+            tr("Shown once. Forgot your password? These 24 words are the only way back in.")
         };
 
         let save_message = self.save_result.as_ref().map(|result| match result {
-            Ok(path) => lock_screen::note(format!("Saved to {path}"), theme.muted_foreground),
+            Ok(path) => {
+                lock_screen::note(trf!("Saved to {path}", path = path), theme.muted_foreground)
+            }
             Err(error) => lock_screen::error(error, cx),
         });
 
@@ -219,7 +224,7 @@ impl Render for PhraseView {
                 .gap_3()
                 .child(phrase_panel(
                     &words,
-                    "Save your recovery phrase",
+                    tr("Save your recovery phrase"),
                     subtitle,
                     cx,
                 ))
@@ -230,12 +235,12 @@ impl Render for PhraseView {
                         .child(
                             controls::quiet_button(
                                 "copy-phrase",
-                                if self.is_copied { "Copied" } else { "Copy" },
+                                if self.is_copied { tr("Copied") } else { tr("Copy") },
                             )
                                 .on_click(cx.listener(|this, _, _, cx| this.copy_phrase(cx))),
                         )
                         .child(
-                            controls::quiet_button("save-phrase", "Save as text file")
+                            controls::quiet_button("save-phrase", tr("Save as text file"))
                                 .on_click(
                                     cx.listener(|this, _, window, cx| this.save_phrase(window, cx)),
                                 ),
@@ -243,12 +248,12 @@ impl Render for PhraseView {
                 )
                 .children(save_message)
                 .child(lock_screen::note(
-                    "Copied words are wiped from the clipboard after a minute. The text file is not encrypted.",
+                    tr("Copied words are wiped from the clipboard after a minute. The text file is not encrypted."),
                     theme.muted_foreground,
                 ))
                 .child(
                     lock_screen::primary_button("confirm-phrase")
-                        .child("I have saved this phrase")
+                        .child(tr("I have saved this phrase"))
                         .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
                 ),
             footer,

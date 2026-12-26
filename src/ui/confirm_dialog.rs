@@ -9,6 +9,8 @@ use gpui_component::{
     h_flex, v_flex, Sizable as _, WindowExt as _,
 };
 
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::{controls, dialog_chrome, rems_from_px, scaled_px, DIALOG_WIDE};
 
 pub struct Question {
@@ -34,10 +36,10 @@ pub fn ask_to_discard<V: 'static>(
         return;
     }
     let question = Question {
-        title: "Discard changes?".into(),
+        title: tr("Discard changes?").into(),
         message: message.into(),
         preview: None,
-        confirm_label: "Discard".into(),
+        confirm_label: tr("Discard").into(),
         is_danger: true,
     };
     let this = cx.weak_entity();
@@ -61,26 +63,26 @@ pub fn ask_to_save(
     on_answer: impl Fn(UnsavedAnswer, &mut Window, &mut App) + 'static,
 ) {
     let on_answer = Rc::new(on_answer);
-    let message: SharedString = format!("{name} has changes that are not saved.").into();
+    let message: SharedString = trf!("{name} has changes that are not saved.", name = name).into();
     window.open_dialog(cx, move |dialog, _, cx| {
         let (on_save, on_discard) = (on_answer.clone(), on_answer.clone());
         let save =
-            controls::primary_button("unsaved-save", "Save").on_click(move |_, window, cx| {
+            controls::primary_button("unsaved-save", tr("Save")).on_click(move |_, window, cx| {
                 window.close_dialog(cx);
                 on_save(UnsavedAnswer::Save, window, cx);
             });
-        let discard = controls::quiet_button("unsaved-discard", "Don\u{2019}t save").on_click(
+        let discard = controls::quiet_button("unsaved-discard", tr("Don\u{2019}t save")).on_click(
             move |_, window, cx| {
                 window.close_dialog(cx);
                 on_discard(UnsavedAnswer::Discard, window, cx);
             },
         );
-        let cancel = controls::quiet_button("unsaved-cancel", "Cancel")
+        let cancel = controls::quiet_button("unsaved-cancel", tr("Cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
         dialog_chrome(dialog).w(scaled_px(DIALOG_WIDE, cx)).child(
             v_flex()
                 .gap(rems_from_px(10.))
-                .child(controls::dialog_title("Save changes?"))
+                .child(controls::dialog_title(tr("Save changes?")))
                 .child(
                     div()
                         .text_size(rems_from_px(13.))
@@ -118,7 +120,7 @@ pub fn ask(
         } else {
             confirm.primary()
         };
-        let cancel = controls::quiet_button("confirm-cancel", "Cancel")
+        let cancel = controls::quiet_button("confirm-cancel", tr("Cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
         dialog_chrome(dialog).w(scaled_px(DIALOG_WIDE, cx)).child(
             v_flex()

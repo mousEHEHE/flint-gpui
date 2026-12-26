@@ -17,8 +17,11 @@ use gpui_component::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::core_errors::tr_error;
+use crate::i18n::{tr, tr_in};
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
-use crate::ui::controls::{OpenDropdown, TabStop as _};
+use crate::ui::controls::{OpenDropdown, TabStop as _, TrPlaceholder as _};
+use crate::{key, trf, trn};
 
 gpui::actions!(server_form, [SaveForm]);
 
@@ -122,6 +125,8 @@ pub struct ServerFormView {
     user_input: Entity<InputState>,
     pass_input: Entity<InputState>,
     totp_input: Entity<InputState>,
+    /// Few hosts need it, so the field stands open only with a secret or after a click.
+    is_totp_open: bool,
     /// Keeps the code next to the secret current, while there is one.
     code_clock: Option<Task<()>>,
 
@@ -297,7 +302,11 @@ impl ServerFormView {
         let notes_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
-                .placeholder("What this server is for, links, how to get root")
+                .tr_placeholder(
+                    key!("What this server is for, links, how to get root"),
+                    window,
+                    cx,
+                )
                 .default_value(SharedString::from(notes))
         });
 
@@ -317,12 +326,12 @@ impl ServerFormView {
 
         let name_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Defaults to the host")
+                .tr_placeholder(key!("Defaults to the host"), window, cx)
                 .default_value(SharedString::from(label))
         });
         let host_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("host or user@host:port")
+                .tr_placeholder(key!("host or user@host:port"), window, cx)
                 .default_value(SharedString::from(host))
         });
 
@@ -334,7 +343,11 @@ impl ServerFormView {
             .unwrap_or_default();
         let proxy_command_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("e.g. cloudflared access ssh --hostname %h")
+                .tr_placeholder(
+                    key!("e.g. cloudflared access ssh --hostname %h"),
+                    window,
+                    cx,
+                )
                 .default_value(SharedString::from(proxy_command))
         });
         let user_input = cx.new(|cx| {
@@ -345,15 +358,20 @@ impl ServerFormView {
         let pass_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Can be left empty")
+                .tr_placeholder(key!("Can be left empty"), window, cx)
                 .default_value(SharedString::from(password))
         });
 
         let totp = prefill.as_ref().and_then(|e| e.totp.clone());
+        let is_totp_open = totp.is_some();
         let totp_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("Secret or otpauth:// link, if the host asks for a code")
+                .tr_placeholder(
+                    key!("Secret or otpauth:// link, if the host asks for a code"),
+                    window,
+                    cx,
+                )
                 .default_value(SharedString::from(totp.unwrap_or_default()))
         });
         cx.subscribe(&totp_input, |this, _, event: &InputEvent, cx| {
@@ -427,11 +445,16 @@ impl ServerFormView {
         };
         let group_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Pick or type, a/b nests")
+                .tr_placeholder(key!("Pick or type, a/b nests"), window, cx)
                 .default_value(SharedString::from(group_text))
         });
-        let tag_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Type a tag and press Enter"));
+        let tag_input = cx.new(|cx| {
+            InputState::new(window, cx).tr_placeholder(
+                key!("Type a tag and press Enter"),
+                window,
+                cx,
+            )
+        });
         // Suggestion lists follow the text live; a new query drops any highlight
         // so the user is back to "just typing" until they press Down again.
         // (Enter / arrow handling lives in the pickers' `capture_key_down`.)
@@ -460,6 +483,7 @@ impl ServerFormView {
             user_input,
             pass_input,
             totp_input,
+            is_totp_open,
             code_clock: None,
             vault_state,
             selected_key_id,
@@ -489,16 +513,19 @@ impl ServerFormView {
             tag_input,
             group_highlight: None,
             tag_highlight: None,
-            addkey_name: cx
-                .new(|cx| InputState::new(window, cx).placeholder("e.g. Production key")),
+            addkey_name: cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(key!("e.g. Production key"), window, cx)
+            }),
             addkey_pem_source: PemSource::File,
             addkey_file_path: None,
             addkey_paste,
             addkey_encrypted: false,
             addkey_passphrase: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("Passphrase")
+                InputState::new(window, cx).masked(true).tr_placeholder(
+                    key!("Passphrase"),
+                    window,
+                    cx,
+                )
             }),
             addkey_error: None,
             forwards: prefill
@@ -507,10 +534,13 @@ impl ServerFormView {
                 .unwrap_or_default(),
             editing_forward: None,
             forward_kind: ForwardKind::Local,
-            forward_name: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Postgres")),
+            forward_name: cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(key!("e.g. Postgres"), window, cx)
+            }),
             forward_bind_port: cx.new(|cx| InputState::new(window, cx).placeholder("8080")),
-            forward_target_host: cx
-                .new(|cx| InputState::new(window, cx).placeholder("hostname or IP")),
+            forward_target_host: cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(key!("hostname or IP"), window, cx)
+            }),
             forward_target_port: cx.new(|cx| InputState::new(window, cx).placeholder("5432")),
             forward_bind_public: false,
             forward_auto_start: false,
@@ -1009,7 +1039,7 @@ impl ServerFormView {
             }
             AuthMode::PrivateKey => {
                 let Some(key_id) = self.selected_key_id else {
-                    self.error = Some("Select a key or add a new one.".to_string());
+                    self.error = Some(tr("Select a key or add a new one.").to_string());
                     cx.notify();
                     return;
                 };
@@ -1020,7 +1050,10 @@ impl ServerFormView {
 
         let totp = self.code_secret(cx);
         if let Some(Err(message)) = totp.as_ref().map(|text| TotpSecret::parse(text)) {
-            self.error = Some(format!("One-time code secret: {message}"));
+            self.error = Some(trf!(
+                "One-time code secret: {message}",
+                message = tr_error(message)
+            ));
             cx.notify();
             return;
         }
@@ -1030,7 +1063,10 @@ impl ServerFormView {
             Ok(resolved) => resolved,
             Err(e) => {
                 tracing::error!(?e, "failed to save the host's group or tags");
-                self.error = Some(format!("Could not save the group or tags: {e}"));
+                self.error = Some(trf!(
+                    "Could not save the group or tags: {e}",
+                    e = tr_error(&e)
+                ));
                 cx.notify();
                 return;
             }
@@ -1066,6 +1102,7 @@ impl ServerFormView {
                 color: self.color,
                 totp,
                 is_tmux: self.is_tmux,
+                had_extras: false,
                 created_at: now,
                 updated_at: now,
             },
@@ -1095,6 +1132,7 @@ impl ServerFormView {
                 color: self.color,
                 totp,
                 is_tmux: self.is_tmux,
+                had_extras: false,
                 created_at: *created_at,
                 updated_at: now,
             },
@@ -1156,7 +1194,7 @@ impl ServerFormView {
     fn save_inline_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.addkey_name.read(cx).value().to_string();
         if name.trim().is_empty() {
-            self.addkey_error = Some("Name is required.".to_string());
+            self.addkey_error = Some(tr("Name is required.").to_string());
             cx.notify();
             return;
         }
@@ -1164,7 +1202,7 @@ impl ServerFormView {
         let pem = match self.addkey_pem_source {
             PemSource::File => {
                 let Some(ref path) = self.addkey_file_path else {
-                    self.addkey_error = Some("Choose a key file first.".to_string());
+                    self.addkey_error = Some(tr("Choose a key file first.").to_string());
                     cx.notify();
                     return;
                 };
@@ -1180,7 +1218,7 @@ impl ServerFormView {
             PemSource::Paste => {
                 let v = self.addkey_paste.read(cx).value().to_string();
                 if v.trim().is_empty() {
-                    self.addkey_error = Some("Paste the PEM key content.".to_string());
+                    self.addkey_error = Some(tr("Paste the PEM key content.").to_string());
                     cx.notify();
                     return;
                 }
@@ -1202,12 +1240,12 @@ impl ServerFormView {
             Some(crate::ssh::KeyIssue::MissingPassphrase) => {
                 self.addkey_encrypted = true;
                 self.addkey_error =
-                    Some("This key is encrypted. Enter its passphrase.".to_string());
+                    Some(tr("This key is encrypted. Enter its passphrase.").to_string());
                 cx.notify();
                 return;
             }
             Some(crate::ssh::KeyIssue::WrongPassphrase) => {
-                self.addkey_error = Some("Wrong passphrase for this key.".to_string());
+                self.addkey_error = Some(tr("Wrong passphrase for this key.").to_string());
                 cx.notify();
                 return;
             }
@@ -1235,11 +1273,11 @@ impl ServerFormView {
                     .update(cx, |s, cx| s.set_value("", window, cx));
             }
             Some(Err(VaultError::InvalidKey(msg))) => {
-                self.addkey_error = Some(format!("Invalid key: {msg}"));
+                self.addkey_error = Some(trf!("Invalid key: {msg}", msg = tr_error(&msg)));
             }
             Some(Err(e)) => {
                 tracing::error!(?e, "failed to add key");
-                self.addkey_error = Some(format!("Could not save the key: {e}"));
+                self.addkey_error = Some(trf!("Could not save the key: {e}", e = tr_error(&e)));
             }
             None => {}
         }
@@ -1472,7 +1510,7 @@ impl Render for ServerFormView {
                                                 this.commit_tag(window, cx);
                                             }),
                                         )
-                                        .child(format!("Create \"#{tag_text}\"")),
+                                        .child(trf!("Create \"#{tag_text}\"", tag_text = tag_text)),
                                 )
                             })
                             .children(tag_suggestions.into_iter().enumerate().map(|(ix, name)| {
@@ -1516,13 +1554,13 @@ impl Render for ServerFormView {
 
             AuthMode::PrivateKey => {
                 let display_label = match self.selected_key_id {
-                    None if keys_empty => "No keys yet".to_string(),
-                    None => "Select a key…".to_string(),
+                    None if keys_empty => tr("No keys yet").to_string(),
+                    None => tr("Select a key…").to_string(),
                     Some(id) => keys
                         .iter()
                         .find(|k| k.id == id)
                         .map(|k| format!("{} · {}", k.name, k.key_type))
-                        .unwrap_or_else(|| "(missing key)".to_string()),
+                        .unwrap_or_else(|| tr("(missing key)").to_string()),
                 };
 
                 let label_color = if self.selected_key_id.is_some() {
@@ -1551,7 +1589,7 @@ impl Render for ServerFormView {
                             div()
                                 .text_size(rems_from_px(12.))
                                 .text_color(danger)
-                                .child("This host's key was deleted. Pick another one."),
+                                .child(tr("This host's key was deleted. Pick another one.")),
                         )
                     })
                     .child(
@@ -1561,7 +1599,7 @@ impl Render for ServerFormView {
                                     .ghost()
                                     .small()
                                     .icon(IconName::Plus)
-                                    .child("New key")
+                                    .child(tr("New key"))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.form_state = FormState::AddingKey;
                                         this.addkey_error = None;
@@ -1580,12 +1618,14 @@ impl Render for ServerFormView {
                 .text_size(rems_from_px(12.))
                 .text_color(muted_fg)
                 .child(if cfg!(windows) {
-                    "Keys are provided by the system SSH agent. The \
+                    tr("Keys are provided by the system SSH agent. The \
                      'OpenSSH Authentication Agent' service must be running \
-                     and hold your keys (ssh-add)."
+                     and hold your keys (ssh-add).")
                 } else {
-                    "Keys are provided by the SSH agent chosen in Settings, SSH keys. \
-                     Load them into the system agent (SSH_AUTH_SOCK) with ssh-add."
+                    tr(
+                        "Keys are provided by the SSH agent chosen in Settings, SSH keys. \
+                     Load them into the system agent (SSH_AUTH_SOCK) with ssh-add.",
+                    )
                 })
                 .into_any_element(),
         };
@@ -1593,9 +1633,9 @@ impl Render for ServerFormView {
         let auth_switch = segmented(
             "auth-mode",
             &[
-                (AuthMode::Password, "Password"),
-                (AuthMode::PrivateKey, "SSH key"),
-                (AuthMode::Agent, "Agent"),
+                (AuthMode::Password, tr("Password")),
+                (AuthMode::PrivateKey, tr("SSH key")),
+                (AuthMode::Agent, tr("Agent")),
             ],
             self.auth_mode,
             cx,
@@ -1612,7 +1652,7 @@ impl Render for ServerFormView {
         let port_text = strip_whitespace(&self.port_input.read(cx).value());
         let port_error = (!port_text.is_empty()
             && port_text.parse::<u16>().map(|p| p < 1).unwrap_or(true))
-        .then_some("The port is a number from 1 to 65535.");
+        .then_some(tr("The port is a number from 1 to 65535."));
         // Host first: a pasted `ssh user@host -p 2222` there is split across the three.
         let address_field = |label: &'static str, input: &Entity<InputState>, is_error: bool| {
             labeled(
@@ -1626,23 +1666,23 @@ impl Render for ServerFormView {
             )
         };
         let address_group = v_flex()
-            .child(section_label("Address", true))
+            .child(section_label(tr("Address"), true))
             .child(
                 h_flex()
                     .gap(rems_from_px(8.))
                     .items_start()
                     .child(
-                        address_field("Host", &self.host_input, false)
+                        address_field(tr("Host"), &self.host_input, false)
                             .flex_1()
                             .min_w_0(),
                     )
                     .child(
-                        address_field("Port", &self.port_input, port_error.is_some())
+                        address_field(tr("Port"), &self.port_input, port_error.is_some())
                             .w(rems_from_px(64.))
                             .flex_none(),
                     )
                     .child(
-                        address_field("User", &self.user_input, false)
+                        address_field(tr("User"), &self.user_input, false)
                             .w(rems_from_px(116.))
                             .flex_none(),
                     ),
@@ -1654,7 +1694,7 @@ impl Render for ServerFormView {
                     .text_color(port_error.map_or(crate::theme::text_dim(), |_| danger))
                     .child(
                         port_error
-                            .unwrap_or("Paste an ssh command here to fill host, port and user"),
+                            .unwrap_or(tr("Paste an ssh command here to fill host, port and user")),
                     ),
             );
 
@@ -1667,9 +1707,9 @@ impl Render for ServerFormView {
             .ok();
         });
         let details_group = v_flex()
-            .child(section_label("Details", false))
+            .child(section_label(tr("Details"), false))
             .child(labeled(
-                "Name",
+                tr("Name"),
                 cx,
                 field_box(is_focused(&self.name_input, cx), false, cx)
                     .child(Input::new(&self.name_input).appearance(false).px_0()),
@@ -1679,13 +1719,13 @@ impl Render for ServerFormView {
                     .mt(rems_from_px(12.))
                     .gap(rems_from_px(8.))
                     .items_start()
-                    .child(labeled("Group", cx, group_field).flex_1().min_w_0())
-                    .child(labeled("Tags", cx, tags_field).flex_1().min_w_0()),
+                    .child(labeled(tr("Group"), cx, group_field).flex_1().min_w_0())
+                    .child(labeled(tr("Tags"), cx, tags_field).flex_1().min_w_0()),
             )
-            .child(labeled("Color", cx, color_field).mt(rems_from_px(12.)))
+            .child(labeled(tr("Color"), cx, color_field).mt(rems_from_px(12.)))
             .child(
                 labeled(
-                    "Notes",
+                    tr("Notes"),
                     cx,
                     Textarea::new(&self.notes_input).h(rems_from_px(76.)),
                 )
@@ -1693,7 +1733,7 @@ impl Render for ServerFormView {
             );
 
         let sign_in_group = v_flex()
-            .child(section_label("Sign in", false))
+            .child(section_label(tr_in("section", "Sign in"), false))
             .child(auth_switch)
             .child(div().mt(rems_from_px(10.)).child(auth_body))
             .when(!self.is_team_host(cx), |el| {
@@ -1732,7 +1772,7 @@ impl Render for ServerFormView {
                     .text_size(rems_from_px(11.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(crate::theme::text_dim())
-                    .child("ADVANCED"),
+                    .child(tr("ADVANCED")),
             )
             .child(
                 div()
@@ -1832,7 +1872,11 @@ impl ServerFormView {
             theme.button_primary_active,
             theme.button_primary_foreground,
         );
-        let primary_label = if is_edit { "Save" } else { "Save & connect" };
+        let primary_label = if is_edit {
+            tr("Save")
+        } else {
+            tr("Save & connect")
+        };
         let primary = h_flex()
             .id("form-submit")
             .flex_none()
@@ -1865,7 +1909,7 @@ impl ServerFormView {
                 }
             });
         let save_only = (!is_edit).then(|| {
-            quiet_button("form-save", "Save", is_valid, cx)
+            quiet_button("form-save", tr("Save"), is_valid, cx)
                 .on_click(cx.listener(|this, _, _, cx| this.submit(false, cx)))
         });
 
@@ -1886,18 +1930,24 @@ impl ServerFormView {
             })
             .child(
                 h_flex()
-                    .h(rems_from_px(56.))
                     .px(rems_from_px(20.))
+                    .py(rems_from_px(14.))
                     .gap(rems_from_px(8.))
                     .items_center()
+                    .justify_between()
+                    // Some languages need two rows.
+                    .flex_wrap()
                     .child(
-                        quiet_button("form-cancel", "Cancel", true, cx)
+                        quiet_button("form-cancel", tr("Cancel"), true, cx)
                             .ml(rems_from_px(-8.))
                             .on_click(cx.listener(|_, _, _, cx| cx.emit(FormEvent::Cancelled))),
                     )
-                    .child(div().flex_1())
-                    .children(save_only)
-                    .child(primary),
+                    .child(
+                        h_flex()
+                            .gap(rems_from_px(8.))
+                            .children(save_only)
+                            .child(primary),
+                    ),
             )
     }
 }
@@ -1980,9 +2030,9 @@ impl ServerFormView {
             None => match self.proxy {
                 ProxyChoice::Use(id) if !self.is_team_host(cx) => vault
                     .and_then(|vm| vm.get_proxy(id).ok())
-                    .map(|proxy| format!("Through proxy {}", proxy.name))
-                    .unwrap_or_else(|| "Through a removed proxy".to_string()),
-                _ => "Direct connection".to_string(),
+                    .map(|proxy| trf!("Through proxy {name}", name = proxy.name))
+                    .unwrap_or_else(|| tr("Through a removed proxy").to_string()),
+                _ => tr("Direct connection").to_string(),
             },
             Some(id) => vault
                 .map(|vm| vm.list_jump_candidates(edited_id))
@@ -1993,31 +2043,31 @@ impl ServerFormView {
                     } else {
                         candidate.label
                     };
-                    format!("Through {name}")
+                    trf!("Through {name}", name = name)
                 })
-                .unwrap_or_else(|| "Through a removed host".to_string()),
+                .unwrap_or_else(|| tr("Through a removed host").to_string()),
         };
         let forwards = match self.forwards.len() {
-            0 => "no forwards".to_string(),
-            1 => "1 forward".to_string(),
-            n => format!("{n} forwards"),
+            0 => tr("No forwards").to_string(),
+            n => trn!(n, "{count} forward", "{count} forwards"),
         };
         let startup = match self.startup {
-            Startup::None => "no startup snippet".to_string(),
-            Startup::Command => "runs a command".to_string(),
+            Startup::None => tr("No startup snippet").to_string(),
+            Startup::Command => tr("Runs a command").to_string(),
             Startup::Shared(id) => vault
                 .and_then(|vm| vm.list_snippets().ok())
                 .and_then(|snippets| snippets.into_iter().find(|s| s.id == id))
-                .map(|snippet| format!("runs {}", snippet.name))
-                .unwrap_or_else(|| "a removed snippet".to_string()),
+                .map(|snippet| trf!("Runs {name}", name = snippet.name))
+                .unwrap_or_else(|| tr("A removed snippet").to_string()),
         };
-        let agent = (self.forward_agent && !self.is_team_host(cx)).then_some("Forwards the agent");
+        let agent =
+            (self.forward_agent && !self.is_team_host(cx)).then_some(tr("Forwards the agent"));
         let proxy_command = self.proxy_command(cx).is_some().then_some("ProxyCommand");
-        [jump, capitalized(&forwards), capitalized(&startup)]
+        [jump, forwards, startup]
             .into_iter()
             .chain(agent.map(str::to_string))
             .chain(proxy_command.map(str::to_string))
-            .chain(self.is_tmux.then(|| "Opens in tmux".to_string()))
+            .chain(self.is_tmux.then(|| tr("Opens in tmux").to_string()))
             .collect()
     }
 
@@ -2035,12 +2085,16 @@ impl ServerFormView {
 
     fn render_proxy_command(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let note = if self.is_team_host(cx) {
-            "Not run for team hosts: anyone who edits the host could run anything on your \
-             computer."
+            tr(
+                "Not run for team hosts: anyone who edits the host could run anything on your \
+             computer.",
+            )
         } else {
-            "Runs on this computer and is the link to the host, as in OpenSSH. %h, %p and %r \
+            tr(
+                "Runs on this computer and is the link to the host, as in OpenSSH. %h, %p and %r \
              are its address, port and user. Not used when the host is reached through a \
-             jump host: then the jump host's own counts."
+             jump host: then the jump host's own counts.",
+            )
         };
         v_flex()
             .gap_1()
@@ -2066,7 +2120,23 @@ impl ServerFormView {
         vault.is_some_and(|vm| vm.is_team_record(id))
     }
 
-    fn render_code_secret(&self, window: &Window, cx: &App) -> gpui::Div {
+    fn render_code_secret(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        if !self.is_totp_open {
+            let add = quiet_button(
+                "add-code-secret",
+                tr("Add a one-time code\u{2026}"),
+                true,
+                cx,
+            )
+            .ml(rems_from_px(-8.))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.is_totp_open = true;
+                this.totp_input
+                    .update(cx, |input, cx| input.focus(window, cx));
+                cx.notify();
+            }));
+            return h_flex().child(add);
+        }
         let secret = self
             .code_secret(cx)
             .and_then(|text| TotpSecret::parse(&text).ok());
@@ -2082,7 +2152,7 @@ impl ServerFormView {
                     div()
                         .w(rems_from_px(36.))
                         .text_color(crate::theme::text_dim())
-                        .child(format!("{left} s")),
+                        .child(trf!("{left} s", left = left)),
                 )
         });
         let is_focused = self.totp_input.read(cx).focus_handle(cx).is_focused(window);
@@ -2095,7 +2165,7 @@ impl ServerFormView {
         v_flex()
             .gap_1()
             .child(labeled(
-                "One-time code secret",
+                tr("One-time code secret"),
                 cx,
                 h_flex().gap(rems_from_px(10.)).child(field).children(code),
             ))
@@ -2103,10 +2173,10 @@ impl ServerFormView {
                 div()
                     .text_size(rems_from_px(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child(
+                    .child(tr(
                         "Fills in the code at sign-in. The password and the second factor then \
                          live in one vault.",
-                    ),
+                    )),
             )
     }
 
@@ -2116,7 +2186,7 @@ impl ServerFormView {
             .child(
                 Checkbox::new("always-tmux")
                     .checked(self.is_tmux)
-                    .label("Always open in tmux")
+                    .label(tr("Always open in tmux"))
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.is_tmux = *checked;
                         cx.notify();
@@ -2126,22 +2196,26 @@ impl ServerFormView {
                 div()
                     .text_size(rems_from_px(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child(
+                    .child(tr(
                         "Programs in the terminal go on when the connection drops or you close \
                          the tab. Needs tmux on the host.",
-                    ),
+                    )),
             )
     }
 
     fn render_agent_forwarding(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let is_team_host = self.is_team_host(cx);
         let note = if is_team_host {
-            "Not for team hosts: anyone who edits the host could use the agent of everyone \
-             who connects to it."
+            tr(
+                "Not for team hosts: anyone who edits the host could use the agent of everyone \
+             who connects to it.",
+            )
         } else {
-            "Programs on the host, like git, can sign with the keys in your local SSH agent. \
+            tr(
+                "Programs on the host, like git, can sign with the keys in your local SSH agent. \
              Anyone with root on the host can use them too, so turn it on only for hosts \
-             you trust."
+             you trust.",
+            )
         };
         v_flex()
             .gap_1()
@@ -2149,7 +2223,7 @@ impl ServerFormView {
                 Checkbox::new("forward-agent")
                     .checked(self.forward_agent && !is_team_host)
                     .disabled(is_team_host)
-                    .label("Forward SSH agent")
+                    .label(tr("Forward SSH agent"))
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.forward_agent = *checked;
                         cx.notify();
@@ -2166,19 +2240,19 @@ impl ServerFormView {
     /// Why "Add host" is greyed out, while it is.
     fn missing_hint(&self, cx: &App) -> Option<&'static str> {
         if strip_whitespace(&self.host_input.read(cx).value()).is_empty() {
-            return Some("Enter the host.");
+            return Some(tr("Enter the host."));
         }
         let has_typed_user = self.typed_target(cx).is_some_and(|t| t.user.is_some());
         if !has_typed_user && strip_whitespace(&self.user_input.read(cx).value()).is_empty() {
-            return Some("Enter the user.");
+            return Some(tr("Enter the user."));
         }
         let port = strip_whitespace(&self.port_input.read(cx).value());
         if port.parse::<u16>().map(|p| p < 1).unwrap_or(true) {
-            return Some("The port is a number from 1 to 65535.");
+            return Some(tr("The port is a number from 1 to 65535."));
         }
         match self.auth_mode {
             AuthMode::PrivateKey if self.selected_key_id.is_none() => {
-                Some("Choose a key or add one.")
+                Some(tr("Choose a key or add one."))
             }
             _ => None,
         }
@@ -2198,7 +2272,7 @@ impl ServerFormView {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .map(|s| s.to_string())
-            .unwrap_or_else(|| "No file selected".to_string());
+            .unwrap_or_else(|| tr("No file selected").to_string());
 
         let pem_section: gpui::AnyElement = if is_file {
             h_flex()
@@ -2206,7 +2280,7 @@ impl ServerFormView {
                 .items_center()
                 .child(
                     Button::new("addkey-choose-file")
-                        .child("Choose file…")
+                        .child(tr("Choose file…"))
                         .on_click(cx.listener(|_this, _, window, cx| {
                             cx.spawn_in(window, async move |this, cx| {
                                 let handle = rfd::AsyncFileDialog::new().pick_file().await;
@@ -2268,43 +2342,46 @@ impl ServerFormView {
                         }),
                         cx,
                     ))
-                    .child(sub_view_title("Add SSH key", cx)),
+                    .child(sub_view_title(tr("Add SSH key"), cx)),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label("Name", cx))
+                    .child(field_label(tr("Name"), cx))
                     .child(Input::new(&self.addkey_name)),
             )
             .child(
-                v_flex().gap_1().child(field_label("Key source", cx)).child(
-                    RadioGroup::horizontal("addkey-source")
-                        .selected_index(Some(source_idx))
-                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                            if *ix == 0 && this.addkey_pem_source != PemSource::File {
-                                this.addkey_pem_source = PemSource::File;
-                                this.addkey_paste
-                                    .update(cx, |s, cx| s.set_value("", window, cx));
-                                this.refresh_addkey_encrypted(cx);
-                                cx.notify();
-                            }
-                            if *ix == 1 && this.addkey_pem_source != PemSource::Paste {
-                                this.addkey_pem_source = PemSource::Paste;
-                                this.addkey_file_path = None;
-                                this.refresh_addkey_encrypted(cx);
-                                cx.notify();
-                            }
-                        }))
-                        .child(Radio::new("addkey-src-file").label("From file"))
-                        .child(Radio::new("addkey-src-paste").label("Paste")),
-                ),
+                v_flex()
+                    .gap_1()
+                    .child(field_label(tr("Key source"), cx))
+                    .child(
+                        RadioGroup::horizontal("addkey-source")
+                            .selected_index(Some(source_idx))
+                            .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                                if *ix == 0 && this.addkey_pem_source != PemSource::File {
+                                    this.addkey_pem_source = PemSource::File;
+                                    this.addkey_paste
+                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                    this.refresh_addkey_encrypted(cx);
+                                    cx.notify();
+                                }
+                                if *ix == 1 && this.addkey_pem_source != PemSource::Paste {
+                                    this.addkey_pem_source = PemSource::Paste;
+                                    this.addkey_file_path = None;
+                                    this.refresh_addkey_encrypted(cx);
+                                    cx.notify();
+                                }
+                            }))
+                            .child(Radio::new("addkey-src-file").label(tr("From file")))
+                            .child(Radio::new("addkey-src-paste").label(tr("Paste"))),
+                    ),
             )
             .child(pem_section)
             .when(self.addkey_encrypted, |el| {
                 el.child(
                     v_flex()
                         .gap_1()
-                        .child(field_label("Passphrase (key is encrypted)", cx))
+                        .child(field_label(tr("Passphrase (key is encrypted)"), cx))
                         .child(Input::new(&self.addkey_passphrase).mask_toggle()),
                 )
             })
@@ -2322,7 +2399,7 @@ impl ServerFormView {
                     .child(
                         Button::new("addkey-cancel")
                             .ghost()
-                            .child("Cancel")
+                            .child(tr("Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.form_state = FormState::Main;
                                 this.addkey_error = None;
@@ -2332,7 +2409,7 @@ impl ServerFormView {
                     .child(
                         Button::new("addkey-save")
                             .primary()
-                            .child("Save key")
+                            .child(tr("Save key"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_inline_key(window, cx);
                             })),
@@ -2500,9 +2577,9 @@ impl ServerFormView {
             .selected_jump_id
             .map(|id| jump_candidates.iter().find(|c| c.id == id));
         let jump_label = match selected_jump {
-            None => "Direct connection".to_string(),
+            None => tr("Direct connection").to_string(),
             Some(Some(c)) => jump_option_label(c),
-            Some(None) => "(missing host)".to_string(),
+            Some(None) => tr("(missing host)").to_string(),
         };
         // The saved jump host is gone from the vault: the link is dead and
         // the host would fail to connect, so say it in the danger colour.
@@ -2519,7 +2596,7 @@ impl ServerFormView {
         let can_pick_jump = !jump_candidates.is_empty() || self.selected_jump_id.is_some();
 
         let choices = if can_pick_jump {
-            std::iter::once((None, "Direct connection".to_string()))
+            std::iter::once((None, tr("Direct connection").to_string()))
                 .chain(
                     jump_candidates
                         .iter()
@@ -2532,7 +2609,7 @@ impl ServerFormView {
 
         v_flex()
             .gap(rems_from_px(6.))
-            .child(field_label("Jump host", cx))
+            .child(field_label(tr("Jump host"), cx))
             .child(self.dropdown(
                 "jump-dropdown",
                 jump_label,
@@ -2546,7 +2623,9 @@ impl ServerFormView {
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(danger)
-                        .child("That jump host was removed. Pick another, or go direct."),
+                        .child(tr(
+                            "That jump host was removed. Pick another, or go direct.",
+                        )),
                 )
             })
             .when(jump_candidates.is_empty() && !is_jump_missing, |el| {
@@ -2554,7 +2633,7 @@ impl ServerFormView {
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(muted_fg)
-                        .child("No other host can be used as a jump host yet."),
+                        .child(tr("No other host can be used as a jump host yet.")),
                 )
             })
             .into_any_element()
@@ -2588,7 +2667,9 @@ impl ServerFormView {
         let choices = proxy_choices(by_rule, &proxies);
         let current = choices.iter().find(|(choice, _)| *choice == self.proxy);
         let is_missing = current.is_none();
-        let label = current.map_or("(missing proxy)".to_string(), |(_, label)| label.clone());
+        let label = current.map_or(tr("(missing proxy)").to_string(), |(_, label)| {
+            label.clone()
+        });
         let label_color = match self.proxy {
             _ if is_missing => danger,
             ProxyChoice::Default => muted_fg,
@@ -2596,20 +2677,20 @@ impl ServerFormView {
         };
         let (note, note_color) = if is_missing {
             (
-                "That proxy was removed, so flint connects directly. Pick another.",
+                tr("That proxy was removed, so flint connects directly. Pick another."),
                 danger,
             )
         } else {
             (
-                "Used for the connection from this computer. A ProxyCommand below wins over it. \
-                 Behind a jump host, the jump host's own proxy counts.",
+                tr("Used for the connection from this computer. A ProxyCommand below wins over it. \
+                 Behind a jump host, the jump host's own proxy counts."),
                 muted_fg,
             )
         };
 
         let field = v_flex()
             .gap(rems_from_px(6.))
-            .child(field_label("Proxy", cx))
+            .child(field_label(tr("Proxy"), cx))
             .child(self.dropdown(
                 "proxy-dropdown",
                 label,
@@ -2645,17 +2726,17 @@ impl ServerFormView {
         snippets.sort_by_key(|s| s.name.to_lowercase());
 
         let (label, label_color, is_missing) = match self.startup {
-            Startup::None => ("None".to_string(), muted_fg, false),
-            Startup::Command => (COMMAND_OPTION.to_string(), fg, false),
+            Startup::None => (tr("None").to_string(), muted_fg, false),
+            Startup::Command => (tr(COMMAND_OPTION).to_string(), fg, false),
             Startup::Shared(id) => match snippets.iter().find(|s| s.id == id) {
                 Some(snippet) => (snippet.name.clone(), fg, false),
-                None => ("(missing snippet)".to_string(), danger, true),
+                None => (tr("(missing snippet)").to_string(), danger, true),
             },
         };
 
         let choices = [
-            (Startup::None, "None".to_string()),
-            (Startup::Command, COMMAND_OPTION.to_string()),
+            (Startup::None, tr("None").to_string()),
+            (Startup::Command, tr(COMMAND_OPTION).to_string()),
         ]
         .into_iter()
         .chain(
@@ -2667,7 +2748,7 @@ impl ServerFormView {
 
         v_flex()
             .gap(rems_from_px(6.))
-            .child(field_label("Run on connect", cx))
+            .child(field_label(tr("Run on connect"), cx))
             .child(self.dropdown(
                 "startup-dropdown",
                 label,
@@ -2681,7 +2762,7 @@ impl ServerFormView {
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(danger)
-                        .child("That snippet was deleted. Pick another, or none."),
+                        .child(tr("That snippet was deleted. Pick another, or none.")),
                 )
             })
             .when(
@@ -2691,7 +2772,7 @@ impl ServerFormView {
                         div()
                             .text_size(rems_from_px(12.))
                             .text_color(muted_fg)
-                            .child("Sent to the terminal after every connect."),
+                            .child(tr("Sent to the terminal after every connect.")),
                     )
                 },
             )
@@ -2707,10 +2788,10 @@ impl ServerFormView {
                 div()
                     .text_size(rems_from_px(12.))
                     .text_color(cx.theme().muted_foreground)
-                    .child(
+                    .child(tr(
                         "Sent to the terminal after every connect. It belongs to this host \
                          and also shows under Snippets in the server panel.",
-                    ),
+                    )),
             )
     }
 
@@ -2769,7 +2850,7 @@ impl ServerFormView {
                                         div()
                                             .text_size(rems_from_px(11.5))
                                             .text_color(crate::theme::warning())
-                                            .child("public"),
+                                            .child(tr("public")),
                                     )
                                 })
                                 .when(forward.auto_start, |el| {
@@ -2777,7 +2858,7 @@ impl ServerFormView {
                                         div()
                                             .text_size(rems_from_px(11.5))
                                             .text_color(muted_fg)
-                                            .child("auto"),
+                                            .child(tr("auto")),
                                     )
                                 }),
                         )
@@ -2794,7 +2875,7 @@ impl ServerFormView {
                     Button::new(("forward-edit", index))
                         .ghost()
                         .small()
-                        .child("Edit")
+                        .child(tr("Edit"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.enter_edit_forward(index, window, cx);
                         })),
@@ -2803,7 +2884,7 @@ impl ServerFormView {
                     Button::new(("forward-delete", index))
                         .ghost()
                         .small()
-                        .child("Delete")
+                        .child(tr("Delete"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.delete_forward(index, cx);
                         })),
@@ -2816,13 +2897,13 @@ impl ServerFormView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(field_label("Port forwarding", cx))
+                    .child(field_label(tr("Port forwarding"), cx))
                     .child(
                         Button::new("forward-add-link")
                             .ghost()
                             .small()
                             .icon(IconName::Plus)
-                            .child("Add forward")
+                            .child(tr("Add forward"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.enter_add_forward(window, cx);
                             })),
@@ -2843,7 +2924,7 @@ impl ServerFormView {
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(crate::theme::text_dim())
-                        .child("None. A forward opens a port here or on the host through this connection."),
+                        .child(tr("None. A forward opens a port here or on the host through this connection.")),
                 )
             })
             .into_any_element()
@@ -2860,22 +2941,22 @@ impl ServerFormView {
         let is_remote = kind == ForwardKind::Remote;
         let is_public = self.forward_bind_public;
         let title = if self.editing_forward.is_some() {
-            "Edit forward"
+            tr("Edit forward")
         } else {
-            "Add forward"
+            tr("Add forward")
         };
 
         let (private_label, public_label, public_warning) = if is_remote {
             (
-                "Host loopback only (localhost)",
-                "All host interfaces (0.0.0.0)",
-                "Most hosts refuse this unless GatewayPorts is on in sshd_config.",
+                tr("Host loopback only (localhost)"),
+                tr("All host interfaces (0.0.0.0)"),
+                tr("Most hosts refuse this unless GatewayPorts is on in sshd_config."),
             )
         } else {
             (
-                "This computer only (127.0.0.1)",
-                "Any network interface (0.0.0.0)",
-                "Anyone who can reach this machine on the network can use this tunnel.",
+                tr("This computer only (127.0.0.1)"),
+                tr("Any network interface (0.0.0.0)"),
+                tr("Anyone who can reach this machine on the network can use this tunnel."),
             )
         };
 
@@ -2892,8 +2973,8 @@ impl ServerFormView {
                     cx.notify();
                 }
             }))
-            .child(Radio::new("forward-kind-local").label("Local (-L)"))
-            .child(Radio::new("forward-kind-remote").label("Remote (-R)"))
+            .child(Radio::new("forward-kind-local").label(tr("Local (-L)")))
+            .child(Radio::new("forward-kind-remote").label(tr("Remote (-R)")))
             .child(Radio::new("forward-kind-dynamic").label("SOCKS5 (-D)"));
 
         let bind_row = RadioGroup::vertical("forward-bind")
@@ -2931,13 +3012,13 @@ impl ServerFormView {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label("Name", cx))
+                    .child(field_label(tr("Name"), cx))
                     .child(Input::new(&self.forward_name)),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label("Direction", cx))
+                    .child(field_label(tr("Direction"), cx))
                     .child(kind_row),
             )
             .child(
@@ -2945,9 +3026,9 @@ impl ServerFormView {
                     .gap_1()
                     .child(field_label(
                         if is_remote {
-                            "Host listens on"
+                            tr("Host listens on")
                         } else {
-                            "Listen on"
+                            tr("Listen on")
                         },
                         cx,
                     ))
@@ -2965,7 +3046,7 @@ impl ServerFormView {
                 v_flex()
                     .w(rems_from_px(80.))
                     .gap_1()
-                    .child(field_label("Port", cx))
+                    .child(field_label(tr("Port"), cx))
                     .child(Input::new(&self.forward_bind_port)),
             )
             .when(!is_dynamic, |el| {
@@ -2978,9 +3059,9 @@ impl ServerFormView {
                                 .gap_1()
                                 .child(field_label(
                                     if is_remote {
-                                        "Forward to (on this computer)"
+                                        tr("Forward to (on this computer)")
                                     } else {
-                                        "Forward to (from the host)"
+                                        tr("Forward to (from the host)")
                                     },
                                     cx,
                                 ))
@@ -2990,7 +3071,7 @@ impl ServerFormView {
                             v_flex()
                                 .w(rems_from_px(80.))
                                 .gap_1()
-                                .child(field_label("Port", cx))
+                                .child(field_label(tr("Port"), cx))
                                 .child(Input::new(&self.forward_target_port)),
                         ),
                 )
@@ -3000,16 +3081,16 @@ impl ServerFormView {
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(muted_fg)
-                        .child(
+                        .child(tr(
                             "A SOCKS5 proxy has no fixed target: every client picks its own, \
                              and names are resolved on the host.",
-                        ),
+                        )),
                 )
             })
             .child(
                 Checkbox::new("forward-auto-start")
                     .checked(self.forward_auto_start)
-                    .label("Start automatically on connect")
+                    .label(tr("Start automatically on connect"))
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.forward_auto_start = *checked;
                         cx.notify();
@@ -3029,7 +3110,7 @@ impl ServerFormView {
                     .child(
                         Button::new("forward-cancel")
                             .ghost()
-                            .child("Cancel")
+                            .child(tr("Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.form_state = FormState::Main;
                                 this.forward_error = None;
@@ -3039,7 +3120,7 @@ impl ServerFormView {
                     .child(
                         Button::new("forward-save")
                             .primary()
-                            .child("Save forward")
+                            .child(tr("Save forward"))
                             .on_click(cx.listener(|this, _, _, cx| this.save_forward(cx))),
                     ),
             )
@@ -3069,16 +3150,16 @@ fn validate_forward(
     others: &[PortForward],
 ) -> Result<(u16, u16), String> {
     if name.is_empty() {
-        return Err("Give the forward a name.".to_string());
+        return Err(tr("Give the forward a name.").to_string());
     }
 
     let bind_port: u16 = bind_port
         .parse()
-        .map_err(|_| "The listen port must be a number from 1 to 65535.".to_string())?;
+        .map_err(|_| tr("The listen port must be a number from 1 to 65535.").to_string())?;
     // 0 asks the server to pick a port, which only makes sense for -R: a local
     // listener nobody knows the port of is useless.
     if bind_port == 0 && kind != ForwardKind::Remote {
-        return Err("The listen port must be a number from 1 to 65535.".to_string());
+        return Err(tr("The listen port must be a number from 1 to 65535.").to_string());
     }
 
     let target_port = match kind {
@@ -3086,11 +3167,13 @@ fn validate_forward(
         ForwardKind::Dynamic => 0,
         _ => {
             if target_host.is_empty() {
-                return Err("Enter the host and port to forward to.".to_string());
+                return Err(tr("Enter the host and port to forward to.").to_string());
             }
             match target_port.parse::<u16>() {
                 Ok(port) if port > 0 => port,
-                _ => return Err("The target port must be a number from 1 to 65535.".to_string()),
+                _ => {
+                    return Err(tr("The target port must be a number from 1 to 65535.").to_string())
+                }
             }
         }
     };
@@ -3105,13 +3188,18 @@ fn validate_forward(
                 && other.bind_port == bind_port
         });
     if clash {
-        return Err(format!(
-            "Another forward already listens on {bind_address}:{bind_port}."
+        return Err(trf!(
+            "Another forward already listens on {bind_address}:{bind_port}.",
+            bind_address = bind_address,
+            bind_port = bind_port
         ));
     }
 
     Ok((bind_port, target_port))
 }
+
+/// The labels `ForwardKind` has in flint-core, listed for the translation.
+const _: [&str; 2] = [key!("Local"), key!("Remote")];
 
 /// Small neutral pill showing a forward's direction. Mirrors the settings
 /// screen's proxy pill.
@@ -3129,7 +3217,7 @@ fn forward_kind_pill(kind: ForwardKind, cx: &App) -> impl IntoElement {
         .border_color(theme.title_bar_border)
         .text_size(rems_from_px(10.))
         .text_color(theme.foreground)
-        .child(kind.display_label())
+        .child(tr(kind.display_label()))
 }
 
 /// What the proxy field offers. `by_rule` is what "Default" gives the host now.
@@ -3137,10 +3225,13 @@ fn proxy_choices(
     by_rule: Option<&ProxyDefSummary>,
     proxies: &[ProxyDefSummary],
 ) -> Vec<(ProxyChoice, String)> {
-    let by_rule = by_rule.map_or("direct connection", |proxy| proxy.name.as_str());
+    let by_rule = by_rule.map_or(tr("direct connection"), |proxy| proxy.name.as_str());
     [
-        (ProxyChoice::Default, format!("Default ({by_rule})")),
-        (ProxyChoice::Direct, "Direct connection".to_string()),
+        (
+            ProxyChoice::Default,
+            trf!("Default ({by_rule})", by_rule = by_rule),
+        ),
+        (ProxyChoice::Direct, tr("Direct connection").to_string()),
     ]
     .into_iter()
     .chain(
@@ -3189,7 +3280,7 @@ fn field_label(text: &'static str, cx: &App) -> impl IntoElement {
         .child(text)
 }
 
-const COMMAND_OPTION: &str = "Command for this host";
+const COMMAND_OPTION: &str = key!("Command for this host");
 
 /// A field with its label above it.
 fn labeled(label: &'static str, cx: &App, field: impl IntoElement) -> gpui::Div {
@@ -3214,8 +3305,10 @@ fn export_key_button(host: Uuid, key: Uuid, cx: &mut Context<ServerFormView>) ->
         .ghost()
         .small()
         .icon(Icon::empty().path("icons/key-round.svg"))
-        .child("Export to this host")
-        .tooltip("Sign in with the host's saved login and add this key to ~/.ssh/authorized_keys")
+        .child(tr("Export to this host"))
+        .tooltip(tr(
+            "Sign in with the host's saved login and add this key to ~/.ssh/authorized_keys",
+        ))
         .on_click(cx.listener(move |_, _, _, cx| {
             cx.emit(FormEvent::ExportKeyToHost { host, key });
         }))
@@ -3286,14 +3379,6 @@ fn quiet_button(
             }
         })
         .child(label)
-}
-
-fn capitalized(text: &str) -> String {
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or_default()
 }
 
 /// A row of options of which one is chosen, drawn as one segmented control.
@@ -3371,12 +3456,12 @@ const MAX_KEY_FILE_BYTES: u64 = 1024 * 1024;
 
 pub(crate) fn read_key_file(path: &Path) -> Result<String, String> {
     let size = std::fs::metadata(path)
-        .map_err(|e| format!("Failed to read file: {e}"))?
+        .map_err(|e| trf!("Failed to read file: {e}", e = tr_error(&e)))?
         .len();
     if size > MAX_KEY_FILE_BYTES {
-        return Err("That file is too large to be a key.".to_string());
+        return Err(tr("That file is too large to be a key.").to_string());
     }
-    std::fs::read_to_string(path).map_err(|e| format!("Failed to read file: {e}"))
+    std::fs::read_to_string(path).map_err(|e| trf!("Failed to read file: {e}", e = tr_error(&e)))
 }
 
 /// Where a dropdown panel stacks: with gpui-component's own popups

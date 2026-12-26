@@ -5,6 +5,8 @@ use gpui::App;
 use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use crate::i18n::tr;
+use crate::key;
 use crate::preferences::Preferences;
 use crate::vault::SettingsState;
 
@@ -12,32 +14,32 @@ use crate::vault::SettingsState;
 /// Sizes of this screen and window, see-through, security and the sidebar layout (synced on
 /// its own) stay on each device.
 const SYNCED_SETTINGS: [(&str, &str); 26] = [
-    ("theme", "theme"),
-    ("dark_theme", "dark theme"),
-    ("light_theme", "light theme"),
-    ("ui_font_family", "interface font"),
-    ("ui_font_size", "interface font size"),
-    ("mono_font_family", "data font"),
-    ("terminal_font", "terminal font"),
-    ("terminal_font_family", "terminal font"),
-    ("terminal_font_size", "terminal font size"),
-    ("terminal_scheme", "terminal colors"),
-    ("terminal_cursor_shape", "cursor"),
-    ("is_terminal_cursor_blinking", "cursor"),
-    ("terminal_line_height", "line height"),
-    ("terminal_scrollback_lines", "scrollback"),
-    ("terminal_padding", "terminal padding"),
-    ("terminal_bell", "bell"),
-    ("terminal_keepalive_secs", "keepalive"),
-    ("is_copy_on_select", "copy on select"),
-    ("is_suggestions_enabled", "suggestions"),
-    ("host_subtitle", "host subtitle"),
-    ("is_sidebar_compact", "compact rows"),
-    ("is_sidebar_icons_colored", "coloured host icons"),
-    ("app_icon", "app icon"),
-    ("editor_command", "editor"),
-    ("is_editor_default_open", "editor"),
-    ("shortcuts", "shortcuts"),
+    ("theme", key!("theme")),
+    ("dark_theme", key!("dark theme")),
+    ("light_theme", key!("light theme")),
+    ("ui_font_family", key!("interface font")),
+    ("ui_font_size", key!("interface font size")),
+    ("mono_font_family", key!("data font")),
+    ("terminal_font", key!("terminal font")),
+    ("terminal_font_family", key!("terminal font")),
+    ("terminal_font_size", key!("terminal font size")),
+    ("terminal_scheme", key!("terminal colors")),
+    ("terminal_cursor_shape", key!("cursor")),
+    ("is_terminal_cursor_blinking", key!("cursor")),
+    ("terminal_line_height", key!("line height")),
+    ("terminal_scrollback_lines", key!("scrollback")),
+    ("terminal_padding", key!("terminal padding")),
+    ("terminal_bell", key!("bell")),
+    ("terminal_keepalive_secs", key!("keepalive")),
+    ("is_copy_on_select", key!("copy on select")),
+    ("is_suggestions_enabled", key!("suggestions")),
+    ("host_subtitle", key!("host subtitle")),
+    ("is_sidebar_compact", key!("compact rows")),
+    ("is_sidebar_icons_colored", key!("coloured host icons")),
+    ("app_icon", key!("app icon")),
+    ("editor_command", key!("editor")),
+    ("is_editor_default_open", key!("editor")),
+    ("shortcuts", key!("shortcuts")),
 ];
 
 /// A family that is missing here would fall back to the default, so the local one stays.
@@ -118,6 +120,7 @@ pub fn changed_labels(
     let after = serde_json::to_value(&applied).unwrap_or_default();
     let mut labels = Vec::new();
     for (key, label) in SYNCED_SETTINGS {
+        let label = tr(label);
         if before.get(key) != after.get(key) && !labels.contains(&label) {
             labels.push(label);
         }

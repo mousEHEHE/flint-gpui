@@ -9,6 +9,9 @@ pub mod processes;
 pub mod services;
 pub mod tmux;
 
+use crate::core_errors::tr_error;
+use crate::i18n::{tr, tr_known};
+use crate::trf;
 use containers::Engine;
 use flint_core::remote_command::{CommandError, CommandOutput};
 pub use flint_core::term_emulator::clean_text;
@@ -107,11 +110,11 @@ impl ToolError {
 impl From<CommandError> for ToolError {
     fn from(error: CommandError) -> Self {
         match error {
-            CommandError::Closed => Self::new("The connection is closed.", None),
-            CommandError::TimedOut => Self::new("The host did not answer in time.", None),
+            CommandError::Closed => Self::new(tr("The connection is closed."), None),
+            CommandError::TimedOut => Self::new(tr("The host did not answer in time."), None),
             CommandError::Refused(reason) => Self::new(
-                "The host refused to run a command.",
-                Some(clean_text(&reason)),
+                tr("The host refused to run a command."),
+                Some(clean_text(&tr_error(reason))),
             ),
         }
     }
@@ -131,9 +134,73 @@ pub fn with_sudo(command: &str) -> String {
 
 pub fn is_sudo_refused(output: &CommandOutput) -> bool {
     let said = output.stderr.to_lowercase();
-    ["sudo:", "sudoers", "is not allowed to"]
-        .iter()
-        .any(|part| said.contains(part))
+    said.lines()
+        // The first is a warning, after which sudo runs the command. The second names a program.
+        .filter(|line| !line.contains("unable to resolve host") && !line.contains("not found"))
+        .any(|line| {
+            ["sudo:", "sudoers", "is not allowed to"]
+                .iter()
+                .any(|part| line.contains(part))
+        })
+}
+
+pub fn is_sudo_missing(output: &CommandOutput) -> bool {
+    [
+        "sudo: not found",
+        "sudo: command not found",
+        "command not found: sudo",
+    ]
+    .iter()
+    .any(|part| output.stderr.contains(part))
+}
+
+/// Units and programs that a connection goes through: without one the user may not get back in.
+const CONNECTION_PROGRAMS: [&str; 40] = [
+    "NetworkManager",
+    "cloudflared",
+    "connman",
+    "connmand",
+    "dbus",
+    "dbus-broker",
+    "dbus-daemon",
+    "dhclient",
+    "dhcpcd",
+    "dropbear",
+    "firewalld",
+    "ifup",
+    "ip6tables",
+    "ipsec",
+    "iptables",
+    "iwd",
+    "netbird",
+    "netfilter-persistent",
+    "network",
+    "networking",
+    "nftables",
+    "openvpn",
+    "openvpn-client",
+    "openvpn-server",
+    "ssh",
+    "sshd",
+    "sshd-auth",
+    "sshd-session",
+    "strongswan",
+    "strongswan-starter",
+    "systemd-logind",
+    "systemd-networkd",
+    "systemd-resolved",
+    "tailscaled",
+    "ufw",
+    "wg-quick",
+    "wicked",
+    "wickedd",
+    "wpa_supplicant",
+    "zerotier-one",
+];
+
+pub fn carries_the_connection(program: &str) -> bool {
+    // Netplan makes one unit for each network card.
+    CONNECTION_PROGRAMS.contains(&program) || program.starts_with("netplan-")
 }
 
 /// Whether one of `fields` holds what the user typed, in any case.
@@ -160,9 +227,12 @@ pub fn host_message(output: &CommandOutput) -> String {
         })
         .find(|text| !text.is_empty());
     match (said, output.exit_code) {
-        (Some(text), _) => text.chars().take(MESSAGE_LEN).collect(),
-        (None, Some(code)) => format!("It ended with exit code {code}."),
-        (None, None) => "It ended without an exit code.".to_string(),
+        (Some(text), _) => match tr_known(&text) {
+            Some(known) => known.to_string(),
+            None => text.chars().take(MESSAGE_LEN).collect(),
+        },
+        (None, Some(code)) => trf!("It ended with exit code {code}.", code = code),
+        (None, None) => tr("It ended without an exit code.").to_string(),
     }
 }
 
@@ -199,6 +269,26 @@ mod tests {
                 Tool::Tmux
             ]
         );
+    }
+
+    #[test]
+    fn only_a_refusal_of_sudo_counts_as_one() {
+        let refused = |stderr: &str| is_sudo_refused(&output("", stderr, Some(1)));
+        let warning = "sudo: unable to resolve host web: Name or service not known\n";
+        assert!(!refused(warning));
+        assert!(refused(&format!("{warning}sudo: a password is required")));
+        assert!(refused("bob is not in the sudoers file."));
+        for missing in ["sh: 1: sudo: not found", "bash: sudo: command not found"] {
+            assert!(!refused(missing), "{missing}");
+            assert!(is_sudo_missing(&output("", missing, Some(127))));
+        }
+        assert!(!refused("sudo: systemctl: command not found"));
+    }
+
+    #[test]
+    fn a_refused_command_says_why() {
+        let error = ToolError::from(CommandError::Refused("connection closed".to_string()));
+        assert_eq!(error.detail.as_deref(), Some("connection closed"));
     }
 
     #[test]

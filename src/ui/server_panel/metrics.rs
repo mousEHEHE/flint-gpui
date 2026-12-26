@@ -10,12 +10,14 @@ use gpui::{
 use gpui_component::{chart::AreaChart, h_flex, v_flex, ActiveTheme as _, StyledExt as _};
 
 use super::{format_bytes, info_row, note, share, Reading, ServerPanel, TICK};
+use crate::i18n::{tr, tr_in};
 use crate::preferences::{PanelSection, Preferences};
 use crate::server_stats::SystemInfo;
 use crate::theme;
 use crate::ui::host_icon::host_icon;
 use crate::ui::rems_from_px;
 use crate::vault::{AuthMethod, ProxyChoice, ServerEntry, VaultManager};
+use crate::{trf, trn};
 
 const CHART_HEIGHT: f32 = 48.;
 /// Keeps a line at zero clear of the card's bottom border.
@@ -28,7 +30,7 @@ impl ServerPanel {
     fn render_identity(&self, cx: &Context<Self>) -> AnyElement {
         let Some(info) = &self.info else {
             // The same two lines as below, so nothing moves when the info comes.
-            return identity_row(None, "Reading the server\u{2026}".into(), None, cx)
+            return identity_row(None, tr("Reading the server\u{2026}").into(), None, cx)
                 .into_any_element();
         };
         let os_label = info.os_name.clone().unwrap_or_else(|| info.kernel.clone());
@@ -38,10 +40,10 @@ impl ServerPanel {
             .as_ref()
             .filter(|_| super::is_any_metric_shown(cx));
         let subtitle = match sample {
-            Some(sample) => format!(
-                "{} \u{b7} up {}",
-                info.hostname,
-                format_uptime(sample.uptime)
+            Some(sample) => trf!(
+                "{host} \u{b7} up {uptime}",
+                host = info.hostname,
+                uptime = format_uptime(sample.uptime)
             ),
             None => info.hostname.clone(),
         };
@@ -53,7 +55,7 @@ impl ServerPanel {
         let mut children = vec![self.render_identity(cx)];
         let metrics = self.render_metrics(cx);
         if self.is_unsupported && !metrics.is_empty() {
-            children.push(note("Live metrics need a Linux server.").into_any_element());
+            children.push(note(tr("Live metrics need a Linux server.")).into_any_element());
         } else {
             children.extend(metrics);
         }
@@ -73,7 +75,7 @@ impl ServerPanel {
             .filter(|s| !s.disks.is_empty() && is_shown(PanelSection::Disks));
         if let Some(sample) = disks {
             details = details.child(
-                list_section("Disks").gap(rems_from_px(10.)).children(
+                list_section(tr("Disks")).gap(rems_from_px(10.)).children(
                     sample
                         .disks
                         .iter()
@@ -90,7 +92,7 @@ impl ServerPanel {
                 rows.extend(
                     info.addresses
                         .iter()
-                        .map(|(label, ip)| (*label, ip.clone())),
+                        .map(|(label, ip)| (tr(label), ip.clone())),
                 );
             }
         }
@@ -101,12 +103,14 @@ impl ServerPanel {
             return details;
         }
         details.child(
-            list_section("System").gap(rems_from_px(2.)).children(
-                rows.into_iter()
-                    .filter(|(_, value)| !value.is_empty())
-                    .enumerate()
-                    .map(|(ix, (key, value))| info_row(ix, key, value, cx)),
-            ),
+            list_section(tr_in("section", "System"))
+                .gap(rems_from_px(2.))
+                .children(
+                    rows.into_iter()
+                        .filter(|(_, value)| !value.is_empty())
+                        .enumerate()
+                        .map(|(ix, (key, value))| info_row(ix, key, value, cx)),
+                ),
         )
     }
 
@@ -134,23 +138,25 @@ impl ServerPanel {
 
         let cpu = latest.zip(sample).map(|(reading, sample)| {
             let load = sample.load;
-            let caption_text = format!(
-                "load {:.2}  {:.2}  {:.2} \u{b7} {} cores",
-                load[0], load[1], load[2], sample.cpu_count
+            let caption_text = trn!(
+                sample.cpu_count,
+                "load {load} \u{b7} {count} cores",
+                "load {load} \u{b7} {count} cores",
+                load = format!("{:.2}  {:.2}  {:.2}", load[0], load[1], load[2])
             );
             (format!("{:.0}%", reading.cpu), caption(caption_text))
         });
         let memory = latest.zip(sample).map(|(reading, sample)| {
             let memory = sample.memory;
-            let mut caption_text = format!(
-                "{} of {}",
-                format_bytes(memory.used()),
-                format_bytes(memory.total)
+            let mut caption_text = trf!(
+                "{done} of {total}",
+                done = format_bytes(memory.used()),
+                total = format_bytes(memory.total)
             );
             if memory.swap_total > 0 {
-                caption_text.push_str(&format!(
-                    " \u{b7} swap {}",
-                    format_bytes(memory.swap_used())
+                caption_text.push_str(&trf!(
+                    " \u{b7} swap {size}",
+                    size = format_bytes(memory.swap_used())
                 ));
             }
             (format!("{:.0}%", reading.memory), caption(caption_text))
@@ -158,8 +164,8 @@ impl ServerPanel {
         let network = latest.map(|reading| {
             let legend = h_flex()
                 .gap(rems_from_px(12.))
-                .child(legend_item("in", reading.rx, rx_color))
-                .child(legend_item("out", reading.tx, tx_color));
+                .child(legend_item(tr("in"), reading.rx, rx_color))
+                .child(legend_item(tr("out"), reading.tx, tx_color));
             (
                 format_rate(reading.rx + reading.tx),
                 legend.into_any_element(),
@@ -171,7 +177,7 @@ impl ServerPanel {
         if is_shown(PanelSection::Cpu) {
             cards.push(metric_card(
                 "cpu",
-                "CPU",
+                tr("CPU"),
                 cpu,
                 points.clone().map(|points| {
                     percent_chart("server-cpu-chart", points, |p| p.reading.cpu, theme.chart_1)
@@ -182,7 +188,7 @@ impl ServerPanel {
         if is_shown(PanelSection::Memory) {
             cards.push(metric_card(
                 "memory",
-                "Memory",
+                tr("Memory"),
                 memory,
                 points.clone().map(|points| {
                     percent_chart(
@@ -198,7 +204,7 @@ impl ServerPanel {
         if is_shown(PanelSection::Network) {
             cards.push(metric_card(
                 "network",
-                "Network",
+                tr("Network"),
                 network,
                 points.map(|points| network_chart(points, rx_color, tx_color)),
                 cx,
@@ -215,8 +221,8 @@ impl ServerPanel {
             .map(|(ix, reading)| {
                 let seconds_ago = (last - ix) as u64 * TICK.as_secs();
                 let label = match seconds_ago {
-                    0 => "now".to_string(),
-                    seconds => format!("{seconds} s ago"),
+                    0 => tr("now").to_string(),
+                    seconds => trf!("{seconds} s ago", seconds = seconds),
                 };
                 ChartPoint {
                     label: label.into(),
@@ -318,12 +324,12 @@ fn network_chart(points: Vec<ChartPoint>, rx_color: Hsla, tx_color: Hsla) -> Any
         .stroke(rx_color)
         .fill(area_fill(rx_color))
         .linear()
-        .name("In")
+        .name(tr("In"))
         .y(|point: &ChartPoint| point.reading.tx)
         .stroke(tx_color)
         .fill(area_fill(tx_color))
         .linear()
-        .name("Out")
+        .name(tr("Out"))
         .x_axis(false)
         .grid(false)
         .y_padding(10., BASELINE_GAP)
@@ -453,17 +459,17 @@ fn disk_row(mount: &str, used: u64, size: u64, cx: &Context<ServerPanel>) -> Div
 }
 
 fn system_rows(info: &SystemInfo) -> Vec<(&'static str, String)> {
-    let mut rows: Vec<(&'static str, String)> = vec![("Hostname", info.hostname.clone())];
+    let mut rows: Vec<(&'static str, String)> = vec![(tr("Hostname"), info.hostname.clone())];
     if let Some(os) = &info.os_name {
-        rows.push(("OS", os.clone()));
+        rows.push((tr("OS"), os.clone()));
     }
-    rows.push(("Kernel", info.kernel.clone()));
-    rows.push(("Architecture", info.arch.clone()));
+    rows.push((tr("Kernel"), info.kernel.clone()));
+    rows.push((tr("Architecture"), info.arch.clone()));
     if let Some(model) = &info.cpu_model {
-        rows.push(("CPU", model.clone()));
+        rows.push((tr("CPU"), model.clone()));
     }
     if let Some(count) = info.cpu_count {
-        rows.push(("Cores", count.to_string()));
+        rows.push((tr("Cores"), count.to_string()));
     }
     rows
 }
@@ -480,51 +486,54 @@ fn connection_rows(entry: &ServerEntry, vault: &VaultManager) -> Vec<(&'static s
         ),
     )];
     let auth = match &entry.auth {
-        AuthMethod::Password(_) => "Password".to_string(),
+        AuthMethod::Password(_) => tr("Password").to_string(),
         AuthMethod::PrivateKey { key_id } => match vault.get_key(*key_id) {
-            Ok(key) => format!("Key \u{b7} {}", key.name),
-            Err(_) => "Key (missing)".to_string(),
+            Ok(key) => trf!("Key \u{b7} {name}", name = key.name),
+            Err(_) => tr("Key (missing)").to_string(),
         },
-        AuthMethod::Agent => "SSH agent".to_string(),
+        AuthMethod::Agent => tr("SSH agent").to_string(),
     };
-    rows.push(("Auth", auth));
+    rows.push((tr("Auth"), auth));
     if let Some(jump_id) = entry.jump_host {
         let jump = vault
             .get_entry(jump_id)
             .map(|jump| jump.label)
-            .unwrap_or_else(|_| "(missing)".to_string());
-        rows.push(("Jump host", jump));
+            .unwrap_or_else(|_| tr("(missing)").to_string());
+        rows.push((tr("Jump host"), jump));
     }
     let proxy = match entry.proxy {
         ProxyChoice::Default => None,
-        ProxyChoice::Direct => Some("Direct".to_string()),
+        ProxyChoice::Direct => Some(tr("Direct").to_string()),
         ProxyChoice::Use(id) => Some(
             vault
                 .get_proxy(id)
                 .map(|proxy| proxy.name.clone())
-                .unwrap_or_else(|_| "(missing)".to_string()),
+                .unwrap_or_else(|_| tr("(missing)").to_string()),
         ),
     };
     if let Some(proxy) = proxy {
-        rows.push(("Proxy", proxy));
+        rows.push((tr("Proxy"), proxy));
     }
     if let Some(fingerprint) = &entry.host_key_fingerprint {
-        rows.push(("Host key", fingerprint.clone()));
+        rows.push((tr("Host key"), fingerprint.clone()));
     }
     rows
 }
 
 fn format_rate(bytes_per_second: f64) -> String {
-    format!("{}/s", format_bytes(bytes_per_second.max(0.0) as u64))
+    trf!(
+        "{size}/s",
+        size = format_bytes(bytes_per_second.max(0.0) as u64)
+    )
 }
 
 fn format_uptime(uptime: Duration) -> String {
     let minutes = uptime.as_secs() / 60;
     let (days, hours, minutes) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
     match (days, hours) {
-        (0, 0) => format!("{minutes}m"),
-        (0, _) => format!("{hours}h {minutes}m"),
-        _ => format!("{days}d {hours}h"),
+        (0, 0) => trf!("{minutes}m", minutes = minutes),
+        (0, _) => trf!("{hours}h {minutes}m", hours = hours, minutes = minutes),
+        _ => trf!("{days}d {hours}h", days = days, hours = hours),
     }
 }
 

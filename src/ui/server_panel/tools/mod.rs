@@ -34,12 +34,15 @@ use crate::host_tools::processes::{
 use crate::host_tools::services::{Service, ServiceAction, UnitName};
 use crate::host_tools::tmux::TmuxSession;
 use crate::host_tools::{self, Programs, Tool, ToolError};
+use crate::i18n::tr;
 use crate::ssh::SshConnection;
 use crate::theme;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
+use crate::ui::controls::TrPlaceholder as _;
 use crate::ui::server_session::ServerSession;
 use crate::ui::{controls, rems_from_px};
+use crate::{key, trf};
 
 const REFRESH: Duration = Duration::from_secs(5);
 /// Every sudo call is a line in the host's log.
@@ -129,7 +132,7 @@ impl Action {
         match self {
             Self::Container(_, action) => action.progress(),
             Self::Service(_, action) => action.progress(),
-            Self::Process(..) => "Ending\u{2026}",
+            Self::Process(..) => tr("Ending\u{2026}"),
         }
     }
 
@@ -215,7 +218,7 @@ struct Job {
     work: Work,
 }
 
-pub(super) struct ServerTools {
+pub(crate) struct ServerTools {
     session: WeakEntity<ServerSession>,
     /// The first one the host has until the user picks another.
     picked: Option<Tool>,
@@ -229,6 +232,8 @@ pub(super) struct ServerTools {
     last_settled: Option<Instant>,
     /// Nothing is read until the next render or click.
     is_paused: bool,
+    /// The command palette asks what the host has, also while this is off screen.
+    is_probe_wanted: bool,
     wake: mpsc::UnboundedSender<()>,
     _poll_task: Task<()>,
 }
@@ -275,6 +280,7 @@ impl ServerTools {
             last_rendered: None,
             last_settled: None,
             is_paused: true,
+            is_probe_wanted: false,
             wake,
             _poll_task: poll_task,
         }
@@ -283,6 +289,18 @@ impl ServerTools {
     fn wake(&mut self) {
         self.is_paused = false;
         self.wake.unbounded_send(()).ok();
+    }
+
+    /// Asks the host for its tools if nobody did yet; observers hear of the answer.
+    pub(crate) fn look_for_programs(&mut self) {
+        if !self.host.is_probed {
+            self.is_probe_wanted = true;
+            self.wake();
+        }
+    }
+
+    pub(crate) fn programs(&self) -> Programs {
+        self.host.programs.unwrap_or_default()
     }
 
     fn is_on_screen(&self) -> bool {
@@ -334,11 +352,12 @@ impl ServerTools {
         if let Some((id, signal)) = &self.host.sudo_check {
             return Some(Work::CheckForSudo(id.clone(), *signal));
         }
-        if !self.is_on_screen() {
-            return None;
-        }
-        if !self.host.is_probed {
+        let is_on_screen = self.is_on_screen();
+        if !self.host.is_probed && (is_on_screen || self.is_probe_wanted) {
             return Some(Work::Probe);
+        }
+        if !is_on_screen {
+            return None;
         }
         let tool = self.tool()?;
         let error = self.host.containers.error.as_ref();
@@ -364,6 +383,9 @@ impl ServerTools {
             return Duration::ZERO;
         }
         let engine = job.engine;
+        if matches!(job.work, Work::Probe) {
+            self.is_probe_wanted = false;
+        }
         let host = &mut self.host;
         match job.work {
             Work::Probe => match read_programs(answer) {
@@ -420,7 +442,7 @@ impl ServerTools {
         REFRESH
     }
 
-    fn pick(&mut self, tool: Tool, cx: &mut Context<Self>) {
+    pub(super) fn pick(&mut self, tool: Tool, cx: &mut Context<Self>) {
         self.picked = Some(tool);
         self.menu = None;
         self.wake();
@@ -449,12 +471,16 @@ impl ServerTools {
         if self.busy_action(&target).is_some() {
             return;
         }
-        self.host
-            .failures
-            .retain(|failure| failure.target != target);
+        self.forget_failure(&target);
         self.host.actions.push(action);
         self.wake();
         cx.notify();
+    }
+
+    fn forget_failure(&mut self, target: &Target) {
+        self.host
+            .failures
+            .retain(|failure| failure.target != *target);
     }
 
     fn confirm_action(
@@ -479,10 +505,7 @@ impl ServerTools {
 
     /// In a terminal, where sudo can ask for the password.
     fn run_with_sudo(&mut self, action: Action, cx: &mut Context<Self>) {
-        let target = action.target();
-        self.host
-            .failures
-            .retain(|failure| failure.target != target);
+        self.forget_failure(&action.target());
         match action {
             Action::Service(name, action) => {
                 let command = format!("sudo {}", action.command(&name));
@@ -516,9 +539,9 @@ impl ServerTools {
         let options = programs.tools().into_iter().map(|tool| {
             let (id, label) = match tool {
                 Tool::Docker => ("server-tool-docker", self.engine().label()),
-                Tool::Services => ("server-tool-services", "Services"),
-                Tool::Processes => ("server-tool-processes", "Processes"),
-                Tool::Ports => ("server-tool-ports", "Ports"),
+                Tool::Services => ("server-tool-services", tr("Services")),
+                Tool::Processes => ("server-tool-processes", tr("Processes")),
+                Tool::Ports => ("server-tool-ports", tr("Ports")),
                 Tool::Tmux => ("server-tool-tmux", "tmux"),
             };
             segment(id, label, current == Some(tool), cx)
@@ -531,8 +554,13 @@ impl ServerTools {
             .gap(rems_from_px(6.))
             .child(segments().flex_wrap().children(options))
             .child(
-                row_button("server-tools-refresh", "icons/rotate-cw.svg", "Refresh", cx)
-                    .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
+                row_button(
+                    "server-tools-refresh",
+                    "icons/rotate-cw.svg",
+                    tr("Refresh"),
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
             )
     }
 
@@ -559,7 +587,7 @@ impl ServerTools {
             .child(
                 Button::new("server-tools-retry")
                     .small()
-                    .child("Try again")
+                    .child(tr("Try again"))
                     .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
             )
             .into_any_element()
@@ -584,7 +612,9 @@ impl ServerTools {
     }
 
     fn make_filter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter\u{2026}"));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx).tr_placeholder(key!("Filter\u{2026}"), window, cx)
+        });
         cx.subscribe(&input, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -612,7 +642,7 @@ impl ServerTools {
         group: SharedString,
         cx: &Context<Self>,
     ) -> Stateful<Div> {
-        hover_button("more", "icons/ellipsis.svg", "More", group, cx).on_click(cx.listener(
+        hover_button("more", "icons/ellipsis.svg", tr("More"), group, cx).on_click(cx.listener(
             move |this, event: &gpui::ClickEvent, _, cx| {
                 this.menu = Some((target.clone(), event.position()));
                 cx.notify();
@@ -675,17 +705,34 @@ impl ServerTools {
                     .items_start()
                     .text_size(rems_from_px(11.5))
                     .text_color(cx.theme().danger)
-                    .child(div().w_full().child(failure.message.clone()))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap(rems_from_px(4.))
+                            .items_start()
+                            .child(div().flex_1().min_w_0().child(failure.message.clone()))
+                            .child(self.dismiss_button(target, cx)),
+                    )
                     .children(failure.needs_root.clone().map(|action| {
                         let id: SharedString = format!("sudo-{}", action.subject()).into();
-                        controls::quiet_button(id, "Run with sudo")
-                            .tooltip("Opens a terminal, where sudo can ask for the password")
+                        controls::quiet_button(id, tr("Run with sudo"))
+                            .tooltip(tr("Opens a terminal, where sudo can ask for the password"))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.run_with_sudo(action.clone(), cx)
                             }))
                     }))
             }))
             .into_any_element()
+    }
+
+    fn dismiss_button(&self, target: &Target, cx: &Context<Self>) -> Stateful<Div> {
+        let target = target.clone();
+        row_button("dismiss-failure", "icons/x.svg", tr("Dismiss"), cx).on_click(cx.listener(
+            move |this, _, _, cx| {
+                this.forget_failure(&target);
+                cx.notify();
+            },
+        ))
     }
 
     /// The error above the rows that are left, or what stands in for them.
@@ -700,14 +747,14 @@ impl ServerTools {
         match &listing.error {
             Some(error) => children.push(self.render_error(error, cx)),
             None if !listing.is_loaded => {
-                children.push(note("Reading the server\u{2026}").into_any_element())
+                children.push(note(tr("Reading the server\u{2026}")).into_any_element())
             }
             None if listing.rows.is_empty() => children.push(note(empty).into_any_element()),
             None => {}
         }
         children.extend(rows);
         if listing.is_cut {
-            let text = "The list is too long to show in full.";
+            let text = tr("The list is too long to show in full.");
             children.push(note(text).into_any_element());
         }
         children
@@ -719,18 +766,18 @@ impl ServerTools {
             .upgrade()
             .is_some_and(|session| session.read(cx).is_connected());
         if !is_connected {
-            return vec![note("Not connected.").into_any_element()];
+            return vec![note(tr("Not connected.")).into_any_element()];
         }
         if let Some(error) = &self.host.probe_error {
             return vec![self.render_error(error, cx)];
         }
         let Some(programs) = self.host.programs else {
-            return vec![note("Looking for tools\u{2026}").into_any_element()];
+            return vec![note(tr("Looking for tools\u{2026}")).into_any_element()];
         };
         let Some(tool) = self.tool() else {
             let nothing = ToolError::new(
-                "Nothing to show here. This tab lists containers, systemd services, processes, \
-                 open ports and tmux sessions, and this host has none it can read.",
+                tr("Nothing to show here. This tab lists containers, systemd services, processes, \
+                 open ports and tmux sessions, and this host has none it can read."),
                 None,
             );
             return vec![self.render_error(&nothing, cx)];
@@ -844,7 +891,7 @@ fn read_programs(answer: Answer) -> Result<Programs, ToolError> {
     let output = answer?;
     if !output.is_success() {
         return Err(ToolError::new(
-            "The host could not run a shell script.",
+            tr("The host could not run a shell script."),
             Some(host_tools::host_message(&output)),
         ));
     }
@@ -867,8 +914,9 @@ fn action_failure(
         Ok(output) => output,
         Err(CommandError::TimedOut) => {
             let seconds = ACTION_LIMIT.as_secs();
-            return Some(failure(format!(
-                "No answer after {seconds} seconds. It may still be going on."
+            return Some(failure(trf!(
+                "No answer after {seconds} seconds. It may still be going on.",
+                seconds = seconds
             )));
         }
         Err(error) => return Some(failure(ToolError::from(error).title)),
@@ -893,10 +941,14 @@ fn action_failure(
         .filter(|line| !line.contains("unable to resolve host"))
         .collect();
     output.stderr = said.join("\n");
+    if used_sudo && host_tools::is_sudo_missing(&output) {
+        let message = tr("This needs root, and this host has no sudo.");
+        return Some(failure(message.to_string()));
+    }
     if is_refused || (used_sudo && host_tools::is_sudo_refused(&output)) {
         return Some(Failure {
             needs_root: Some(action.clone()),
-            ..failure("This needs root.".to_string())
+            ..failure(tr("This needs root.").to_string())
         });
     }
     Some(failure(host_tools::host_message(&output)))
@@ -928,8 +980,8 @@ fn status_dot(color: Hsla) -> Div {
 /// What stands under `count` rows that passed the filter, or in their place.
 fn filter_note(count: usize, is_list_empty: bool) -> Option<AnyElement> {
     let text = match count {
-        0 if !is_list_empty => "Nothing matches the filter.",
-        count if count > ROW_LIMIT => "Showing the first 200. Type to find others.",
+        0 if !is_list_empty => tr("Nothing matches the filter."),
+        count if count > ROW_LIMIT => tr("Showing the first 200. Type to find others."),
         _ => return None,
     };
     Some(note(text).into_any_element())
@@ -1045,6 +1097,7 @@ mod tests {
             last_rendered: Some(now),
             last_settled: Some(now),
             is_paused: false,
+            is_probe_wanted: false,
             wake: mpsc::unbounded().0,
             _poll_task: Task::ready(()),
         }
@@ -1069,6 +1122,19 @@ mod tests {
         let restart = Action::Container(id, ContainerAction::Restart);
         tools.host.actions.push(restart.clone());
         assert!(matches!(tools.next_work(), Some(Work::Act(action)) if action == restart));
+    }
+
+    #[test]
+    fn the_palette_learns_the_tools_of_a_host_whose_panel_is_hidden() {
+        let mut tools = tools_on_screen();
+        tools.last_rendered = None;
+        tools.host.is_probed = false;
+        assert!(tools.next_work().is_none());
+        tools.look_for_programs();
+        assert!(matches!(tools.next_work(), Some(Work::Probe)));
+        // The answer is enough: no list is read for a panel out of sight.
+        tools.host.is_probed = true;
+        assert!(tools.next_work().is_none());
     }
 
     #[test]
@@ -1134,6 +1200,13 @@ mod tests {
         let refused = failure(true, "sudo: a password is required\n");
         assert_eq!(refused.message, "This needs root.");
         assert_eq!(refused.needs_root, Some(action.clone()));
+
+        let no_sudo = failure(true, "sh: 1: sudo: not found\n");
+        assert_eq!(
+            no_sudo.message,
+            "This needs root, and this host has no sudo."
+        );
+        assert_eq!(no_sudo.needs_root, None);
 
         let broken = "Job for web.service failed because the control process exited.";
         for (used_sudo, stderr) in [

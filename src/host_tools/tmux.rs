@@ -1,5 +1,6 @@
 //! The tmux sessions of the user who is signed in.
 
+use crate::i18n::tr;
 use flint_core::remote_command::CommandOutput;
 
 use super::{clean_text, host_message, ToolError};
@@ -42,7 +43,7 @@ pub fn read_sessions(output: &CommandOutput) -> Result<Vec<TmuxSession>, ToolErr
         return Ok(Vec::new());
     }
     Err(ToolError::new(
-        "tmux reported an error.",
+        tr("tmux reported an error."),
         Some(host_message(output)),
     ))
 }

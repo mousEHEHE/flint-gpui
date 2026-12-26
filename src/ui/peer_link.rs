@@ -12,7 +12,10 @@ use gpui::{AsyncApp, Context, Task, WeakEntity};
 use zeroize::Zeroizing;
 
 use crate::connection::Connection;
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::ssh::{AuthError, SftpHandle, SshConnection, SshConnectionEvent, SshRoute};
+use crate::trf;
 use crate::ui::server_session::{
     failure_message, is_alive_after_wake, set_hop_password, AuthPromptState, ConnectFailure,
     HostKeyPromptState, ServerSession, ServerSessionEvent, CONNECTION_CLOSED,
@@ -37,7 +40,7 @@ pub(crate) struct PeerLink {
     failure: Option<ConnectFailure>,
     was_connected: bool,
     /// Only while the link is up, for the check after a system wake.
-    connection: Option<SshConnection>,
+    pub(crate) connection: Option<SshConnection>,
     wake_probe: Option<Task<()>>,
     // Apart from the session's own prompts: its reconnect loop clears those.
     pub(crate) host_key_prompt: Option<HostKeyPromptState>,
@@ -62,7 +65,7 @@ async fn open_peer_sftp(
     let (primary, home_dir) = conn
         .open_sftp()
         .await
-        .map_err(|e| format!("Could not open SFTP: {e}"))?;
+        .map_err(|e| trf!("Could not open SFTP: {e}", e = tr_error(&e)))?;
     let prefetch = match conn.open_sftp().await {
         Ok((handle, _)) => Some(handle),
         Err(e) => {
@@ -388,10 +391,10 @@ impl ServerSession {
     /// Why the left pane cannot change what it shows right now, if it cannot.
     pub fn left_switch_refusal(&self, cx: &gpui::App) -> Option<String> {
         if self.disconnected.is_some() || self.reconnecting.is_some() || self.terminals.is_empty() {
-            return Some("This session is not connected.".to_string());
+            return Some(tr("This session is not connected.").to_string());
         }
         let Some(browser) = &self.browser else {
-            return Some("SFTP is not open on this session.".to_string());
+            return Some(tr("SFTP is not open on this session.").to_string());
         };
         browser.read(cx).left_busy_reason()
     }

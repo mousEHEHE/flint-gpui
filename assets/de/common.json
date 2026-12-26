@@ -1,0 +1,19 @@
+{
+  "Bell": "Signalton",
+  "Copy on select": "Kopieren beim Markieren",
+  "Cursor shape": "Cursorform",
+  "Font": "Schrift",
+  "Interface size": "Oberflächengröße",
+  "Keepalive": "Keepalive",
+  "Language": "Sprache",
+  "Line height": "Zeilenhöhe",
+  "Padding": "Innenabstand",
+  "Reset all terminal settings": "Alle Terminal-Einstellungen zurücksetzen",
+  "Scales the whole window. Auto follows the display.": "Skaliert das ganze Fenster. „Auto“ folgt dem Bildschirm.",
+  "Scrollback": "Scrollback",
+  "Size": "Größe",
+  "Suggest commands from history": "Befehle aus dem Verlauf vorschlagen",
+  "System": "System",
+  "Text size": "Textgröße",
+  "Use Option as Meta": "Option als Meta verwenden"
+}

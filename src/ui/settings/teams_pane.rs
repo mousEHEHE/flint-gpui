@@ -15,11 +15,14 @@ use secrecy::SecretString;
 use uuid::Uuid;
 
 use crate::account::team::Roster;
+use crate::core_errors::tr_error;
+use crate::i18n::{tr, tr_known};
 use crate::ui::confirm_dialog::{self, Question};
-use crate::ui::controls::{self, block, group, TabStop as _};
+use crate::ui::controls::{self, block, group, TabStop as _, TrPlaceholder as _};
 use crate::ui::rems_from_px;
 use crate::ui::sync_service::{SyncService, TeamAction};
 use crate::ui::VaultState;
+use crate::{key, trf, trn};
 
 use super::ago;
 use super::common::findable;
@@ -130,7 +133,7 @@ fn trash_icon() -> Icon {
 
 /// Explanatory text in a form or under a row: 12px, dim.
 pub(super) fn form_text(text: impl Into<SharedString>) -> Div {
-    controls::status_line(text, crate::theme::text_dim())
+    controls::status_line(text, crate::theme::muted_gray())
 }
 
 /// A field with its 12px dim label above it.
@@ -140,7 +143,7 @@ pub(super) fn labeled(label: impl Into<SharedString>, field: impl IntoElement) -
         .child(
             div()
                 .text_size(rems_from_px(12.))
-                .text_color(crate::theme::text_dim())
+                .text_color(crate::theme::muted_gray())
                 .child(label.into()),
         )
         .child(field)
@@ -177,53 +180,47 @@ fn line_text(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A row of a team's group: 44px high, what it is on the left.
+/// A row of a team's group, what it is on the left.
 fn list_row() -> Div {
     h_flex()
-        .min_h(rems_from_px(44.))
-        .px(rems_from_px(14.))
+        .min_h(rems_from_px(46.))
         .py(rems_from_px(8.))
         .gap(rems_from_px(8.))
         .items_center()
 }
 
-/// A form opened from the row above it, set in on the recessed wash so it
-/// reads as part of the group.
+/// A form opened from the row above it.
 fn inset(content: impl IntoElement) -> Div {
-    div().px(rems_from_px(14.)).py(rems_from_px(10.)).child(
-        v_flex()
-            .p(rems_from_px(12.))
-            .gap(rems_from_px(8.))
-            .rounded(rems_from_px(crate::theme::control_radius()))
-            .bg(crate::theme::sunken())
-            .child(content),
-    )
+    div().py(rems_from_px(12.)).child(content)
 }
 
-/// The bordered list inside an inset: hosts to share, members who see a vault.
+/// The list inside a form: hosts to share, members who see a vault. The hover fill of its rows
+/// reaches past the text like that of any list.
 fn inset_list() -> Div {
-    v_flex()
-        .py(rems_from_px(2.))
-        .rounded(rems_from_px(crate::theme::control_radius()))
-        .border_1()
-        .border_color(crate::theme::border())
-        .bg(crate::theme::field())
+    v_flex().mx(rems_from_px(-controls::PLATE_OUTSET))
 }
 
 fn inset_list_row() -> Div {
     h_flex()
+        .flex_none()
         .h(rems_from_px(32.))
-        .px(rems_from_px(10.))
+        .px(rems_from_px(controls::PLATE_OUTSET))
+        .rounded(rems_from_px(crate::theme::control_radius()))
         .gap(rems_from_px(8.))
         .items_center()
 }
 
 /// A member as the pane names them. The server tells no login for someone
 /// who left the team and is still in its roster.
+fn role_name(role: &str) -> &str {
+    const _: [&str; 3] = [key!("owner"), key!("admin"), key!("member")];
+    tr_known(role).unwrap_or(role)
+}
+
 fn member_name(login: Option<&String>) -> String {
     match login {
         Some(login) => format!("@{login}"),
-        None => "someone who left".to_string(),
+        None => tr("someone who left").to_string(),
     }
 }
 
@@ -232,39 +229,45 @@ fn member_name(login: Option<&String>) -> String {
 fn removal_question(login: &str, team: &str, has_left: bool, count: usize) -> (String, String) {
     if !has_left {
         return (
-            format!("Remove {login}?"),
-            format!(
+            trf!("Remove {login}?", login = login),
+            trf!(
                 "{login} gets no more changes from {team}, but keeps the hosts and keys \
-                 they already had, as personal copies."
+                 they already had, as personal copies.",
+                login = login,
+                team = team
             ),
         );
     }
-    let who = if count == 1 {
-        "1 person who left".to_string()
-    } else {
-        format!("{count} people who left")
-    };
     (
-        format!("Remove {who}?"),
-        format!("This takes {who} off the member list of {team}."),
+        trn!(
+            count,
+            "Remove {count} person who left?",
+            "Remove {count} people who left?"
+        ),
+        trn!(
+            count,
+            "This takes {count} person who left off the member list of {team}.",
+            "This takes {count} people who left off the member list of {team}.",
+            team = team
+        ),
     )
 }
 
 /// "1 host", "3 hosts".
 fn host_count(count: usize) -> String {
-    if count == 1 {
-        "1 host".to_string()
-    } else {
-        format!("{count} hosts")
-    }
+    trn!(count, "{count} host", "{count} hosts")
 }
 
 /// Who sees a vault, in a few words.
 fn audience(holders: usize, members: usize) -> String {
     if holders >= members {
-        "everyone".to_string()
+        tr("everyone").to_string()
     } else {
-        format!("{holders} of {members} people")
+        trf!(
+            "{holders} of {members} people",
+            holders = holders,
+            members = members
+        )
     }
 }
 
@@ -272,19 +275,22 @@ fn audience(holders: usize, members: usize) -> String {
 fn shared_summary(shared: &[&HostRow]) -> String {
     let count = shared.len();
     if count == 0 {
-        return "No hosts shared yet.".to_string();
+        return tr("No hosts shared yet.").to_string();
     }
     let names: Vec<&str> = shared
         .iter()
         .take(4)
         .map(|row| row.label.as_str())
         .collect();
-    let more = if count > 4 {
-        format!(" and {} more", count - 4)
-    } else {
-        String::new()
-    };
-    format!("Shared hosts: {}{more}", names.join(", "))
+    let names = names.join(", ");
+    match count.saturating_sub(4) {
+        0 => trf!("Shared hosts: {names}", names = names),
+        more => trf!(
+            "Shared hosts: {names} and {more} more",
+            names = names,
+            more = more
+        ),
+    }
 }
 
 impl TeamsPane {
@@ -309,13 +315,13 @@ impl TeamsPane {
         cx.observe(&vault_state, |_, _, cx| cx.notify()).detach();
 
         let input = |placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>| {
-            cx.new(|cx| InputState::new(window, cx).placeholder(placeholder))
+            cx.new(|cx| InputState::new(window, cx).tr_placeholder(placeholder, window, cx))
         };
         let masked = |window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).masked(true))
         };
 
-        let host_filter = input("Filter hosts…", window, cx);
+        let host_filter = input(key!("Filter hosts…"), window, cx);
         cx.subscribe(&host_filter, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         let confirm_password = masked(window, cx);
@@ -601,18 +607,18 @@ impl TeamsPane {
     /// The vault rows of a team's group, each with whatever is open under it.
     fn vaults_section(&self, team: &TeamRow, cx: &mut Context<Self>) -> Vec<AnyElement> {
         if team.vaults.is_empty() {
-            let text = "No vault of this team is shared with you.";
+            let text = tr("No vault of this team is shared with you.");
             return vec![list_row().child(form_text(text)).into_any_element()];
         }
         let mut parts = Vec::new();
         if !team.is_plain {
             parts.push(
                 findable(
-                    "Team vaults",
+                    tr("Team vaults"),
                     div()
-                        .px(rems_from_px(14.))
-                        .py(rems_from_px(6.))
-                        .child(form_text("Vaults")),
+                        .pt(rems_from_px(16.))
+                        .pb(rems_from_px(6.))
+                        .child(form_text(tr("Vaults"))),
                 )
                 .into_any_element(),
             );
@@ -623,7 +629,7 @@ impl TeamsPane {
         }
         if self.open == Some(Open::NewVault(team.id)) {
             let save_id = SharedString::from(format!("vault-create-{}", team.id));
-            parts.push(self.name_form(save_id, "Create vault", cx));
+            parts.push(self.name_form(save_id, tr("Create vault"), cx));
         }
         parts
     }
@@ -653,9 +659,9 @@ impl TeamsPane {
         let choose = controls::quiet_button(
             SharedString::from(format!("hosts-toggle-{vault_id}")),
             if is_choosing {
-                "Done"
+                tr("Done")
             } else {
-                "Choose hosts…"
+                tr("Choose hosts…")
             },
         )
         .on_click(cx.listener(move |this, _, window, cx| {
@@ -689,7 +695,7 @@ impl TeamsPane {
         let ticked: BTreeSet<Uuid> = vault.holders.iter().copied().collect();
         let name = vault.name.clone();
         let mut actions = vec![
-            controls::quiet_button(access_id.clone(), "Who sees it…")
+            controls::quiet_button(access_id.clone(), tr("Who sees it…"))
                 .loading(self.is_spinning(&access_id, cx))
                 .disabled(is_busy)
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -699,7 +705,7 @@ impl TeamsPane {
             icon_button(
                 rename_id.clone(),
                 Icon::empty().path("icons/pen-line.svg"),
-                "Rename",
+                tr("Rename"),
             )
             .loading(self.is_spinning(&rename_id, cx))
             .disabled(is_busy)
@@ -716,7 +722,7 @@ impl TeamsPane {
             .is_some_and(|first| first.id != vault_id)
         {
             actions.push(
-                icon_button(delete_id, trash_icon(), "Delete")
+                icon_button(delete_id, trash_icon(), tr("Delete"))
                     .text_color(cx.theme().danger)
                     .disabled(is_busy)
                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -742,7 +748,7 @@ impl TeamsPane {
             }
             open if open == (Open::Rename { team_id, vault_id }) => {
                 let save_id = SharedString::from(format!("vault-rename-save-{vault_id}"));
-                Some(self.name_form(save_id, "Rename", cx))
+                Some(self.name_form(save_id, tr("Rename"), cx))
             }
             open if open == (Open::Delete { team_id, vault_id }) => {
                 Some(self.delete_form(vault_id, cx))
@@ -765,7 +771,7 @@ impl TeamsPane {
             .max_h(rems_from_px(260.))
             .overflow_y_scroll();
         if rows.is_empty() {
-            list = list.child(inset_list_row().child(form_text("No hosts match.")));
+            list = list.child(inset_list_row().child(form_text(tr("No hosts match."))));
         }
         for row in rows {
             let (host_id, is_shared) = (row.id, row.is_shared);
@@ -798,10 +804,10 @@ impl TeamsPane {
                 .gap(rems_from_px(8.))
                 .child(controls::text_field(&self.host_filter))
                 .child(list)
-                .child(form_text(
+                .child(form_text(tr(
                     "A ticked host, and the key it logs in with, is visible to everyone who sees \
                      this vault. They can also edit it.",
-                )),
+                ))),
         )
         .into_any_element()
     }
@@ -822,7 +828,7 @@ impl TeamsPane {
                 ))
                 .child(line_text(login.clone()));
             if is_always {
-                row = row.child(form_text(format!("{role}, always")));
+                row = row.child(form_text(trf!("{role}, always", role = role_name(role))));
             } else {
                 row = row
                     .tab_stop_ring()
@@ -839,17 +845,17 @@ impl TeamsPane {
         }
 
         let save_id = SharedString::from(format!("access-save-{}", team.id));
-        let save = controls::primary_button(save_id, "Save")
+        let save = controls::primary_button(save_id, tr("Save"))
             .disabled(self.is_busy(cx))
             .on_click(cx.listener(|this, _, window, cx| this.save_access(window, cx)));
         inset(
             v_flex()
                 .gap(rems_from_px(8.))
                 .child(list)
-                .child(form_text(
+                .child(form_text(tr(
                     "Someone you untick keeps what they already had, as personal copies. The \
                      vault gets a new key, so they see nothing that changes after this.",
-                ))
+                )))
                 .child(controls::dialog_footer(self.cancel_button(cx), save)),
         )
         .into_any_element()
@@ -869,7 +875,7 @@ impl TeamsPane {
             v_flex()
                 .gap(rems_from_px(8.))
                 .child(labeled(
-                    "Vault name",
+                    tr("Vault name"),
                     controls::text_field(&self.vault_name),
                 ))
                 .child(controls::dialog_footer(self.cancel_button(cx), save)),
@@ -886,7 +892,7 @@ impl TeamsPane {
             .clone()
             .filter(|_| self.failed_delete == Some(vault_id))
             .map(|text| controls::status_line(text, cx.theme().danger));
-        let delete = danger_text_button(delete_id.clone(), "Delete vault", cx)
+        let delete = danger_text_button(delete_id.clone(), tr("Delete vault"), cx)
             .icon(trash_icon())
             .loading(self.is_spinning(&delete_id, cx))
             .disabled(is_busy)
@@ -894,13 +900,13 @@ impl TeamsPane {
         inset(
             v_flex()
                 .gap(rems_from_px(8.))
-                .child(form_text(
+                .child(form_text(tr(
                     "Deleting the vault removes it for everyone. Its hosts stay with everyone \
                      who could see them, as personal copies. Enter your master password to \
                      confirm.",
-                ))
+                )))
                 .child(labeled(
-                    "Master password",
+                    tr("Master password"),
                     controls::text_field(&self.confirm_password).mask_toggle(),
                 ))
                 .children(error)
@@ -910,7 +916,7 @@ impl TeamsPane {
     }
 
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
-        controls::quiet_button("vault-panel-cancel", "Cancel")
+        controls::quiet_button("vault-panel-cancel", tr("Cancel"))
             .on_click(cx.listener(|this, _, window, cx| this.open_panel(None, window, cx)))
     }
 }
@@ -968,14 +974,14 @@ impl TeamsPane {
     /// Signed out, the pane only points at Sync.
     fn render_signed_out(&self, cx: &mut Context<Self>) -> Div {
         v_flex()
-            .mt(rems_from_px(4.))
+            .mt(rems_from_px(18.))
             .gap(rems_from_px(12.))
-            .child(form_text(
+            .child(form_text(tr(
                 "Share hosts with your team by invite link. You need to sign in first.",
-            ))
+            )))
             .child(
                 h_flex().child(
-                    controls::primary_button("teams-open-sync", "Go to Sync")
+                    controls::primary_button("teams-open-sync", tr("Go to Sync"))
                         .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSync))),
                 ),
             )
@@ -986,15 +992,14 @@ impl TeamsPane {
         let service = self.service.read(cx);
         let is_busy = service.is_team_busy;
         let is_refreshing = self.is_refreshing && service.is_syncing;
+        // Why a sync failed can take several lines: `render_intro` says it.
         let status = match (&service.sync_error, is_refreshing, service.last_synced) {
-            (_, true, _) => form_text("Syncing…"),
-            (Some(error), _, _) => {
-                controls::status_line(format!("Last sync failed: {error}"), cx.theme().danger)
-            }
-            (None, _, Some(at)) => form_text(format!("Synced {}.", ago(at))),
-            (None, _, None) => form_text("Not synced yet."),
+            (_, true, _) => form_text(tr("Syncing…")),
+            (Some(_), _, _) => form_text(""),
+            (None, _, Some(at)) => form_text(trf!("Synced {when}.", when = ago(at))),
+            (None, _, None) => form_text(tr("Not synced yet.")),
         };
-        let refresh = controls::quiet_button("teams-refresh", "Refresh")
+        let refresh = controls::quiet_button("teams-refresh", tr("Refresh"))
             .icon(Icon::empty().path("icons/rotate-cw.svg"))
             .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
             .loading(is_refreshing)
@@ -1006,9 +1011,10 @@ impl TeamsPane {
                 cx.notify();
             }));
         // The settings view draws the title; this row is pulled up onto its line.
+        // `controls::page` has already moved it half of the way.
         h_flex()
             .min_h(rems_from_px(28.))
-            .mt(rems_from_px(-28.))
+            .mt(rems_from_px(-14.))
             .pl(rems_from_px(96.))
             .gap(rems_from_px(10.))
             .items_center()
@@ -1024,6 +1030,10 @@ impl TeamsPane {
             .team_error
             .clone()
             .filter(|_| self.failed_delete.is_none());
+        let sync_error = service
+            .sync_error
+            .as_ref()
+            .map(|error| trf!("Last sync failed: {error}", error = tr_error(error)));
         let notice = service.team_notice.clone();
         let waiting = self
             .vault_state
@@ -1033,19 +1043,19 @@ impl TeamsPane {
         v_flex()
             .mt(rems_from_px(4.))
             .gap(rems_from_px(8.))
-            .child(form_text(
-                "Share hosts, and the keys they log in with, with other accounts. They are \
-                 encrypted for members only; the sync service cannot read them or add anyone. \
-                 Teams are free for now. Later the owner pays about $5 a month for up to 3 \
-                 teams; members never pay.",
-            ))
+            .child(form_text(tr(
+                "Shared hosts and their keys are encrypted for members only: the sync service cannot \
+                 read them or add anyone. Free for now; later the owner pays about $5 a month for \
+                 up to 3 teams, members never pay.",
+            )))
+            .children(sync_error.map(|text| controls::status_line(text, cx.theme().danger)))
             .children(error.map(|text| controls::status_line(text, cx.theme().danger)))
             .children(notice.map(|text| controls::status_line(text, crate::theme::text())))
             .when(waiting > 0, |el| {
-                el.child(form_text(
+                el.child(form_text(tr(
                     "You asked to join a team. You are in once the person who sent the link \
                      opens flint and accepts.",
-                ))
+                )))
             })
     }
 
@@ -1064,9 +1074,9 @@ impl TeamsPane {
         if team.is_manager && !team.left.is_empty() {
             rows.push(
                 list_row()
-                    .child(form_text(
+                    .child(form_text(tr(
                         "Remove those who left: until then the team cannot be changed.",
-                    ))
+                    )))
                     .into_any_element(),
             );
         }
@@ -1075,13 +1085,11 @@ impl TeamsPane {
         rows.extend(self.vaults_section(team, cx));
         rows.push(self.team_actions(team, cx));
 
-        v_flex()
-            .mt(rems_from_px(20.))
-            .child(
-                controls::group_label(team.name.clone())
-                    .child(div().font_weight(gpui::FontWeight::NORMAL).child(role)),
-            )
-            .child(controls::group_body(rows))
+        controls::group("", Vec::new())
+            .child(controls::group_heading(team.name.clone()).child(
+                form_text(role_name(role).to_string()).font_weight(gpui::FontWeight::NORMAL),
+            ))
+            .children(controls::with_hairlines(rows))
     }
 
     /// A member's row, and under it the hand-over question when it is asked.
@@ -1097,22 +1105,17 @@ impl TeamsPane {
         let is_owner_row = member_role == "owner";
         let is_handing_over = self.handing_over == Some((team_id, user_id));
         let mut row = list_row()
-            .child(
-                Icon::new(IconName::User)
-                    .size(rems_from_px(13.))
-                    .text_color(crate::theme::text_dim()),
-            )
             .child(line_text(login.clone()))
-            .child(form_text(member_role.clone()))
-            .when(is_me, |el| el.child(form_text("you")))
+            .child(form_text(role_name(&member_role).to_string()))
+            .when(is_me, |el| el.child(form_text(tr("you"))))
             .child(div().flex_1());
 
         // Roles and ownership are the owner's to give.
         if team.is_owner && !is_me && !is_handing_over {
             let (role_label, role) = if member_role == "admin" {
-                ("Make member", "member")
+                (tr("Make member"), "member")
             } else {
-                ("Make admin", "admin")
+                (tr("Make admin"), "admin")
             };
             let role_id = SharedString::from(format!("role-{team_id}-{user_id}"));
             row = row
@@ -1132,7 +1135,7 @@ impl TeamsPane {
                 .child(
                     controls::quiet_button(
                         SharedString::from(format!("owner-{team_id}-{user_id}")),
-                        "Make owner…",
+                        tr("Make owner…"),
                     )
                     .disabled(is_busy)
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -1152,7 +1155,7 @@ impl TeamsPane {
             };
             let (title, message) = removal_question(&login, &team.name, has_left, user_ids.len());
             row = row.child(
-                icon_button(id.clone(), trash_icon(), "Remove")
+                icon_button(id.clone(), trash_icon(), tr("Remove"))
                     .text_color(cx.theme().danger)
                     .loading(self.is_spinning(&id, cx))
                     .disabled(is_busy)
@@ -1161,7 +1164,7 @@ impl TeamsPane {
                             title: title.clone().into(),
                             message: message.clone().into(),
                             preview: None,
-                            confirm_label: "Remove".into(),
+                            confirm_label: tr("Remove").into(),
                             is_danger: true,
                         };
                         let (id, user_ids) = (id.clone(), user_ids.clone());
@@ -1189,13 +1192,13 @@ impl TeamsPane {
         let id = SharedString::from(format!("handover-{team_id}-{user_id}"));
         let cancel = controls::quiet_button(
             SharedString::from(format!("keep-owner-{team_id}-{user_id}")),
-            "Cancel",
+            tr("Cancel"),
         )
         .on_click(cx.listener(|this, _, _, cx| {
             this.handing_over = None;
             cx.notify();
         }));
-        let hand_over = danger_text_button(id.clone(), "Hand over", cx)
+        let hand_over = danger_text_button(id.clone(), tr("Hand over"), cx)
             .loading(self.is_spinning(&id, cx))
             .disabled(self.is_busy(cx))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1206,7 +1209,9 @@ impl TeamsPane {
         inset(
             v_flex()
                 .gap(rems_from_px(8.))
-                .child(form_text("Hand the team over? You stay in it as an admin."))
+                .child(form_text(tr(
+                    "Hand the team over? You stay in it as an admin.",
+                )))
                 .child(controls::dialog_footer(cancel, hand_over)),
         )
         .into_any_element()
@@ -1224,7 +1229,7 @@ impl TeamsPane {
         for (invite_id, request) in requests {
             let login = request.github_login.clone();
             let id = SharedString::from(format!("accept-{team_id}-{}", request.user_id));
-            let accept = controls::quiet_button(id.clone(), "Accept")
+            let accept = controls::quiet_button(id.clone(), tr("Accept"))
                 .icon(IconName::Check)
                 .loading(self.is_spinning(&id, cx))
                 .disabled(is_busy)
@@ -1238,12 +1243,7 @@ impl TeamsPane {
                 }));
             rows.push(
                 list_row()
-                    .child(
-                        Icon::new(IconName::User)
-                            .size(rems_from_px(13.))
-                            .text_color(crate::theme::text_dim()),
-                    )
-                    .child(line_text(format!("@{login} asks to join")).flex_1())
+                    .child(line_text(trf!("@{login} asks to join", login = login)).flex_1())
                     .child(accept)
                     .into_any_element(),
             );
@@ -1256,13 +1256,14 @@ impl TeamsPane {
         let is_busy = self.is_busy(cx);
         let mono = crate::ui::terminal_element::terminal_font_family(cx);
         let mut rows = Vec::new();
-        for (invite_id, link) in team.invite_links.clone() {
+        for (ix, (invite_id, link)) in team.invite_links.clone().into_iter().enumerate() {
+            let is_last = ix + 1 == team.invite_links.len();
             let id = SharedString::from(format!("revoke-{invite_id}"));
             let team_name = team.name.clone();
             let copy = icon_button(
                 SharedString::from(format!("copy-{invite_id}")),
                 Icon::empty().path("icons/clipboard-copy.svg"),
-                "Copy link",
+                tr("Copy link"),
             )
             .on_click(cx.listener({
                 let link = link.clone();
@@ -1270,18 +1271,19 @@ impl TeamsPane {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.clone()));
                 }
             }));
-            let revoke = icon_button(id.clone(), Icon::empty().path("icons/x.svg"), "Revoke")
+            let revoke = icon_button(id.clone(), Icon::empty().path("icons/x.svg"), tr("Revoke"))
                 .loading(self.is_spinning(&id, cx))
                 .disabled(is_busy)
                 .on_click(cx.listener(move |_, _, window, cx| {
                     let question = Question {
-                        title: "Revoke invite link?".into(),
-                        message: format!(
-                            "The link to {team_name} stops working for everyone you sent it to."
+                        title: tr("Revoke invite link?").into(),
+                        message: trf!(
+                            "The link to {team_name} stops working for everyone you sent it to.",
+                            team_name = team_name
                         )
                         .into(),
                         preview: None,
-                        confirm_label: "Revoke".into(),
+                        confirm_label: tr("Revoke").into(),
                         is_danger: true,
                     };
                     let id = id.clone();
@@ -1295,23 +1297,19 @@ impl TeamsPane {
             rows.push(
                 list_row()
                     .child(
-                        form_text(link)
+                        v_flex()
                             .flex_1()
                             .min_w_0()
-                            .truncate()
-                            .font_family(mono.clone()),
+                            .gap(rems_from_px(2.))
+                            .child(form_text(link).truncate().font_family(mono.clone()))
+                            .children(is_last.then(|| {
+                                form_text(tr(
+                                    "Anyone with a link can ask to join. Links expire after 72 hours.",
+                                ))
+                            })),
                     )
                     .child(copy)
                     .child(revoke)
-                    .into_any_element(),
-            );
-        }
-        if !team.invite_links.is_empty() {
-            rows.push(
-                list_row()
-                    .child(form_text(
-                        "Anyone with a link can ask to join. Links expire after 72 hours.",
-                    ))
                     .into_any_element(),
             );
         }
@@ -1324,9 +1322,9 @@ impl TeamsPane {
         let team_id = team.id;
         let is_busy = self.is_busy(cx);
         let leave_label = if team.is_owner {
-            "Delete team"
+            tr("Delete team")
         } else {
-            "Leave team"
+            tr("Leave team")
         };
         let leave_id = SharedString::from(format!("leave-{team_id}"));
         if self.confirming == Some(team_id) {
@@ -1336,7 +1334,7 @@ impl TeamsPane {
         if team.is_manager {
             let id = SharedString::from(format!("invite-{team_id}"));
             row = row.child(
-                controls::quiet_button(id.clone(), "New invite link")
+                controls::quiet_button(id.clone(), tr("New invite link"))
                     .icon(IconName::Plus)
                     .loading(self.is_spinning(&id, cx))
                     .disabled(is_busy)
@@ -1346,7 +1344,7 @@ impl TeamsPane {
             );
             let id = SharedString::from(format!("vault-new-{team_id}"));
             row = row.child(
-                controls::quiet_button(id.clone(), "New vault…")
+                controls::quiet_button(id.clone(), tr("New vault…"))
                     .icon(IconName::Plus)
                     .loading(self.is_spinning(&id, cx))
                     .disabled(is_busy)
@@ -1379,20 +1377,26 @@ impl TeamsPane {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let warning = if team.is_owner {
-            "Deleting the team removes it for every member. The hosts it shared stay in each \
-             member's vault as personal copies. Enter your master password to confirm."
+            tr(
+                "Deleting the team removes it for every member. The hosts it shared stay in each \
+             member's vault as personal copies. Enter your master password to confirm.",
+            )
         } else {
-            "The hosts the team shared stay in your vault as personal copies. Enter your \
-             master password to confirm."
+            tr(
+                "The hosts the team shared stay in your vault as personal copies. Enter your \
+             master password to confirm.",
+            )
         };
-        let cancel =
-            controls::quiet_button(SharedString::from(format!("keep-{}", team.id)), "Cancel")
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.confirming = None;
-                    this.confirm_password
-                        .update(cx, |state, cx| state.set_value("", window, cx));
-                    cx.notify();
-                }));
+        let cancel = controls::quiet_button(
+            SharedString::from(format!("keep-{}", team.id)),
+            tr("Cancel"),
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            this.confirming = None;
+            this.confirm_password
+                .update(cx, |state, cx| state.set_value("", window, cx));
+            cx.notify();
+        }));
         let confirm = danger_text_button(leave_id, leave_label, cx)
             .icon(trash_icon())
             .on_click(cx.listener(|this, _, window, cx| {
@@ -1403,7 +1407,7 @@ impl TeamsPane {
                 .gap(rems_from_px(8.))
                 .child(form_text(warning))
                 .child(labeled(
-                    "Master password",
+                    tr("Master password"),
                     controls::text_field(&self.confirm_password).mask_toggle(),
                 ))
                 .child(controls::dialog_footer(cancel, confirm)),
@@ -1418,30 +1422,30 @@ impl TeamsPane {
         let mut rows = Vec::new();
         if !self.has_team_keys(cx) {
             rows.push(
-                block(form_text(
+                block(form_text(tr(
                     "The first time you create or join a team, flint makes the keys your \
                      account signs with. Enter your master password once to confirm.",
-                ))
+                )))
                 .child(labeled(
-                    "Master password",
+                    tr("Master password"),
                     controls::text_field(&self.first_password).mask_toggle(),
                 ))
                 .into_any_element(),
             );
         }
-        let create = controls::primary_button(create_id.clone(), "Create team")
+        let create = controls::primary_button(create_id.clone(), tr("Create team"))
             .icon(IconName::Plus)
             .loading(self.is_spinning(&create_id, cx))
             .disabled(is_busy)
             .on_click(cx.listener(|this, _, window, cx| this.create_team(window, cx)));
-        let join = controls::quiet_button(join_id.clone(), "Join")
+        let join = controls::quiet_button(join_id.clone(), tr("Join"))
             .icon(IconName::ArrowRight)
             .loading(self.is_spinning(&join_id, cx))
             .disabled(is_busy)
             .on_click(cx.listener(|this, _, window, cx| this.join_team(window, cx)));
-        rows.push(field_row("Team name", &self.team_name, create));
-        rows.push(field_row("Invite link", &self.invite_link, join));
-        group("Create or join a team", rows)
+        rows.push(field_row(tr("Team name"), &self.team_name, create));
+        rows.push(field_row(tr("Invite link"), &self.invite_link, join));
+        group(tr("Create or join a team"), rows)
     }
 }
 
@@ -1469,7 +1473,7 @@ impl Render for TeamsPane {
             pane = pane.child(self.render_team(team, cx));
         }
         pane.child(findable(
-            "Create or join a team",
+            tr("Create or join a team"),
             self.render_create_or_join(cx),
         ))
     }

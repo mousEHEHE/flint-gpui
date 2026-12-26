@@ -33,6 +33,7 @@ use gpui::{
 };
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
+use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::shell::{SnapshotCell, TermSnapshot};
 use crate::theme as flint_theme;
@@ -712,8 +713,8 @@ impl SuggestionState {
     /// The footer line naming the keys, for the list as it stands.
     fn key_hint(&self) -> &'static str {
         match self.selected {
-            None => "→ accept  ·  ↓ browse  ·  esc hide",
-            Some(_) => "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide",
+            None => tr("→ accept  ·  ↓ browse  ·  esc hide"),
+            Some(_) => tr("⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide"),
         }
     }
 

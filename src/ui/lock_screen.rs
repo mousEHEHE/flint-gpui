@@ -127,34 +127,6 @@ pub fn field_box(input_focus: &impl gpui::Focusable, window: &Window, cx: &App) 
         .text_size(rems_from_px(13.))
 }
 
-/// Shown wherever sync is offered: what people ask first is "does it cost" and "can you read it".
-pub fn sync_promise(cx: &App) -> Div {
-    let theme = cx.theme();
-    h_flex()
-        .w_full()
-        .gap(rems_from_px(8.))
-        .px(rems_from_px(10.))
-        .py(rems_from_px(8.))
-        .rounded(rems_from_px(crate::theme::control_radius()))
-        .border_1()
-        .border_color(crate::theme::border())
-        .bg(crate::theme::card())
-        .child(
-            Icon::empty()
-                .path("icons/shield-check.svg")
-                .size(rems_from_px(16.))
-                .text_color(crate::theme::text_dim()),
-        )
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(rems_from_px(13.))
-                .text_color(theme.foreground)
-                .child("Free. Encrypted on your device, so even our server can't read it."),
-        )
-}
-
 pub fn error(text: &str, cx: &App) -> Div {
     note(text.to_string(), cx.theme().danger)
 }

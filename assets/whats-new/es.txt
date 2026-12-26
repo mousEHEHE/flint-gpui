@@ -1,0 +1,47 @@
+# 0.3.0
+
+Servidor
+- Docker y Podman: estado, registros, shell dentro y reinicio desde el panel
+- Servicios: unidades systemd con las fallidas arriba y su registro en una pestaña
+- Procesos: CPU y memoria en vivo, búsqueda y fin de procesos
+- Puertos abiertos: qué escucha, qué ve la red y redirección en un clic
+- tmux: tus sesiones, y hosts que siempre se abren en una
+
+Terminal
+- Cuadrícula: hasta 16 terminales en una pantalla y escritura en varios a la vez
+- Marcas de comandos: salta entre comandos y copia la salida de uno solo
+- Snippets que piden valores: flint muestra el comando final antes de ejecutarlo
+- Imágenes pegadas: la imagen va al servidor y su ruta al terminal
+
+Archivos
+- Editor: cambia un archivo del servidor sin descargarlo
+- Trabajo como root: abre y guarda archivos del sistema con sudo
+- Pausar y reanudar: las transferencias siguen tras perder la conexión
+
+Seguridad
+- Códigos de un solo uso: flint rellena el TOTP cuando un host lo pide
+- Colores de host: marca producción en rojo y velo en cada terminal
+- Papelera: los hosts eliminados se pueden restaurar durante 30 días
+- Bloqueo automático: la bóveda se bloquea si te vas o el equipo entra en reposo
+
+También nuevo
+- Agentes de IA: Claude Code usa los hosts que permitas, con `flint mcp`
+- Importación: MobaXterm, Xshell, SecureCRT y CSV
+- Interfaz en diez idiomas
+
+Corregido
+- Las descargas de más de 1 GB ya no cortan la conexión
+- Pegar texto largo en un terminal local ya no lo congela
+- Letras como й y ё y los emojis combinados se mantienen enteros
+
+# 0.2.8
+
+Novedades
+- Los ajustes tienen un diseño nuevo
+- Las carpetas se despliegan en la barra lateral
+- Los menús funcionan con el teclado
+- Los temas se pueden importar y compartir
+
+Corregido
+- Las sesiones se reconectan tras el reposo
+- Los archivos locales eliminados van a la Papelera

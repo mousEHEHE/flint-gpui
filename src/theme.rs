@@ -937,6 +937,21 @@ pub fn ui_font() -> SharedString {
         .clone()
 }
 
+/// The fonts for the letters that the interface font lacks. The system's own choice
+/// draws Chinese forms in a Japanese text and the other way round.
+/// shortcut: tooltips do not get these, they follow the languages of the computer.
+pub fn font_fallbacks() -> Option<gpui::FontFallbacks> {
+    let is_macos = cfg!(target_os = "macos");
+    let family = match crate::i18n::code() {
+        "ja" if is_macos => "Hiragino Sans",
+        "ja" => "Yu Gothic UI",
+        "zh-Hans" if is_macos => "PingFang SC",
+        "zh-Hans" => "Microsoft YaHei UI",
+        _ => return None,
+    };
+    Some(gpui::FontFallbacks::from_fonts(vec![family.into()]))
+}
+
 /// Font for everything that is data rather than interface: addresses,
 /// paths, permissions. Kept apart from `ui_font` so data stays monospace
 /// whatever the interface uses.

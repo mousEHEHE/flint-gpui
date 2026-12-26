@@ -19,6 +19,9 @@ mod leveldb;
 mod secretbox;
 mod v8;
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
+use crate::{trf, trn};
 use secretbox::Decryptor;
 use v8::V8Value;
 
@@ -33,7 +36,7 @@ pub struct InstalledImport {
 /// snippets. The error string is user-facing.
 pub fn import_from_installed_termius() -> Result<InstalledImport, String> {
     let dir = find_leveldb_dir().ok_or_else(|| {
-        "Could not find Termius data on this computer. Is Termius installed and signed in?"
+        tr("Could not find Termius data on this computer. Is Termius installed and signed in?")
             .to_string()
     })?;
     tracing::info!(dir = %dir.display(), "reading installed Termius database");
@@ -44,21 +47,27 @@ pub fn import_from_installed_termius() -> Result<InstalledImport, String> {
         // recent changes. Still try, but tell the user.
         tracing::warn!("Termius appears to be running; import may be incomplete");
         warnings.push(
-            "Termius is running, so recent changes may be missing. \
-             Quit Termius and import again for a complete read."
-                .to_string(),
+            tr("Termius is running, so recent changes may be missing. \
+             Quit Termius and import again for a complete read.")
+            .to_string(),
         );
     }
 
     let key = keychain::read_local_key().map_err(|e| {
         tracing::error!(?e, "could not read Termius local key");
-        format!("Could not read the Termius encryption key: {e}")
+        trf!(
+            "Could not read the Termius encryption key: {error}",
+            error = tr_error(&e)
+        )
     })?;
     let decryptor = Decryptor::new(key);
 
     let records = leveldb::extract_records(&dir, &decryptor).map_err(|e| {
         tracing::error!(?e, "could not read Termius LevelDB");
-        format!("Could not read the Termius database: {e}")
+        trf!(
+            "Could not read the Termius database: {error}",
+            error = tr_error(&e)
+        )
     })?;
     let opened = decryptor.opened_count();
     let failed = decryptor.failed_count();
@@ -70,16 +79,22 @@ pub fn import_from_installed_termius() -> Result<InstalledImport, String> {
     );
 
     if failed > 0 && opened == 0 {
-        return Err(format!(
+        return Err(trn!(
+            failed,
             "The Termius key in the system keychain does not match its database \
-             ({failed} encrypted fields could not be opened). \
+             ({count} encrypted field could not be opened). \
+             Open Termius and sign in again, then retry.",
+            "The Termius key in the system keychain does not match its database \
+             ({count} encrypted fields could not be opened). \
              Open Termius and sign in again, then retry."
         ));
     }
     if failed > 0 {
         tracing::warn!(failed, opened, "some Termius fields could not be decrypted");
-        warnings.push(format!(
-            "{failed} encrypted fields could not be decrypted and were left empty."
+        warnings.push(trn!(
+            failed,
+            "{count} encrypted field could not be decrypted and was left empty.",
+            "{count} encrypted fields could not be decrypted and were left empty."
         ));
     }
 
@@ -88,11 +103,11 @@ pub fn import_from_installed_termius() -> Result<InstalledImport, String> {
     let import = crate::import::parse_termius_export(&text)?;
     if import.hosts.is_empty() && import.snippets.is_empty() {
         tracing::warn!(dir = %dir.display(), "Termius database read but no hosts or snippets found");
-        return Err(
+        return Err(tr(
             "Found the Termius database but could not read any hosts or snippets from it. \
-             This Termius version may store its data in a way flint cannot read yet."
-                .to_string(),
-        );
+             This Termius version may store its data in a way flint cannot read yet.",
+        )
+        .to_string());
     }
     Ok(InstalledImport { import, warnings })
 }

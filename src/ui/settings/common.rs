@@ -2,8 +2,10 @@ use gpui::prelude::*;
 use gpui::{canvas, div, App, Context, ElementId, ScrollHandle, SharedString, Window};
 use gpui_component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, IconName};
 
+use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::ui::rems_from_px;
+use crate::{key, trf, trn};
 
 use super::search;
 use super::view::SettingsView;
@@ -28,17 +30,18 @@ impl SettingsView {
     }
 
     /// The rarely used rows of a page, folded under one "Advanced" row. While
-    /// folded it says how many of them differ from the defaults.
+    /// folded it says how many of them differ from the defaults. `reset_all` ends the page.
     pub(super) fn advanced_group(
         &self,
         section: SettingsSection,
         changed: usize,
         rows: Vec<gpui::AnyElement>,
+        reset_all: gpui::Div,
         cx: &mut Context<Self>,
     ) -> gpui::Div {
         let is_open = self.open_advanced.contains(&section);
-        let hint =
-            (!is_open && changed > 0).then(|| controls::list_meta(format!("{changed} changed")));
+        let hint = (!is_open && changed > 0)
+            .then(|| controls::list_meta(trf!("{changed} changed", changed = changed)));
         let chevron = if is_open {
             IconName::ChevronDown
         } else {
@@ -48,12 +51,14 @@ impl SettingsView {
             .id("advanced-toggle")
             .focusable()
             .tab_stop(true)
-            .rounded(rems_from_px(crate::theme::control_radius() + 1.))
+            .rounded(rems_from_px(crate::theme::control_radius()))
             .border_1()
             .border_color(gpui::transparent_black())
             .focus_visible(|s| s.border_color(crate::theme::focus_ring()))
+            .mx(rems_from_px(-controls::PLATE_OUTSET))
+            .px(rems_from_px(controls::PLATE_OUTSET - 1.))
             .cursor_pointer()
-            .hover(|s| s.bg(crate::theme::element_hover()))
+            .hover(|s| s.bg(crate::theme::row_hover()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if is_open {
                     this.open_advanced.retain(|open| *open != section);
@@ -63,7 +68,7 @@ impl SettingsView {
                 cx.notify();
             }))
             .child(controls::row(
-                "Advanced",
+                tr("Advanced"),
                 None,
                 h_flex()
                     .gap(rems_from_px(8.))
@@ -79,6 +84,7 @@ impl SettingsView {
         if is_open {
             shown.extend(rows);
         }
+        shown.push(reset_all.into_any_element());
         group("", shown)
     }
 }
@@ -105,6 +111,18 @@ pub(super) fn row(
     findable(label.clone(), controls::row(label, description, control))
 }
 
+/// A row whose description needs the whole width of the page, under the label and the control.
+pub(super) fn wide_row(
+    label: impl IntoElement,
+    description: impl Into<SharedString>,
+    control: impl IntoElement,
+) -> gpui::Div {
+    gpui_component::v_flex()
+        .pb(rems_from_px(13.))
+        .child(controls::labelled_row(label, None, control))
+        .child(controls::description_text(description).mt(rems_from_px(-9.)))
+}
+
 /// Marks `content` as what the search entry `label` leads to.
 pub(super) fn findable(label: impl Into<SharedString>, content: impl IntoElement) -> gpui::Div {
     let label = label.into();
@@ -122,7 +140,14 @@ pub(super) fn findable(label: impl Into<SharedString>, content: impl IntoElement
     );
     div()
         .relative()
-        .child(highlight.absolute().inset_0().size_full())
+        .child(
+            highlight
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left(rems_from_px(-controls::PLATE_OUTSET))
+                .right(rems_from_px(-controls::PLATE_OUTSET)),
+        )
         .child(content)
 }
 
@@ -132,11 +157,7 @@ pub(super) fn note_line(note: &Option<Result<String, String>>) -> Option<gpui::D
         Ok(text) => (text, crate::theme::text_dim()),
         Err(text) => (text, crate::theme::red_error()),
     };
-    Some(
-        controls::status_line(text.clone(), color)
-            .px(rems_from_px(controls::ROW_INSET))
-            .pb(rems_from_px(10.)),
-    )
+    Some(controls::status_line(text.clone(), color).pb(rems_from_px(10.)))
 }
 
 /// Whether a preference differs from its default.
@@ -166,7 +187,7 @@ pub(super) fn with_reset(
 ) -> gpui::Div {
     let reset = is_modified.then(|| {
         controls::icon_button(id, Icon::empty().path("icons/rotate-cw.svg"), false, cx)
-            .tooltip(|window, cx| Tooltip::new("Reset to default").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new(tr("Reset to default")).build(window, cx))
             .on_click(move |_, window, cx| on_reset(window, cx))
     });
     h_flex()
@@ -183,7 +204,8 @@ pub(super) fn field_label(text: &'static str, cx: &App) -> impl IntoElement {
         .child(text)
 }
 
-fn format_age(timestamp: u64) -> String {
+/// "just now", "yesterday" or "Mar 5, 2026", to go after "added".
+pub(super) fn fmt_relative(timestamp: u64) -> String {
     let now = crate::ui::sidebar::unix_now();
     format_age_at(
         timestamp as i64,
@@ -192,39 +214,46 @@ fn format_age(timestamp: u64) -> String {
     )
 }
 
+const MONTHS: [&str; 12] = [
+    key!("Jan"),
+    key!("Feb"),
+    key!("Mar"),
+    key!("Apr"),
+    key!("May"),
+    key!("Jun"),
+    key!("Jul"),
+    key!("Aug"),
+    key!("Sep"),
+    key!("Oct"),
+    key!("Nov"),
+    key!("Dec"),
+];
+
 /// Days count in local calendar days, so "yesterday" means the date before today.
 fn format_age_at(timestamp: i64, now: i64, offset_secs: impl Fn(i64) -> i64) -> String {
     if now < timestamp {
-        return "added just now".to_string();
+        return tr("just now").to_string();
     }
 
     let local_day = |ts: i64| (ts + offset_secs(ts)).div_euclid(86_400);
     let days = local_day(now) - local_day(timestamp);
 
     if days == 0 {
-        "added today".to_string()
+        tr("today").to_string()
     } else if days == 1 {
-        "added yesterday".to_string()
+        tr("yesterday").to_string()
     } else if days < 7 {
-        format!("added {} days ago", days)
+        trn!(days, "{count} day ago", "{count} days ago")
     } else {
         let (y, m, d) = crate::ui::file_pane::unix_to_ymd(timestamp + offset_secs(timestamp));
-        let month = [
-            "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-        ]
-        .get(m.saturating_sub(1) as usize)
-        .copied()
-        .unwrap_or("?");
-        format!("added {} {}, {}", month, d, y)
+        let month = MONTHS.get(m.saturating_sub(1) as usize).copied();
+        trf!(
+            "{month} {day}, {year}",
+            month = month.map_or("?", tr),
+            day = d,
+            year = y
+        )
     }
-}
-
-/// Like format_age but without the leading "added " prefix.
-pub(super) fn fmt_relative(timestamp: u64) -> String {
-    let raw = format_age(timestamp);
-    raw.strip_prefix("added ")
-        .map(|s| s.to_string())
-        .unwrap_or(raw)
 }
 
 /// A list page's title and the count of what it lists.
@@ -262,6 +291,9 @@ where
         .tab_stop_ring()
         .flex_none()
         .h(controls::button_height())
+        // The arrow, not the edge of the hover fill, stands at the page's edge.
+        .relative()
+        .left(rems_from_px(-8.))
         .px(rems_from_px(8.))
         .gap(rems_from_px(6.))
         .items_center()
@@ -273,7 +305,7 @@ where
         .active(move |s| s.bg(crate::theme::element_active()).text_color(fg))
         .on_click(on_click)
         .child(Icon::new(IconName::ArrowLeft).size(rems_from_px(14.)))
-        .child("Back")
+        .child(tr("Back"))
 }
 
 #[cfg(test)]
@@ -285,13 +317,10 @@ mod tests {
         // 2024-03-01 00:30 UTC.
         let now = 1_709_253_000;
         let utc = |_| 0;
-        assert_eq!(format_age_at(now - 3_600, now, utc), "added yesterday");
-        assert_eq!(format_age_at(now - 600, now, utc), "added today");
+        assert_eq!(format_age_at(now - 3_600, now, utc), "yesterday");
+        assert_eq!(format_age_at(now - 600, now, utc), "today");
         // Three hours ahead of UTC, both times fall on 1 March.
-        assert_eq!(
-            format_age_at(now - 3_600, now, |_| 3 * 3_600),
-            "added today"
-        );
-        assert_eq!(format_age_at(0, now, utc), "added Jan 1, 1970");
+        assert_eq!(format_age_at(now - 3_600, now, |_| 3 * 3_600), "today");
+        assert_eq!(format_age_at(0, now, utc), "Jan 1, 1970");
     }
 }

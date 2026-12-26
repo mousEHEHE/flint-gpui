@@ -8,25 +8,28 @@ use gpui_component::{
 };
 use secrecy::{ExposeSecret as _, SecretString};
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::touch_id::{self, METHOD_NAME};
 use crate::ui::controls::{self, block};
-use crate::ui::import_view::plural;
 use crate::ui::rems_from_px;
 use crate::ui::VaultState;
 use crate::vault::backup::{BACKUP_EXTENSION, MIN_BACKUP_PASSWORD_CHARS};
 use crate::vault::VaultError;
+use crate::{trf, trn};
 
 use super::teams_pane::{form_text, labeled};
 
 /// The first thing wrong with the new password, or `None`.
 fn password_problem(password: &str, confirmation: &str) -> Option<String> {
     if password.chars().count() < MIN_BACKUP_PASSWORD_CHARS {
-        return Some(format!(
-            "The backup password needs at least {MIN_BACKUP_PASSWORD_CHARS} characters."
+        return Some(trf!(
+            "The backup password needs at least {MIN_BACKUP_PASSWORD_CHARS} characters.",
+            MIN_BACKUP_PASSWORD_CHARS = MIN_BACKUP_PASSWORD_CHARS
         ));
     }
-    (password != confirmation).then(|| "The backup passwords do not match.".to_string())
+    (password != confirmation).then(|| tr("The backup passwords do not match.").to_string())
 }
 
 enum Status {
@@ -122,7 +125,7 @@ impl BackupForm {
         let confirmation = secret(&self.confirmation);
         let is_vault_password_empty = vault_password.expose_secret().is_empty();
         let problem = if is_vault_password_empty && !self.can_use_touch_id {
-            Some("Enter your master password.".to_string())
+            Some(tr("Enter your master password.").to_string())
         } else {
             password_problem(password.expose_secret(), confirmation.expose_secret())
         };
@@ -143,11 +146,12 @@ impl BackupForm {
         // Argon2id and the Touch ID dialog both block.
         std::thread::spawn(move || {
             let confirmed = if is_vault_password_empty {
-                touch_id::confirm(parent, &key).map_err(|e| format!("Not exported: {e}."))
+                touch_id::confirm(parent, &key)
+                    .map_err(|e| trf!("Not exported: {e}.", e = tr_error(&e)))
             } else {
                 slot.open(&vault_password).map(|_| ()).map_err(|e| match e {
-                    VaultError::InvalidPassword => "Wrong master password.".to_string(),
-                    e => format!("Not exported: {e}."),
+                    VaultError::InvalidPassword => tr("Wrong master password.").to_string(),
+                    e => trf!("Not exported: {e}.", e = tr_error(&e)),
                 })
             };
             let _ = tx.try_send(confirmed);
@@ -167,7 +171,7 @@ impl BackupForm {
             }
             let handle = rfd::AsyncFileDialog::new()
                 .set_file_name(format!("flint.{BACKUP_EXTENSION}"))
-                .add_filter("flint backup", &[BACKUP_EXTENSION])
+                .add_filter(tr("flint backup"), &[BACKUP_EXTENSION])
                 .save_file()
                 .await;
             let Some(handle) = handle else {
@@ -179,13 +183,12 @@ impl BackupForm {
             let backup =
                 vault_state.read_with(cx, |state, _| state.manager().map(|vm| vm.backup()));
             let status = match backup {
-                None => Status::Failed("The vault was locked first, so nothing was saved.".into()),
+                None => {
+                    Status::Failed(tr("The vault was locked first, so nothing was saved.").into())
+                }
                 Some(backup) => {
-                    let what = format!(
-                        "{} and {}",
-                        plural(backup.entries.len(), "host"),
-                        plural(backup.keys.len(), "key")
-                    );
+                    let hosts = trn!(backup.entries.len(), "{count} host", "{count} hosts");
+                    let keys = trn!(backup.keys.len(), "{count} key", "{count} keys");
                     let shown = path.display().to_string();
                     let written = cx
                         .background_executor()
@@ -194,11 +197,16 @@ impl BackupForm {
                     match written {
                         Ok(()) => {
                             tracing::info!(path = %shown, "vault exported");
-                            Status::Saved(format!("Saved {what} to {shown}"))
+                            Status::Saved(trf!(
+                                "Saved {hosts} and {keys} to {path}",
+                                hosts = hosts,
+                                keys = keys,
+                                path = shown
+                            ))
                         }
                         Err(e) => {
                             tracing::error!(?e, path = %shown, "failed to export the vault");
-                            Status::Failed(format!("Could not save the file: {e}"))
+                            Status::Failed(trf!("Could not save the file: {e}", e = tr_error(&e)))
                         }
                     }
                 }
@@ -210,7 +218,7 @@ impl BackupForm {
     }
 
     fn render_row(&self, cx: &mut Context<Self>) -> gpui::Div {
-        let open = controls::quiet_button("backup-open", "Export…")
+        let open = controls::quiet_button("backup-open", tr("Export…"))
             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)));
         let result = match &self.status {
             Status::Saved(note) => Some(controls::status_line(note.clone(), crate::theme::text())),
@@ -219,18 +227,11 @@ impl BackupForm {
         };
         v_flex()
             .child(controls::row(
-                "Export to a file",
-                Some(
-                    "Your personal hosts, keys, snippets and proxies in one encrypted file. \
-                     Import opens it again."
-                        .into(),
-                ),
+                tr("Backup"),
+                Some(tr("Hosts, keys, snippets and proxies in one encrypted file").into()),
                 open,
             ))
-            .children(result.map(|line| {
-                line.px(rems_from_px(controls::ROW_INSET))
-                    .pb(rems_from_px(10.))
-            }))
+            .children(result.map(|line| line.pb(rems_from_px(10.))))
     }
 }
 
@@ -246,14 +247,17 @@ impl Render for BackupForm {
             labeled(label, controls::text_field(input).mask_toggle())
         };
         let vault_label = if self.can_use_touch_id {
-            format!("Master password, or leave it empty to use {METHOD_NAME}")
+            trf!(
+                "Master password, or leave it empty to use {METHOD_NAME}",
+                METHOD_NAME = METHOD_NAME
+            )
         } else {
-            "Master password".to_string()
+            tr("Master password").to_string()
         };
-        let cancel = controls::quiet_button("backup-cancel", "Cancel")
+        let cancel = controls::quiet_button("backup-cancel", tr("Cancel"))
             .disabled(is_working)
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)));
-        let export = controls::primary_button("backup-export", "Export")
+        let export = controls::primary_button("backup-export", tr("Export"))
             .loading(is_working)
             .disabled(is_working)
             .on_click(cx.listener(|this, _, window, cx| this.export(window, cx)));
@@ -261,28 +265,34 @@ impl Render for BackupForm {
             Status::Failed(message) => Some(message.clone()),
             _ => None,
         };
-        block(form_text(
-            "Anyone with the file and its password can read everything in it: your passwords, \
+        block(controls::row_label(tr("Backup")))
+            .child(form_text(tr(
+                "Anyone with the file and its password can read everything in it: your passwords, \
              private keys and code secrets.",
-        ))
-        .children((left_out > 0).then(|| {
-            form_text(format!(
-                "{} left out.",
-                match left_out {
-                    1 => "1 team record is".to_string(),
-                    count => format!("{count} team records are"),
-                }
+            )))
+            .children((left_out > 0).then(|| {
+                form_text(trn!(
+                    left_out,
+                    "{count} team record is left out.",
+                    "{count} team records are left out."
+                ))
+            }))
+            .child(field(vault_label, &self.vault_password))
+            .child(field(
+                tr("New password for the file").into(),
+                &self.password,
             ))
-        }))
-        .child(field(vault_label, &self.vault_password))
-        .child(field("New password for the file".into(), &self.password))
-        .child(controls::description_text(format!(
-            "At least {MIN_BACKUP_PASSWORD_CHARS} characters: whoever copies the file can try \
-             passwords without a limit."
-        )))
-        .child(field("Repeat the new password".into(), &self.confirmation))
-        .children(error.map(|message| controls::status_line(message, cx.theme().danger)))
-        .child(controls::dialog_footer(cancel, export))
+            .child(controls::description_text(trf!(
+                "At least {MIN_BACKUP_PASSWORD_CHARS} characters: whoever copies the file can try \
+             passwords without a limit.",
+                MIN_BACKUP_PASSWORD_CHARS = MIN_BACKUP_PASSWORD_CHARS
+            )))
+            .child(field(
+                tr("Repeat the new password").into(),
+                &self.confirmation,
+            ))
+            .children(error.map(|message| controls::status_line(message, cx.theme().danger)))
+            .child(controls::dialog_footer(cancel, export))
     }
 }
 

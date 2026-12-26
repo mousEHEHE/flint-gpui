@@ -1,0 +1,166 @@
+{
+  "\"{name}\"": "\"{name}\"",
+  "A few basics": "कुछ बुनियादी बातें",
+  "All your computers": "आपके सभी कंप्यूटर",
+  "Already use flint? Continue with GitHub and your hosts come back.": "पहले से flint इस्तेमाल करते हैं? GitHub से आगे बढ़ें और आपके होस्ट वापस आ जाएँगे।",
+  "Backup password": "बैकअप पासवर्ड",
+  "Check for updates": "अपडेट की जाँच करें",
+  "Continue with GitHub": "GitHub से आगे बढ़ें",
+  "Could not find Termius data on this computer. Is Termius installed and signed in?": "इस कंप्यूटर पर Termius का डेटा नहीं मिला। क्या Termius इंस्टॉल है और उसमें साइन इन किया हुआ है?",
+  "Could not open the backup: {error}.": "बैकअप नहीं खुल सका: {error}।",
+  "Could not read it: {error}": "पढ़ा नहीं जा सका: {error}",
+  "Could not read the Termius database: {error}": "Termius डेटाबेस पढ़ा नहीं जा सका: {error}",
+  "Could not read the Termius encryption key: {error}": "Termius की एन्क्रिप्शन की पढ़ी नहीं जा सकी: {error}",
+  "Encrypted here, so our server can't read them": "यहीं एन्क्रिप्ट होते हैं, इसलिए हमारा सर्वर उन्हें नहीं पढ़ सकता",
+  "Every feature except sync and teams": "सिंक और टीम को छोड़कर हर फ़ीचर",
+  "Found the Termius database but could not read any hosts or snippets from it. This Termius version may store its data in a way flint cannot read yet.": "Termius डेटाबेस मिला, लेकिन उससे कोई होस्ट या स्निपेट पढ़ा नहीं जा सका। हो सकता है Termius का यह वर्शन अपना डेटा ऐसे तरीके से रखता हो जिसे flint अभी नहीं पढ़ सकता।",
+  "Found {count} hosts. Hosts already in the vault are unchecked.": [
+    "{count} होस्ट मिला। वॉल्ट में पहले से मौजूद होस्ट अनचेक हैं।",
+    "{count} होस्ट मिले। वॉल्ट में पहले से मौजूद होस्ट अनचेक हैं।"
+  ],
+  "Found {hosts} and {snippets}. The ones already in the vault are unchecked.": "{hosts} और {snippets} मिले। वॉल्ट में पहले से मौजूद आइटम अनचेक हैं।",
+  "Free, and lets you join teams": "मुफ़्त, और आप टीम में शामिल हो सकते हैं",
+  "From a file: flint backup, termius-export JSON, MobaXterm, Xshell, SecureCRT or CSV. From a folder: Xshell, SecureCRT or MobaXterm.": "फ़ाइल से: flint बैकअप, termius-export JSON, MobaXterm, Xshell, SecureCRT या CSV। फ़ोल्डर से: Xshell, SecureCRT या MobaXterm।",
+  "From a file…": "फ़ाइल से…",
+  "From a folder…": "फ़ोल्डर से…",
+  "How much of the desktop shows through.": "डेस्कटॉप कितना आर-पार दिखे।",
+  "Import": "इंपोर्ट",
+  "Import from Termius on this computer": "इस कंप्यूटर के Termius से इंपोर्ट करें",
+  "Import {count}": "{count} इंपोर्ट करें",
+  "Imported {count} hosts, but the vault could not be saved ({error}). They will be gone on restart.": [
+    "{count} होस्ट इंपोर्ट हुआ, लेकिन वॉल्ट सहेजा नहीं जा सका ({error})। रीस्टार्ट करने पर वह गायब हो जाएगा।",
+    "{count} होस्ट इंपोर्ट हुए, लेकिन वॉल्ट सहेजा नहीं जा सका ({error})। रीस्टार्ट करने पर वे गायब हो जाएँगे।"
+  ],
+  "Imported {count} hosts.": [
+    "{count} होस्ट इंपोर्ट हुआ।",
+    "{count} होस्ट इंपोर्ट हुए।"
+  ],
+  "Keep it local": "लोकल ही रखें",
+  "Looking for hosts in ~/.ssh/config and PuTTY sessions…": "~/.ssh/config और PuTTY सेशन में होस्ट खोजे जा रहे हैं…",
+  "No account": "बिना अकाउंट",
+  "Not used by a host": "किसी होस्ट में इस्तेमाल नहीं",
+  "Nothing in ~/.ssh/config or PuTTY. You can still import from a file or a folder.": "~/.ssh/config या PuTTY में कुछ नहीं है। आप फिर भी किसी फ़ाइल या फ़ोल्डर से इंपोर्ट कर सकते हैं।",
+  "One encrypted file on your disk": "आपकी डिस्क पर एक एन्क्रिप्टेड फ़ाइल",
+  "Only this computer": "सिर्फ़ यह कंप्यूटर",
+  "Other keys and proxies": "बाकी कीज़ और प्रॉक्सी",
+  "Pick a look. You can change it any time in Settings. No account needed.": "एक लुक चुनें। इसे सेटिंग्स में कभी भी बदल सकते हैं। अकाउंट की ज़रूरत नहीं।",
+  "RDP, not SSH": "RDP, SSH नहीं",
+  "Read the Termius installed here directly. Needs access to its data and the system keychain.": "यहाँ इंस्टॉल Termius को सीधे पढ़ें। इसके डेटा और सिस्टम कीचेन तक पहुँच चाहिए।",
+  "SOCKS on the server": "सर्वर पर SOCKS",
+  "SSH agent forwarding is now off for {count} hosts. Turn it on in the settings of a host you trust.": [
+    "{count} होस्ट के लिए SSH एजेंट फ़ॉरवर्डिंग अब बंद है। जिस होस्ट पर आप भरोसा करते हैं, उसकी सेटिंग्स में इसे चालू करें।",
+    "{count} होस्ट के लिए SSH एजेंट फ़ॉरवर्डिंग अब बंद है। जिस होस्ट पर आप भरोसा करते हैं, उसकी सेटिंग्स में इसे चालू करें।"
+  ],
+  "Same hosts, keys and snippets": "वही होस्ट, कीज़ और स्निपेट",
+  "Saved passwords are not imported.": "सहेजे गए पासवर्ड इंपोर्ट नहीं होते।",
+  "Set up your terminal": "अपना टर्मिनल सेट अप करें",
+  "Skipped {count} records: {names}.": [
+    "{count} रिकॉर्ड छोड़ा गया: {names}।",
+    "{count} रिकॉर्ड छोड़े गए: {names}।"
+  ],
+  "Telnet, not SSH": "Telnet, SSH नहीं",
+  "Termius is running, so recent changes may be missing. Quit Termius and import again for a complete read.": "Termius चल रहा है, इसलिए हाल के बदलाव छूट सकते हैं। पूरा डेटा पढ़ने के लिए Termius बंद करें और फिर से इंपोर्ट करें।",
+  "The Sessions folder of Xshell or SecureCRT.": "Xshell या SecureCRT का Sessions फ़ोल्डर।",
+  "The Termius key in the system keychain does not match its database ({count} encrypted fields could not be opened). Open Termius and sign in again, then retry.": [
+    "सिस्टम कीचेन की Termius की उसके डेटाबेस से मेल नहीं खाती ({count} एन्क्रिप्टेड फ़ील्ड नहीं खुल सका)। Termius खोलकर फिर साइन इन करें, फिर दोबारा कोशिश करें।",
+    "सिस्टम कीचेन की Termius की उसके डेटाबेस से मेल नहीं खाती ({count} एन्क्रिप्टेड फ़ील्ड नहीं खुल सके)। Termius खोलकर फिर साइन इन करें, फिर दोबारा कोशिश करें।"
+  ],
+  "The backup holds nothing that is not here yet.": "बैकअप में ऐसा कुछ नहीं है जो यहाँ पहले से न हो।",
+  "The folder is too big, so only a part of it was read.": "फ़ोल्डर बहुत बड़ा है, इसलिए उसका सिर्फ़ एक हिस्सा पढ़ा गया।",
+  "The password column is not imported.": "पासवर्ड कॉलम इंपोर्ट नहीं होता।",
+  "The vault is locked. Unlock it and try again.": "वॉल्ट लॉक है। इसे अनलॉक करके फिर कोशिश करें।",
+  "There are no hosts or snippets in it that can be imported.": "इसमें कोई होस्ट या स्निपेट नहीं है जिसे इंपोर्ट किया जा सके।",
+  "There are no hosts or snippets in it.": "इसमें कोई होस्ट या स्निपेट नहीं है।",
+  "There are {count} hosts. Only the first {limit} are listed.": [
+    "{count} होस्ट है। सिर्फ़ पहले {limit} दिखाए गए हैं।",
+    "{count} होस्ट हैं। सिर्फ़ पहले {limit} दिखाए गए हैं।"
+  ],
+  "Unix socket": "Unix सॉकेट",
+  "Use defaults": "डिफ़ॉल्ट रखें",
+  "VNC, not SSH": "VNC, SSH नहीं",
+  "Welcome to flint": "flint में आपका स्वागत है",
+  "Where should your hosts live?": "आपके होस्ट कहाँ रहें?",
+  "You can change these any time in Settings.": "आप इन्हें सेटिंग्स में कभी भी बदल सकते हैं।",
+  "You can turn sync on or off later in Settings.": "आप सिंक को बाद में सेटिंग्स में चालू या बंद कर सकते हैं।",
+  "address not understood": "पता समझ नहीं आया",
+  "agent|import": "एजेंट",
+  "bad port, now 22": "गलत पोर्ट, अब 22",
+  "exists": "मौजूद है",
+  "file \"{name}\" ({error})": "फ़ाइल \"{name}\" ({error})",
+  "firewall {firewall} not imported": "फ़ायरवॉल {firewall} इंपोर्ट नहीं हुआ",
+  "flint does not know this format. The first line of a CSV file must name its columns, and one of them host or address.": "flint यह फ़ॉर्मेट नहीं पहचानता। CSV फ़ाइल की पहली लाइन में कॉलम के नाम होने चाहिए, और उनमें से एक host या address हो।",
+  "folder \"{name}\" ({error})": "फ़ोल्डर \"{name}\" ({error})",
+  "forward skipped ({reason}): {value}": "फ़ॉरवर्ड छोड़ा गया ({reason}): {value}",
+  "forwards not imported": "पोर्ट फ़ॉरवर्ड इंपोर्ट नहीं हुए",
+  "gateway {gateway} not imported": "गेटवे {gateway} इंपोर्ट नहीं हुआ",
+  "group {name} ({error})": "ग्रुप {name} ({error})",
+  "host \"{label}\" (listed twice)": "होस्ट \"{label}\" (सूची में दो बार है)",
+  "host \"{label}\" (no address)": "होस्ट \"{label}\" (पता नहीं है)",
+  "host \"{label}\" ({reason})": "होस्ट \"{label}\" ({reason})",
+  "host without a label (no address)": "बिना लेबल वाला होस्ट (पता नहीं है)",
+  "host {name} ({error})": "होस्ट {name} ({error})",
+  "jump hosts too deep or in a loop": "जंप होस्ट की कड़ी बहुत लंबी है या लूप में है",
+  "jump not understood": "ProxyJump समझ नहीं आया",
+  "key passphrase": "की का पासफ़्रेज़",
+  "key {name} ({error}; hosts that use it are imported without a key)": "की {name} ({error}; इसे इस्तेमाल करने वाले होस्ट बिना की के इंपोर्ट होंगे)",
+  "key {name} not imported": "की {name} इंपोर्ट नहीं हुई",
+  "key|import": "की",
+  "larger than {size} MB": "{size} MB से बड़ी",
+  "no Termius key in Credential Manager": "Credential Manager में कोई Termius की नहीं है",
+  "no address": "पता नहीं है",
+  "no user name for {login}": "{login} के लिए यूज़रनेम नहीं है",
+  "not SSH": "SSH नहीं",
+  "not a file": "यह फ़ाइल नहीं है",
+  "not a termius-export file ({error})": "termius-export फ़ाइल नहीं है ({error})",
+  "not understood": "समझ नहीं आया",
+  "not valid JSON ({error})": "मान्य JSON नहीं है ({error})",
+  "proxy {proxy} not imported": "प्रॉक्सी {proxy} इंपोर्ट नहीं हुई",
+  "runs on this computer: {command}": "इस कंप्यूटर पर चलता है: {command}",
+  "snippet \"{name}\" (no name or no script)": "स्निपेट \"{name}\" (नाम या स्क्रिप्ट नहीं है)",
+  "snippet {name} ({error})": "स्निपेट {name} ({error})",
+  "ssh config": "SSH कॉन्फ़िग",
+  "startup command not imported": "स्टार्टअप कमांड इंपोर्ट नहीं हुई",
+  "startup: {command}": "स्टार्टअप: {command}",
+  "tag {name} ({error})": "टैग {name} ({error})",
+  "the default proxy setting": "डिफ़ॉल्ट प्रॉक्सी सेटिंग",
+  "too many jump hosts": "बहुत ज़्यादा जंप होस्ट",
+  "unexpected format \"{format}\", expected a termius-export file": "अनपेक्षित फ़ॉर्मेट \"{format}\", termius-export फ़ाइल चाहिए थी",
+  "unsupported termius-export version {version}": "असमर्थित termius-export वर्शन {version}",
+  "{count} ProxyJumps could not be linked. Those hosts connect directly.": "{count} ProxyJump लिंक नहीं हो सके। वे होस्ट सीधे कनेक्ट होते हैं।",
+  "{count} encrypted fields could not be decrypted and were left empty.": [
+    "{count} एन्क्रिप्टेड फ़ील्ड डिक्रिप्ट नहीं हो सका और खाली छोड़ा गया।",
+    "{count} एन्क्रिप्टेड फ़ील्ड डिक्रिप्ट नहीं हो सके और खाली छोड़े गए।"
+  ],
+  "{count} forwards set to be started by hand.": [
+    "{count} पोर्ट फ़ॉरवर्ड हाथ से शुरू करने पर सेट है।",
+    "{count} पोर्ट फ़ॉरवर्ड हाथ से शुरू करने पर सेट हैं।"
+  ],
+  "{count} hosts came without their startup snippets, which were not selected.": [
+    "{count} होस्ट अपने स्टार्टअप स्निपेट के बिना आया, क्योंकि वे चुने नहीं गए थे।",
+    "{count} होस्ट अपने स्टार्टअप स्निपेट के बिना आए, क्योंकि वे चुने नहीं गए थे।"
+  ],
+  "{count} hosts had a key that is not in the backup. Set the credentials by hand.": [
+    "{count} होस्ट वाली की बैकअप में नहीं है। क्रेडेंशियल हाथ से सेट करें।",
+    "{count} होस्ट वाली कीज़ बैकअप में नहीं हैं। क्रेडेंशियल हाथ से सेट करें।"
+  ],
+  "{count} key files could not be read. Set the credentials by hand.": [
+    "{count} की फ़ाइल पढ़ी नहीं जा सकी। क्रेडेंशियल हाथ से सेट करें।",
+    "{count} की फ़ाइलें पढ़ी नहीं जा सकीं। क्रेडेंशियल हाथ से सेट करें।"
+  ],
+  "{count} keys added.": [
+    "{count} की जोड़ी गई।",
+    "{count} कीज़ जोड़ी गईं।"
+  ],
+  "{count} proxies added.": "{count} प्रॉक्सी जोड़ी गईं।",
+  "{count} snippets": [
+    "{count} स्निपेट",
+    "{count} स्निपेट"
+  ],
+  "{count} snippets added.": [
+    "{count} स्निपेट जोड़ा गया।",
+    "{count} स्निपेट जोड़े गए।"
+  ],
+  "{names}, and {rest} more": "{names}, और {rest} अन्य",
+  "{name} is saved with another route": "{name} दूसरे रूट के साथ सहेजा गया है",
+  "{protocol}, not SSH": "{protocol}, SSH नहीं"
+}

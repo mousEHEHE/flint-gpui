@@ -28,6 +28,11 @@ fn resolve(icon: AppIcon, is_light: bool) -> AppIcon {
     }
 }
 
+/// The picture of the icon that the app shows now.
+pub fn current_path(cx: &App) -> &'static str {
+    asset_path(resolve(Preferences::app_icon(cx), crate::theme::is_light()))
+}
+
 /// Sets the app icon for the current preference; runs again on every mode change.
 pub fn apply(cx: &App) {
     if !cfg!(any(target_os = "macos", windows)) {

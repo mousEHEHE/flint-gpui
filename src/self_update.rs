@@ -5,6 +5,7 @@
 //! The new build is unpacked next to the app, so the swap is two renames on
 //! one disk. Blocking: call from a worker thread.
 
+use crate::key;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -18,7 +19,9 @@ const TEAM_ID: &str = "S7H6BD59M7";
 /// start after quitting.
 pub fn install(zip: &Path) -> Result<PathBuf> {
     let current = installed_app()?;
-    let folder = current.parent().context("the app is not in a folder")?;
+    let folder = current
+        .parent()
+        .context(key!("the app is not in a folder"))?;
     let work = folder.join(format!(
         "{WORK_FOLDER_PREFIX}{}",
         uuid::Uuid::new_v4().simple()
@@ -43,7 +46,9 @@ pub fn install(zip: &Path) -> Result<PathBuf> {
 pub fn relaunch_after_quit(app: &Path) -> Result<()> {
     let pid = std::process::id().to_string();
     let mut command = relaunch_command(&pid, app);
-    command.spawn().context("could not start the new version")?;
+    command
+        .spawn()
+        .context(key!("could not start the new version"))?;
     Ok(())
 }
 
@@ -76,14 +81,14 @@ pub fn remove_leftovers() {
 /// the second move fails, the first is undone, so there is always an app.
 fn swap_in(new: &Path, current: &Path, backup: &Path) -> Result<()> {
     if backup.exists() {
-        remove_any(backup).context("could not remove the backup of an earlier update")?;
+        remove_any(backup).context(key!("could not remove the backup of an earlier update"))?;
     }
-    std::fs::rename(current, backup).context("could not move the running app aside")?;
+    std::fs::rename(current, backup).context(key!("could not move the running app aside"))?;
     if let Err(e) = std::fs::rename(new, current) {
         if let Err(undo) = std::fs::rename(backup, current) {
             tracing::error!(?undo, backup = %backup.display(), "could not put the old app back");
         }
-        return Err(e).context("could not move the new version in place");
+        return Err(e).context(key!("could not move the new version in place"));
     }
     tracing::info!(app = %current.display(), "new version installed");
     Ok(())
@@ -98,12 +103,17 @@ fn remove_any(path: &Path) -> std::io::Result<()> {
 }
 
 fn run(command: &mut Command) -> Result<std::process::Output> {
+    let program = command.get_program().to_string_lossy().into_owned();
     let output = command
         .output()
-        .with_context(|| format!("could not run {command:?}"))?;
+        .with_context(|| format!("could not run {program}"))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("{command:?} failed: {}", stderr.trim());
+        // Only the log gets the whole command: its long paths hid the reason on the screen.
+        tracing::warn!(?command, status = %output.status, "a step of the update failed");
+        match String::from_utf8_lossy(&output.stderr).trim() {
+            "" => bail!("{program} failed"),
+            reason => bail!("{reason}"),
+        }
     }
     Ok(output)
 }
@@ -115,10 +125,12 @@ fn installed_app() -> Result<PathBuf> {
         .ancestors()
         .nth(3)
         .filter(|bundle| bundle.extension().is_some_and(|ext| ext == "app"))
-        .context("flint is not running from an app bundle")?;
+        .context(key!("flint is not running from an app bundle"))?;
     // macOS runs an app from Downloads out of a read-only copy.
     if bundle.to_string_lossy().contains("/AppTranslocation/") {
-        bail!("move flint to the Applications folder, then it can update itself");
+        bail!(key!(
+            "move flint to the Applications folder, then it can update itself"
+        ));
     }
     Ok(bundle.to_path_buf())
 }
@@ -130,7 +142,7 @@ fn installed_app() -> Result<PathBuf> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 fn installed_app() -> Result<PathBuf> {
-    bail!("flint cannot update itself on this system")
+    bail!(key!("flint cannot update itself on this system"))
 }
 
 #[cfg(target_os = "macos")]
@@ -162,7 +174,7 @@ fn unpack(zip: &Path, work: &Path) -> Result<PathBuf> {
         .collect();
     match &apps[..] {
         [app] => Ok(app.clone()),
-        _ => bail!("the download does not hold exactly one app"),
+        _ => bail!(key!("the download does not hold exactly one app")),
     }
 }
 
@@ -173,11 +185,11 @@ fn unpack(zip: &Path, work: &Path) -> Result<PathBuf> {
     run(Command::new(tar).arg("-xf").arg(zip).arg("-C").arg(work))?;
     let exe = work.join("flint.exe");
     if !exe.is_file() {
-        bail!("the download has no flint.exe");
+        bail!(key!("the download has no flint.exe"));
     }
     // The license files go next to the app as they are. Only the exe needs the swap.
     let app = installed_app()?;
-    let folder = app.parent().context("the app is not in a folder")?;
+    let folder = app.parent().context(key!("the app is not in a folder"))?;
     for entry in std::fs::read_dir(work)?.flatten() {
         if entry.path() != exe {
             let _ = std::fs::rename(entry.path(), folder.join(entry.file_name()));
@@ -188,7 +200,7 @@ fn unpack(zip: &Path, work: &Path) -> Result<PathBuf> {
 
 #[cfg(not(any(target_os = "macos", windows)))]
 fn unpack(_zip: &Path, _work: &Path) -> Result<PathBuf> {
-    bail!("flint cannot update itself on this system")
+    bail!(key!("flint cannot update itself on this system"))
 }
 
 /// The signature check already proved where the zip came from. This one
@@ -206,7 +218,7 @@ fn check_unpacked(app: &Path) -> Result<()> {
         .lines()
         .any(|line| line == format!("TeamIdentifier={TEAM_ID}"))
     {
-        bail!("the new version is not signed by the flint developer");
+        bail!(key!("the new version is not signed by the flint developer"));
     }
     // Without this, the first start of the new version would ask whether to open
     // an app from the internet.
@@ -260,6 +272,15 @@ fn relaunch_command(_pid: &str, app: &Path) -> Command {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failed_step_gives_its_reason_without_the_command() {
+        let step = |script: &str| run(Command::new("/bin/sh").args(["-c", script]));
+        let error = |script: &str| step(script).unwrap_err().to_string();
+        assert_eq!(error("echo 'no space left' >&2; exit 1"), "no space left");
+        assert_eq!(error("exit 1"), "/bin/sh failed");
+    }
 
     #[test]
     fn a_swap_puts_the_new_app_in_place_and_keeps_the_old_one_aside() {

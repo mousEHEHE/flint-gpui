@@ -1,0 +1,19 @@
+{
+  "Bell": "Timbre",
+  "Copy on select": "Copiar al seleccionar",
+  "Cursor shape": "Forma del cursor",
+  "Font": "Fuente",
+  "Interface size": "Tamaño de la interfaz",
+  "Keepalive": "Keepalive",
+  "Language": "Idioma",
+  "Line height": "Altura de línea",
+  "Padding": "Margen interior",
+  "Reset all terminal settings": "Restablecer todos los ajustes del terminal",
+  "Scales the whole window. Auto follows the display.": "Escala toda la ventana. Auto se ajusta a la pantalla.",
+  "Scrollback": "Historial de desplazamiento",
+  "Size": "Tamaño",
+  "Suggest commands from history": "Sugerir comandos del historial",
+  "System": "Sistema",
+  "Text size": "Tamaño del texto",
+  "Use Option as Meta": "Usar Option como Meta"
+}

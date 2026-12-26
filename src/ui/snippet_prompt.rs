@@ -11,7 +11,9 @@ use gpui_component::{
     v_flex, Disableable as _, WindowExt as _,
 };
 
+use crate::i18n::tr;
 use crate::preferences::Preferences;
+use crate::trf;
 use crate::ui::{controls, dialog_chrome, rems_from_px, scaled_px, DIALOG_WIDE};
 use flint_core::snippet_variables::{is_usable_value, Piece, Template};
 
@@ -175,12 +177,13 @@ impl Render for SnippetPrompt {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
         let closed = view.clone();
-        let quit =
-            controls::quiet_button("snippet-cancel", "Cancel").on_click(move |_, window, cx| {
+        let quit = controls::quiet_button("snippet-cancel", tr("Cancel")).on_click(
+            move |_, window, cx| {
                 cancel(&closed, window, cx);
                 window.close_dialog(cx);
-            });
-        let confirm = controls::primary_button("snippet-run", "Run")
+            },
+        );
+        let confirm = controls::primary_button("snippet-run", tr("Run"))
             .disabled(!self.can_run(cx))
             .on_click(move |_, window, cx| {
                 if run(&view, window, cx) {
@@ -188,19 +191,19 @@ impl Render for SnippetPrompt {
                 }
             });
         let title = match self.fields.is_empty() {
-            true => "Check the snippet",
-            false => "Fill in the snippet",
+            true => tr("Check the snippet"),
+            false => tr("Fill in the snippet"),
         };
         let left_to_shell = (!self.template.left_to_shell.is_empty()).then(|| {
             let forms = self.template.left_to_shell.join(", ");
-            let warning = format!("flint cannot fill in {forms}. If it is empty on the host, the command runs without it.");
+            let warning = trf!("flint cannot fill in {forms}. If it is empty on the host, the command runs without it.", forms = forms);
             controls::status_line(warning, crate::theme::warning())
         });
         v_flex()
             .gap(rems_from_px(10.))
             .child(controls::dialog_title(title))
             .child(controls::status_line(
-                format!("Runs on {}.", self.host),
+                trf!("Runs on {host}.", host = self.host),
                 crate::theme::text_dim(),
             ))
             .children(self.fields.iter().map(|(name, input)| {

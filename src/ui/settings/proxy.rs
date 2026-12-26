@@ -7,6 +7,9 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::dialog_chrome;
 use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{
@@ -116,19 +119,20 @@ impl SettingsView {
         let pass = self.proxy_pass.read(cx).value().to_string();
 
         if name.is_empty() {
-            self.proxy_error = Some("Name is required.".to_string());
+            self.proxy_error = Some(tr("Name is required.").to_string());
             cx.notify();
             return;
         }
         if host.is_empty() {
-            self.proxy_error = Some("Host is required.".to_string());
+            self.proxy_error = Some(tr("Host is required.").to_string());
             cx.notify();
             return;
         }
         let port: u16 = match port_str.parse() {
             Ok(p) if p >= 1 => p,
             _ => {
-                self.proxy_error = Some("Port must be a number between 1 and 65535.".to_string());
+                self.proxy_error =
+                    Some(tr("Port must be a number between 1 and 65535.").to_string());
                 cx.notify();
                 return;
             }
@@ -155,8 +159,8 @@ impl SettingsView {
                 self.mode = SettingsMode::ProxyList;
                 self.proxy_error = None;
             }
-            Some(Err(e)) => self.proxy_error = Some(format!("Failed to save: {e}")),
-            None => self.proxy_error = Some("Vault is locked.".to_string()),
+            Some(Err(e)) => self.proxy_error = Some(trf!("Failed to save: {e}", e = tr_error(&e))),
+            None => self.proxy_error = Some(tr("Vault is locked.").to_string()),
         }
         cx.notify();
     }
@@ -169,10 +173,12 @@ impl SettingsView {
             .and_then(|vm| vm.get_proxy(id).ok())
             .map(|p| p.name.clone())
             .unwrap_or_default();
-        let msg = format!(
+        let question = trf!(
             "Delete proxy \"{name}\"? Hosts routed through it will fall back to a direct \
-             connection. {KEPT_NOTE}"
+             connection.",
+            name = name
         );
+        let msg = format!("{question} {}", tr(KEPT_NOTE));
         let weak = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let (w2, m2) = (weak.clone(), msg.clone());
@@ -180,7 +186,7 @@ impl SettingsView {
                 v_flex()
                     .p(rems_from_px(12.))
                     .gap(rems_from_px(8.))
-                    .child(DialogHeader::new().child(DialogTitle::new().child("Delete proxy")))
+                    .child(DialogHeader::new().child(DialogTitle::new().child(tr("Delete proxy"))))
                     .child(div().text_sm().child(m2))
                     .child(
                         DialogFooter::new().child(
@@ -190,13 +196,13 @@ impl SettingsView {
                                     .child(
                                         Button::new("proxy-del-cancel")
                                             .ghost()
-                                            .child("Cancel")
+                                            .child(tr("Cancel"))
                                             .on_click(|_, window, cx| window.close_dialog(cx)),
                                     )
                                     .child(
                                         Button::new("proxy-del-confirm")
                                             .danger()
-                                            .child("Delete")
+                                            .child(tr("Delete"))
                                             .on_click(move |_, window, cx| {
                                                 w2.update(cx, |this, cx| {
                                                     let result =
@@ -268,25 +274,20 @@ impl SettingsView {
         };
         servers.sort_by_key(|a| a.label.to_lowercase());
 
-        let header = controls::title_row(list_title("Proxies", proxies.len())).child(
-            controls::primary_button("add-proxy-btn", "Add proxy")
+        let header = controls::title_row(list_title(tr("Proxies"), proxies.len())).child(
+            controls::primary_button("add-proxy-btn", tr("Add proxy"))
                 .icon(IconName::Plus)
                 .on_click(cx.listener(|this, _, window, cx| this.enter_add_proxy(window, cx))),
         );
 
         let profile_rows: gpui::AnyElement = if proxies.is_empty() {
-            controls::list_empty("No proxies yet. Add one to route hosts through it.")
-                .mt(rems_from_px(20.))
-                .into_any_element()
+            let text = tr("No proxies yet. Add one to route hosts through it.");
+            group("", vec![controls::list_empty(text).into_any_element()]).into_any_element()
         } else {
-            let count = proxies.len();
             let rows = proxies
                 .iter()
                 .enumerate()
-                .map(|(ix, proxy)| {
-                    self.render_proxy_row(ix, count, proxy, cx)
-                        .into_any_element()
-                })
+                .map(|(ix, proxy)| self.render_proxy_row(ix, proxy, cx).into_any_element())
                 .collect();
             group("", rows).into_any_element()
         };
@@ -306,18 +307,19 @@ impl SettingsView {
     fn render_proxy_row(
         &self,
         ix: usize,
-        count: usize,
         proxy: &ProxyDefSummary,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = proxy.id;
-        let address = format!(
-            "{} \u{b7} {}:{}{}",
+        let mut address = format!(
+            "{} \u{b7} {}:{}",
             proxy.kind.display_label(),
             proxy.host,
-            proxy.port,
-            if proxy.has_auth { " \u{b7} auth" } else { "" }
+            proxy.port
         );
+        if proxy.has_auth {
+            address += &format!(" \u{b7} {}", tr("auth"));
+        }
         let edit = controls::icon_button(
             SharedString::from(format!("proxy-edit-{id}")),
             Icon::empty().path("icons/pen-line.svg"),
@@ -334,7 +336,7 @@ impl SettingsView {
         .on_click(
             cx.listener(move |this, _, window, cx| this.confirm_delete_proxy(id, window, cx)),
         );
-        controls::list_row(("proxy-row", ix), ix == 0, ix + 1 == count, false)
+        controls::list_row(("proxy-row", ix), false)
             .child(controls::list_name(proxy.name.clone()))
             .child(controls::list_mono(address))
             .child(controls::row_actions(false).child(edit).child(delete))
@@ -348,7 +350,7 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let default_choices = std::iter::once(Choice::new(
-            "None",
+            tr("None"),
             routing.default_proxy.is_none(),
             self.routing_setter(|r| r.default_proxy = None, cx),
         ))
@@ -366,8 +368,8 @@ impl SettingsView {
         let mode_control = controls::segmented(
             "proxy-mode",
             vec![
-                (ProxyMode::AllExcept, "All hosts except selected".into()),
-                (ProxyMode::OnlySelected, "Selected hosts only".into()),
+                (ProxyMode::AllExcept, tr("All hosts except selected").into()),
+                (ProxyMode::OnlySelected, tr("Selected hosts only").into()),
             ],
             Some(routing.mode),
             move |mode, _, cx| {
@@ -376,48 +378,42 @@ impl SettingsView {
             },
         );
 
-        let server_rows: gpui::AnyElement = if servers.is_empty() {
-            controls::list_empty("No hosts saved yet").into_any_element()
+        let server_rows = if servers.is_empty() {
+            vec![controls::list_empty(tr("No hosts saved yet")).into_any_element()]
         } else {
-            let count = servers.len();
-            controls::group_body(
-                servers
-                    .iter()
-                    .enumerate()
-                    .map(|(ix, server)| {
-                        self.render_proxy_host_row(ix, count, server, proxies, routing, cx)
-                            .into_any_element()
-                    })
-                    .collect(),
-            )
-            .into_any_element()
+            servers
+                .iter()
+                .enumerate()
+                .map(|(ix, server)| {
+                    self.render_proxy_host_row(ix, server, proxies, routing, cx)
+                        .into_any_element()
+                })
+                .collect()
         };
 
         v_flex()
             .child(group(
-                "Routing",
+                tr("Routing"),
                 vec![
                     row(
-                        "Default proxy",
+                        tr("Default proxy"),
                         None,
                         self.dropdown("proxy-default", default_choices, cx),
                     )
                     .into_any_element(),
-                    row("Use the default proxy for", None, mode_control).into_any_element(),
+                    row(tr("Use the default proxy for"), None, mode_control).into_any_element(),
                 ],
             ))
-            .child(
-                controls::group_label(format!("Hosts \u{b7} {}", servers.len()))
-                    .mt(rems_from_px(20.)),
-            )
-            .child(server_rows)
+            .child(group(
+                trf!("Hosts \u{b7} {count}", count = servers.len()),
+                server_rows,
+            ))
             .into_any_element()
     }
 
     fn render_proxy_host_row(
         &self,
         ix: usize,
-        count: usize,
         server: &ServerEntrySummary,
         proxies: &[ProxyDefSummary],
         routing: &ProxyRouting,
@@ -435,8 +431,8 @@ impl SettingsView {
             ProxyChoice::Default => rule_proxy(id, routing, proxies),
         };
         let badge_text = match effective {
-            Some(p) => format!("via {}", p.name),
-            None => "direct".to_string(),
+            Some(p) => trf!("via {name}", name = p.name),
+            None => tr("direct").to_string(),
         };
 
         // The checkbox only matters while the row follows the rule: an
@@ -460,8 +456,8 @@ impl SettingsView {
             }));
 
         let override_choices = [
-            ("Rule", ProxyChoice::Default),
-            ("Direct", ProxyChoice::Direct),
+            (tr("Rule"), ProxyChoice::Default),
+            (tr("Direct"), ProxyChoice::Direct),
         ]
         .into_iter()
         .map(|(label, value)| (SharedString::from(label), value))
@@ -485,7 +481,7 @@ impl SettingsView {
         } else {
             server.label.clone()
         };
-        controls::list_row(("srv-row", ix), ix == 0, ix + 1 == count, false)
+        controls::list_row(("srv-row", ix), false)
             .child(checkbox)
             .child(controls::list_name(name))
             .child(controls::list_mono(format!(
@@ -493,7 +489,14 @@ impl SettingsView {
                 server.username, server.host
             )))
             .when(is_rule, |el| el.child(controls::list_meta(badge_text)))
-            .child(self.dropdown(format!("proxy-override-{id}"), override_choices, cx))
+            .child(
+                // As wide as most names, so that the texts before it stand in a column.
+                h_flex()
+                    .flex_none()
+                    .min_w(rems_from_px(110.))
+                    .justify_end()
+                    .child(self.dropdown(format!("proxy-override-{id}"), override_choices, cx)),
+            )
     }
 
     /// A dropdown action that changes the proxy routing.
@@ -513,8 +516,8 @@ impl SettingsView {
 
     pub(super) fn render_proxy_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let title = match self.proxy_editor_mode {
-            ProxyEditorMode::Add => "Add proxy",
-            ProxyEditorMode::Edit(_) => "Edit proxy",
+            ProxyEditorMode::Add => tr("Add proxy"),
+            ProxyEditorMode::Edit(_) => tr("Edit proxy"),
         };
         let view = cx.entity().downgrade();
 
@@ -524,13 +527,13 @@ impl SettingsView {
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label("Name", cx))
+                    .child(field_label(tr("Name"), cx))
                     .child(controls::text_field(&self.proxy_name)),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label("Type", cx))
+                    .child(field_label(tr("Type"), cx))
                     .child(h_flex().child(controls::segmented(
                         "proxy-kind",
                         vec![
@@ -554,27 +557,27 @@ impl SettingsView {
                         v_flex()
                             .flex_1()
                             .gap(rems_from_px(6.))
-                            .child(field_label("Host", cx))
+                            .child(field_label(tr("Host"), cx))
                             .child(controls::text_field(&self.proxy_host)),
                     )
                     .child(
                         v_flex()
                             .w(rems_from_px(110.))
                             .gap(rems_from_px(6.))
-                            .child(field_label("Port", cx))
+                            .child(field_label(tr("Port"), cx))
                             .child(controls::text_field(&self.proxy_port)),
                     ),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label("Username (optional)", cx))
+                    .child(field_label(tr("Username (optional)"), cx))
                     .child(controls::text_field(&self.proxy_user)),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label("Password (optional)", cx))
+                    .child(field_label(tr("Password (optional)"), cx))
                     .child(controls::text_field(&self.proxy_pass).mask_toggle()),
             )
             .children(
@@ -583,10 +586,10 @@ impl SettingsView {
                     .map(|msg| controls::error_text(msg.clone(), cx)),
             );
         let footer = controls::dialog_footer(
-            controls::quiet_button("proxy-cancel", "Cancel").on_click(cx.listener(
+            controls::quiet_button("proxy-cancel", tr("Cancel")).on_click(cx.listener(
                 |this, _, window, cx| this.leave_editor_for(window, cx, Self::close_proxy_editor),
             )),
-            controls::primary_button("proxy-save", "Save")
+            controls::primary_button("proxy-save", tr("Save"))
                 .on_click(cx.listener(|this, _, _, cx| this.save_proxy(cx))),
         );
 

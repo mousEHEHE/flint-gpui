@@ -13,12 +13,17 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::ui::dialog_chrome;
 use crate::ui::server_form::read_key_file;
 use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{SshKey, SshKeySummary, VaultError};
+use crate::{trf, trn};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
+#[cfg(unix)]
+use super::common::{findable, wide_row};
 use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
 use crate::ui::controls::{self, group, page_title, row, TabStop as _};
@@ -69,7 +74,7 @@ impl SettingsView {
     fn save_key(&mut self, cx: &mut Context<Self>) {
         let name = self.add_name.read(cx).value().to_string();
         if name.trim().is_empty() {
-            self.add_error = Some("Name is required.".to_string());
+            self.add_error = Some(tr("Name is required.").to_string());
             cx.notify();
             return;
         }
@@ -77,7 +82,7 @@ impl SettingsView {
         let pem = match self.add_pem_source {
             PemSource::File => {
                 let Some(ref path) = self.add_file_path else {
-                    self.add_error = Some("Choose a key file first.".to_string());
+                    self.add_error = Some(tr("Choose a key file first.").to_string());
                     cx.notify();
                     return;
                 };
@@ -93,7 +98,7 @@ impl SettingsView {
             PemSource::Paste => {
                 let pem = self.add_paste.read(cx).value().to_string();
                 if pem.trim().is_empty() {
-                    self.add_error = Some("Paste the PEM key content.".to_string());
+                    self.add_error = Some(tr("Paste the PEM key content.").to_string());
                     cx.notify();
                     return;
                 }
@@ -114,12 +119,13 @@ impl SettingsView {
         match crate::ssh::check_key_passphrase(&pem, passphrase.as_deref()) {
             Some(crate::ssh::KeyIssue::MissingPassphrase) => {
                 self.add_encrypted = true;
-                self.add_error = Some("This key is encrypted. Enter its passphrase.".to_string());
+                self.add_error =
+                    Some(tr("This key is encrypted. Enter its passphrase.").to_string());
                 cx.notify();
                 return;
             }
             Some(crate::ssh::KeyIssue::WrongPassphrase) => {
-                self.add_error = Some("Wrong passphrase for this key.".to_string());
+                self.add_error = Some(tr("Wrong passphrase for this key.").to_string());
                 cx.notify();
                 return;
             }
@@ -137,11 +143,11 @@ impl SettingsView {
                 self.add_error = None;
             }
             Some(Err(VaultError::InvalidKey(msg))) => {
-                self.add_error = Some(format!("Invalid key: {msg}"));
+                self.add_error = Some(trf!("Invalid key: {msg}", msg = tr_error(&msg)));
             }
             Some(Err(e)) => {
                 tracing::error!(?e, "failed to add key");
-                self.add_error = Some(format!("Could not save the key: {e}"));
+                self.add_error = Some(trf!("Could not save the key: {e}", e = tr_error(&e)));
             }
             None => {}
         }
@@ -187,24 +193,28 @@ impl SettingsView {
         let (key_name, usage) = info.unwrap_or_default();
 
         let msg = if usage.is_empty() {
-            format!("Delete key \"{key_name}\"? {KEPT_NOTE}")
+            format!(
+                "{} {}",
+                trf!("Delete key \"{name}\"?", name = key_name),
+                tr(KEPT_NOTE)
+            )
         } else {
             let names: Vec<_> = usage.iter().map(|user| user.label.as_str()).collect();
             let is_single = usage.len() == 1;
-            format!(
-                "Key \"{}\" is used by {} host{}: {}.\n\
-                 {}\n\
-                 {KEPT_NOTE} Delete anyway?",
-                key_name,
+            let used = trn!(
                 usage.len(),
-                if is_single { "" } else { "s" },
-                names.join(", "),
-                if is_single {
-                    "That host won't connect until it gets another key."
-                } else {
-                    "Those hosts won't connect until they get another key."
-                }
-            )
+                "Key \"{name}\" is used by {count} host: {hosts}.",
+                "Key \"{name}\" is used by {count} hosts: {hosts}.",
+                name = key_name,
+                hosts = names.join(", ")
+            );
+            let effect = if is_single {
+                tr("That host won't connect until it gets another key.")
+            } else {
+                tr("Those hosts won't connect until they get another key.")
+            };
+            let kept = tr(KEPT_NOTE);
+            format!("{used}\n{effect}\n{kept} {}", tr("Delete anyway?"))
         };
 
         let weak = cx.weak_entity();
@@ -214,7 +224,7 @@ impl SettingsView {
                 v_flex()
                     .p(rems_from_px(12.))
                     .gap(rems_from_px(8.))
-                    .child(DialogHeader::new().child(DialogTitle::new().child("Delete key")))
+                    .child(DialogHeader::new().child(DialogTitle::new().child(tr("Delete key"))))
                     .child(div().text_sm().child(m2))
                     .child(
                         DialogFooter::new().child(
@@ -224,13 +234,13 @@ impl SettingsView {
                                     .child(
                                         Button::new("del-cancel")
                                             .ghost()
-                                            .child("Cancel")
+                                            .child(tr("Cancel"))
                                             .on_click(|_, window, cx| window.close_dialog(cx)),
                                     )
                                     .child(
                                         Button::new("del-confirm")
                                             .danger()
-                                            .child("Delete")
+                                            .child(tr("Delete"))
                                             .on_click(move |_, window, cx| {
                                                 w2.update(cx, |this, cx| {
                                                     let result =
@@ -271,7 +281,7 @@ impl SettingsView {
                 v_flex()
                     .p(rems_from_px(12.))
                     .gap(rems_from_px(8.))
-                    .child(DialogHeader::new().child(DialogTitle::new().child("Rename key")))
+                    .child(DialogHeader::new().child(DialogTitle::new().child(tr("Rename key"))))
                     .child(controls::text_field(&ri2))
                     .child(
                         DialogFooter::new().child(
@@ -281,13 +291,13 @@ impl SettingsView {
                                     .child(
                                         Button::new("rename-cancel")
                                             .ghost()
-                                            .child("Cancel")
+                                            .child(tr("Cancel"))
                                             .on_click(|_, window, cx| window.close_dialog(cx)),
                                     )
                                     .child(
                                         Button::new("rename-save")
                                             .primary()
-                                            .child("Save")
+                                            .child(tr("Save"))
                                             .on_click(move |_, window, cx| {
                                                 let new_name =
                                                     ri2.read(cx).value().trim().to_string();
@@ -350,34 +360,31 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let head = controls::title_row(list_title("SSH keys", all_keys.len()))
+        let head = controls::title_row(list_title(tr("SSH keys"), all_keys.len()))
             .child(controls::filter_field(&self.key_search, window, cx))
             .child(
-                controls::quiet_button("generate-key-btn", "Generate")
-                    .tooltip("Make a new ed25519 key in the vault")
+                controls::quiet_button("generate-key-btn", tr("Generate"))
+                    .tooltip(tr("Make a new ed25519 key in the vault"))
                     .on_click(cx.listener(|this, _, _, cx| this.generate_key(cx))),
             )
             .child(
-                controls::primary_button("add-key-btn", "Add key")
+                controls::primary_button("add-key-btn", tr("Add key"))
                     .icon(IconName::Plus)
                     .on_click(cx.listener(|this, _, window, cx| this.enter_add_key(window, cx))),
             );
 
         let rows: gpui::AnyElement = if filtered.is_empty() {
             let msg = if all_keys.is_empty() {
-                "No keys yet"
+                tr("No keys yet")
             } else {
-                "No keys match the filter"
+                tr("No keys match the filter")
             };
-            controls::list_empty(msg)
-                .mt(rems_from_px(20.))
-                .into_any_element()
+            group("", vec![controls::list_empty(msg).into_any_element()]).into_any_element()
         } else {
-            let count = filtered.len();
             let rows = filtered
                 .iter()
                 .enumerate()
-                .map(|(ix, key)| self.render_key_row(ix, count, key, cx).into_any_element())
+                .map(|(ix, key)| self.render_key_row(ix, key, cx).into_any_element())
                 .collect();
             group("", rows).into_any_element()
         };
@@ -420,8 +427,10 @@ impl SettingsView {
             .as_deref()
             .is_some_and(|path| ssh_agents::known_name(path).is_none());
 
-        let help = "Signs in with the keys it holds, and is the one agent forwarding uses. \
-                    Only for this computer.";
+        let help = tr(
+            "Signs in with the keys it holds, and is the one agent forwarding uses. \
+                    Only for this computer.",
+        );
         let choice = controls::view_dropdown(
             SSH_AGENT_MENU,
             self.ssh_agent_choices(current.as_deref(), is_other),
@@ -429,14 +438,15 @@ impl SettingsView {
             |this| &mut this.open_dropdown,
             cx,
         );
-        let mut rows = vec![row("SSH agent", Some(help.into()), choice).into_any_element()];
+        let agent = wide_row(controls::row_label(tr("SSH agent")), help, choice);
+        let mut rows = vec![findable(tr("SSH agent"), agent).into_any_element()];
         if is_other {
             let field = div()
                 .w(rems_from_px(controls::CONTROL_WIDTH))
                 .child(controls::text_field(&self.ssh_agent_path));
-            rows.push(row("Socket path", None, field).into_any_element());
+            rows.push(row(tr("Socket path"), None, field).into_any_element());
         }
-        group("Agent", rows)
+        group(tr("Agent"), rows)
     }
 
     #[cfg(unix)]
@@ -459,14 +469,18 @@ impl SettingsView {
                 Preferences::update(cx, |prefs| prefs.ssh_agent = choice);
             }
         };
-        let mut choices = vec![Choice::new("System agent", current.is_none(), pick(None))];
+        let mut choices = vec![Choice::new(
+            tr("System agent"),
+            current.is_none(),
+            pick(None),
+        )];
         for (name, path) in agents {
             let is_current = current == Some(path);
             choices.push(Choice::new(name, is_current, pick(Some(path.to_string()))));
         }
         let input = self.ssh_agent_path.clone();
         choices.push(Choice::new(
-            "Other socket\u{2026}",
+            tr("Other socket\u{2026}"),
             is_other,
             move |window, cx| {
                 let mut typed = input.read(cx).value().trim().to_string();
@@ -484,7 +498,6 @@ impl SettingsView {
     fn render_key_row(
         &self,
         ix: usize,
-        count: usize,
         key: &SshKeySummary,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -496,12 +509,15 @@ impl SettingsView {
             .map(|vm| vm.servers_using_key(id).len())
             .unwrap_or(0);
         let usage = match in_use_count {
-            0 => "unused".to_string(),
-            1 => "1 host".to_string(),
-            n => format!("{n} hosts"),
+            0 => tr("unused").to_string(),
+            n => trn!(n, "{count} host", "{count} hosts"),
         };
-        let meta = format!("{usage} \u{b7} added {}", fmt_relative(key.created_at));
-        controls::list_row(("key-row", ix), ix == 0, ix + 1 == count, false)
+        let meta = trf!(
+            "{usage} \u{b7} added {when}",
+            usage = usage,
+            when = fmt_relative(key.created_at)
+        );
+        controls::list_row(("key-row", ix), false)
             .tab_stop_ring()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -527,8 +543,13 @@ impl SettingsView {
                 controls::page(
                     "key-detail",
                     head,
-                    controls::list_empty("This key is no longer in the vault")
-                        .mt(rems_from_px(20.)),
+                    group(
+                        "",
+                        vec![
+                            controls::list_empty(tr("This key is no longer in the vault"))
+                                .into_any_element(),
+                        ],
+                    ),
                 )
                 .into_any_element()
             }
@@ -602,22 +623,20 @@ impl SettingsView {
                 .child(text)
         };
         let key_rows = vec![
-            row("Type", None, mono_value(key.key_type.clone())).into_any_element(),
-            row("Fingerprint", None, mono_value(key.fingerprint.clone())).into_any_element(),
+            row(tr("Type"), None, mono_value(key.key_type.clone())).into_any_element(),
+            row(tr("Fingerprint"), None, mono_value(key.fingerprint.clone())).into_any_element(),
             row(
-                "Added",
+                tr("Added"),
                 None,
                 controls::list_meta(fmt_relative(key.created_at)),
             )
             .into_any_element(),
         ];
 
-        let in_use_label = format!("In use by \u{b7} {}", in_use.len());
+        let in_use_label = trf!("In use by \u{b7} {count}", count = in_use.len());
         let in_use_section = if in_use.is_empty() {
-            v_flex()
-                .mt(rems_from_px(20.))
-                .child(controls::group_label(in_use_label))
-                .child(controls::list_empty("Not bound to any host yet"))
+            let nobody = controls::list_empty(tr("Not bound to any host yet"));
+            group(in_use_label, vec![nobody.into_any_element()])
         } else {
             let rows = in_use
                 .iter()
@@ -634,16 +653,15 @@ impl SettingsView {
         };
 
         let content = v_flex()
-            .child(group("Key", key_rows))
+            .child(group(tr("Key"), key_rows))
             .child(in_use_section)
             .child(group(
-                "Public key",
+                tr("Public key"),
                 vec![self.render_public_key(&key, cx).into_any_element()],
             ))
             .child(
-                controls::description_text("The private key stays encrypted in the vault.")
-                    .mt(rems_from_px(12.))
-                    .mx(rems_from_px(2.)),
+                controls::description_text(tr("The private key stays encrypted in the vault."))
+                    .mt(rems_from_px(4.)),
             );
         controls::page("key-detail", head, content)
     }
@@ -656,7 +674,7 @@ impl SettingsView {
             format!("{} {}@flint", key.public_line(), key.name)
         };
         let pub_line = SharedString::from(if pub_line_for_copy.is_empty() {
-            "(could not read the key)".to_string()
+            tr("(could not read the key)").to_string()
         } else {
             pub_line_for_copy.clone()
         });
@@ -666,7 +684,7 @@ impl SettingsView {
             .gap(rems_from_px(8.))
             .justify_end()
             .child(
-                controls::quiet_button("pub-copy", "Copy")
+                controls::quiet_button("pub-copy", tr("Copy"))
                     .icon(IconName::Copy)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         if !pub_line_for_copy.is_empty() {
@@ -677,9 +695,11 @@ impl SettingsView {
                     })),
             )
             .child(
-                controls::quiet_button("pub-export-to-host", "Export to host\u{2026}")
+                controls::quiet_button("pub-export-to-host", tr("Export to host\u{2026}"))
                     .icon(Icon::empty().path("icons/key-round.svg"))
-                    .tooltip("Sign in to a host and add this key to its ~/.ssh/authorized_keys")
+                    .tooltip(tr(
+                        "Sign in to a host and add this key to its ~/.ssh/authorized_keys",
+                    ))
                     .disabled(!has_public_key)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(SettingsViewEvent::AddKeyToHost(key_id));
@@ -721,7 +741,7 @@ impl SettingsView {
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
             .map(|s| s.to_string())
-            .unwrap_or_else(|| "No file selected".to_string());
+            .unwrap_or_else(|| tr("No file selected").to_string());
 
         let is_file = self.add_pem_source == PemSource::File;
 
@@ -730,8 +750,8 @@ impl SettingsView {
                 .gap(rems_from_px(8.))
                 .items_center()
                 .child(
-                    controls::quiet_button("choose-file", "Choose file…").on_click(cx.listener(
-                        |_this, _, window, cx| {
+                    controls::quiet_button("choose-file", tr("Choose file…")).on_click(
+                        cx.listener(|_this, _, window, cx| {
                             cx.spawn_in(window, async move |this, cx| {
                                 let handle = rfd::AsyncFileDialog::new().pick_file().await;
                                 let Some(handle) = handle else { return };
@@ -756,8 +776,8 @@ impl SettingsView {
                                 .ok();
                             })
                             .detach();
-                        },
-                    )),
+                        }),
+                    ),
                 )
                 .child(
                     div()
@@ -780,18 +800,18 @@ impl SettingsView {
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label("Name", cx))
+                    .child(field_label(tr("Name"), cx))
                     .child(controls::text_field(&self.add_name)),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label("Key source", cx))
+                    .child(field_label(tr("Key source"), cx))
                     .child(h_flex().child(controls::segmented(
                         "pem-source",
                         vec![
-                            (PemSource::File, "From file".into()),
-                            (PemSource::Paste, "Paste".into()),
+                            (PemSource::File, tr("From file").into()),
+                            (PemSource::Paste, tr("Paste").into()),
                         ],
                         Some(self.add_pem_source),
                         move |source, window, cx| {
@@ -807,7 +827,7 @@ impl SettingsView {
                 el.child(
                     v_flex()
                         .gap(rems_from_px(6.))
-                        .child(field_label("Passphrase (key is encrypted)", cx))
+                        .child(field_label(tr("Passphrase (key is encrypted)"), cx))
                         .child(controls::text_field(&self.add_passphrase).mask_toggle()),
                 )
             })
@@ -822,9 +842,9 @@ impl SettingsView {
             cx.notify();
         };
         let footer = controls::dialog_footer(
-            controls::quiet_button("add-key-cancel", "Cancel")
+            controls::quiet_button("add-key-cancel", tr("Cancel"))
                 .on_click(cx.listener(move |this, _, _, cx| back(this, cx))),
-            controls::primary_button("add-key-save", "Save key")
+            controls::primary_button("add-key-save", tr("Save key"))
                 .on_click(cx.listener(|this, _, _, cx| this.save_key(cx))),
         );
         let head = controls::title_row(
@@ -836,7 +856,7 @@ impl SettingsView {
                     cx.listener(move |this, _, _, cx| back(this, cx)),
                     cx,
                 ))
-                .child(page_title("Add key")),
+                .child(page_title(tr("Add key"))),
         );
         controls::page(
             "add-key-form",

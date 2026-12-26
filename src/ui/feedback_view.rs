@@ -12,7 +12,10 @@ use gpui_component::{
 
 use crate::account::api::FeedbackKind;
 use crate::account::{Api, ApiError};
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::theme;
+use crate::trf;
 use crate::ui::VaultState;
 use crate::ui::{controls, rems_from_px};
 
@@ -79,13 +82,14 @@ impl FeedbackView {
         };
         let text = self.message.read(cx).value().trim().to_string();
         if text.is_empty() {
-            self.status = Status::Failed("Write a message first.".into());
+            self.status = Status::Failed(tr("Write a message first.").into());
             cx.notify();
             return;
         }
         if text.chars().count() > MAX_MESSAGE_CHARS {
-            self.status = Status::Failed(format!(
-                "The message is too long. Keep it under {MAX_MESSAGE_CHARS} characters."
+            self.status = Status::Failed(trf!(
+                "The message is too long. Keep it under {MAX_MESSAGE_CHARS} characters.",
+                MAX_MESSAGE_CHARS = MAX_MESSAGE_CHARS
             ));
             cx.notify();
             return;
@@ -125,9 +129,9 @@ fn kind_switch(selected: FeedbackKind, cx: &mut Context<FeedbackView>) -> impl I
     controls::segmented(
         "feedback-kind",
         vec![
-            (FeedbackKind::Bug, "Bug".into()),
-            (FeedbackKind::Idea, "Idea".into()),
-            (FeedbackKind::Other, "Other".into()),
+            (FeedbackKind::Bug, tr("Bug").into()),
+            (FeedbackKind::Idea, tr("Idea").into()),
+            (FeedbackKind::Other, tr("Other").into()),
         ],
         Some(selected),
         move |kind, window, cx| {
@@ -146,19 +150,19 @@ fn kind_switch(selected: FeedbackKind, cx: &mut Context<FeedbackView>) -> impl I
 /// What to write differs by kind, so the empty field asks for the right thing.
 fn placeholder(kind: FeedbackKind) -> &'static str {
     match kind {
-        FeedbackKind::Bug => "What happened, and what did you expect instead?",
-        FeedbackKind::Idea => "What would you like flint to do?",
-        FeedbackKind::Other => "What is on your mind?",
+        FeedbackKind::Bug => tr("What happened, and what did you expect instead?"),
+        FeedbackKind::Idea => tr("What would you like flint to do?"),
+        FeedbackKind::Other => tr("What is on your mind?"),
     }
 }
 
 fn send_problem(error: &ApiError) -> String {
     match error.code() {
-        Some("rate_limited") => "That is a lot of messages. Try again in an hour.".into(),
+        Some("rate_limited") => tr("That is a lot of messages. Try again in an hour.").into(),
         Some("unauthorized") => {
-            "This device was signed out of sync. Sign in again under Settings, Sync.".into()
+            tr("This device was signed out of sync. Sign in again under Settings, Sync.").into()
         }
-        _ => format!("The message was not sent: {error}"),
+        _ => trf!("The message was not sent: {error}", error = tr_error(error)),
     }
 }
 
@@ -180,29 +184,29 @@ impl Render for FeedbackView {
                     cx.stop_propagation();
                 }
             }))
-            .child(controls::dialog_title("Write to the developer"));
+            .child(controls::dialog_title(tr("Write to the developer")));
 
         if self.session_token(cx).is_none() {
             return body
                 .child(controls::status_line(
-                    "Messages are sent from your sync account. Sign in under Settings, Sync first.",
+                    tr("Messages are sent from your sync account. Sign in under Settings, Sync first."),
                     theme::muted_gray(),
                 ))
-                .child(controls::dialog_footer(div(), close("Close", cx)));
+                .child(controls::dialog_footer(div(), close(tr("Close"), cx)));
         }
         if matches!(self.status, Status::Sent) {
             return body
-                .child(controls::status_line("Sent. Thank you.", success))
-                .child(controls::dialog_footer(div(), close("Close", cx)));
+                .child(controls::status_line(tr("Sent. Thank you."), success))
+                .child(controls::dialog_footer(div(), close(tr("Close"), cx)));
         }
 
         let is_sending = matches!(self.status, Status::Sending);
 
         let note = match &self.status {
             Status::Failed(problem) => controls::status_line(problem.clone(), danger),
-            _ => controls::description_text(
+            _ => controls::description_text(tr(
                 "Sent with your GitHub login, the app version and your OS.",
-            ),
+            )),
         };
         let send_keys = if cfg!(target_os = "macos") {
             "\u{2318}\u{21b5}"
@@ -222,7 +226,7 @@ impl Render for FeedbackView {
                     .child(note),
             )
             .child(controls::dialog_footer(
-                close("Cancel", cx).disabled(is_sending),
+                close(tr("Cancel"), cx).disabled(is_sending),
                 Button::new("feedback-send")
                     .small()
                     .primary()
@@ -230,7 +234,7 @@ impl Render for FeedbackView {
                     .child(
                         h_flex()
                             .gap(rems_from_px(6.))
-                            .child("Send")
+                            .child(tr("Send"))
                             .child(div().opacity(0.6).child(send_keys)),
                     )
                     .loading(is_sending)

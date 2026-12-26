@@ -2,7 +2,7 @@
 
 use gpui::prelude::*;
 use gpui::{AnyElement, Context, Hsla, Pixels, Point, SharedString, Window};
-use gpui_component::{h_flex, spinner::Spinner, tooltip::Tooltip, ActiveTheme as _, Sizable as _};
+use gpui_component::{h_flex, spinner::Spinner, ActiveTheme as _, Sizable as _};
 
 use super::{
     filter_note, group_title, hover_button, row_text, status_dot, Action, ServerTools, Target,
@@ -10,7 +10,9 @@ use super::{
 };
 use crate::host_tools::matches_filter;
 use crate::host_tools::services::{self, Service, ServiceAction, ServiceGroup};
+use crate::i18n::tr;
 use crate::theme;
+use crate::trf;
 use crate::ui::confirm_dialog::Question;
 use crate::ui::context_menu::ContextMenuItem;
 use crate::ui::{controls, rems_from_px};
@@ -44,7 +46,7 @@ impl ServerTools {
         let mut children = Vec::new();
         children.extend(self.render_log_buttons(cx));
         children.push(filter.into_any_element());
-        children.extend(self.render_listing(listing, "No services here.", rows, cx));
+        children.extend(self.render_listing(listing, tr("No services here."), rows, cx));
         children
     }
 
@@ -65,12 +67,12 @@ impl ServerTools {
             .gap(rems_from_px(6.))
             .child(button(
                 "server-system-log",
-                "System log",
+                tr("System log"),
                 services::SYSTEM_LOG_COMMAND,
             ))
             .child(button(
                 "server-errors",
-                "Errors since boot",
+                tr("Errors since boot"),
                 services::ERRORS_COMMAND,
             ));
         self.has_journal().then(|| buttons.into_any_element())
@@ -86,8 +88,8 @@ impl ServerTools {
             None => service.details(),
         };
         let boot = match service.starts_at_boot {
-            Some(true) => "\nStarts at boot",
-            Some(false) => "\nDoes not start at boot",
+            Some(true) => tr("\nStarts at boot"),
+            Some(false) => tr("\nDoes not start at boot"),
             None => "",
         };
         let tooltip: SharedString = format!("{name}\n{details}{boot}").into();
@@ -97,14 +99,14 @@ impl ServerTools {
             .child(
                 row_text(name, None, details, theme::text_dim(), cx)
                     .id("text")
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
+                    .tooltip(controls::long_tooltip(tooltip)),
             )
             .map(|row| match busy {
                 Some(_) => row.child(Spinner::new().small().color(theme::text_dim())),
                 None => row
                     .children(self.has_journal().then(|| {
                         let service = service.clone();
-                        let tip = "Follow the logs";
+                        let tip = tr("Follow the logs");
                         hover_button("logs", "icons/file-text.svg", tip, group.clone(), cx)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.open_service_logs(&service, cx)
@@ -126,7 +128,7 @@ impl ServerTools {
             items.push(
                 self.menu_item(
                     "service-logs",
-                    "Follow logs",
+                    tr("Follow logs"),
                     service,
                     cx,
                     |this, it, _, cx| this.open_service_logs(it, cx),
@@ -155,14 +157,14 @@ impl ServerTools {
         if items.is_empty() {
             items.push(ContextMenuItem::header(
                 "service-nothing",
-                "Nothing to do here",
+                tr("Nothing to do here"),
             ));
         }
         self.render_menu("server-service-menu", position, items, cx)
     }
 
     fn open_service_logs(&self, service: &Service, cx: &mut Context<Self>) {
-        let label = format!("{} logs", service.name.label());
+        let label = trf!("{name} logs", name = service.name.label());
         self.open_terminal(&service.name.logs_command(), label, cx);
     }
 
@@ -177,30 +179,30 @@ impl ServerTools {
         let request = Action::Service(service.name.clone(), action);
         let (title, message, confirm_label) = match action {
             ServiceAction::Start if service.name.takes_the_host_down() => (
-                format!("Start {name}?"),
-                "It shuts down, restarts or suspends the host, or stops most of what runs on it.",
-                "Start",
+                trf!("Start {name}?", name = name),
+                tr("It shuts down, restarts or suspends the host, or stops most of what runs on it."),
+                tr("Start"),
             ),
             ServiceAction::Start | ServiceAction::Enable => return self.run_action(request, cx),
             ServiceAction::Restart => (
-                format!("Restart {name}?"),
-                "It stops and starts again.",
-                "Restart",
+                trf!("Restart {name}?", name = name),
+                tr("It stops and starts again."),
+                tr("Restart"),
             ),
             ServiceAction::Stop => (
-                format!("Stop {name}?"),
-                "It stays stopped until something starts it again.",
-                "Stop",
+                trf!("Stop {name}?", name = name),
+                tr("It stays stopped until something starts it again."),
+                tr("Stop"),
             ),
             ServiceAction::Disable => (
-                format!("Don't start {name} at boot?"),
-                "It goes on running now, but does not start with the host.",
-                "Don't start",
+                trf!("Don't start {name} at boot?", name = name),
+                tr("It goes on running now, but does not start with the host."),
+                tr("Don't start"),
             ),
         };
         let is_connection = service.name.carries_the_connection();
         let warning = if is_connection {
-            " You may lose access to this host."
+            tr(" You may lose access to this host.")
         } else {
             ""
         };
@@ -218,13 +220,17 @@ impl ServerTools {
 
 fn menu_words(action: ServiceAction) -> (&'static str, &'static str, &'static str) {
     match action {
-        ServiceAction::Start => ("service-start", "Start", "icons/play.svg"),
-        ServiceAction::Restart => ("service-restart", "Restart\u{2026}", "icons/rotate-cw.svg"),
-        ServiceAction::Stop => ("service-stop", "Stop\u{2026}", "icons/square.svg"),
-        ServiceAction::Enable => ("service-enable", "Start at boot", "icons/power.svg"),
+        ServiceAction::Start => ("service-start", tr("Start"), "icons/play.svg"),
+        ServiceAction::Restart => (
+            "service-restart",
+            tr("Restart\u{2026}"),
+            "icons/rotate-cw.svg",
+        ),
+        ServiceAction::Stop => ("service-stop", tr("Stop\u{2026}"), "icons/square.svg"),
+        ServiceAction::Enable => ("service-enable", tr("Start at boot"), "icons/power.svg"),
         ServiceAction::Disable => (
             "service-disable",
-            "Don't start at boot\u{2026}",
+            tr("Don't start at boot\u{2026}"),
             "icons/power-off.svg",
         ),
     }

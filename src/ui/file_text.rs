@@ -6,6 +6,8 @@ use std::io::Write as _;
 use std::path::Path;
 use std::time::SystemTime;
 
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::file_preview::MAX_LINE_CHARS;
 
 pub const EDIT_MAX_BYTES: u64 = 2 * 1024 * 1024;
@@ -45,12 +47,17 @@ pub enum NotEditable {
 impl NotEditable {
     pub fn message(self, name: &str) -> String {
         let reason = match self {
-            Self::Binary => "is not a text file".to_string(),
-            Self::NotUtf8 => "is not UTF-8 text".to_string(),
-            Self::TooLarge => "is larger than 2 MB".to_string(),
-            Self::LongLine => format!("has a line longer than {MAX_LINE_CHARS} characters"),
+            Self::Binary => trf!("{name} is not a text file.", name = name),
+            Self::NotUtf8 => trf!("{name} is not UTF-8 text.", name = name),
+            Self::TooLarge => trf!("{name} is larger than 2 MB.", name = name),
+            Self::LongLine => trf!(
+                "{name} has a line longer than {count} characters.",
+                name = name,
+                count = MAX_LINE_CHARS
+            ),
         };
-        format!("{name} {reason}. Use \u{201C}Open\u{201D} to edit it in an app on this computer.")
+        let hint = tr("Use \u{201C}Open\u{201D} to edit it in an app on this computer.");
+        format!("{reason} {hint}")
     }
 }
 

@@ -2,7 +2,7 @@
 //! that theme's own colours, and the cards to pick a theme by it.
 
 use gpui::prelude::*;
-use gpui::{div, App, Div, ElementId, Hsla, Rems, SharedString, Stateful, Window};
+use gpui::{div, App, Div, Hsla, Rems, SharedString, Stateful, Window};
 use gpui_component::{h_flex, v_flex};
 
 use crate::theme::ThemePreview;
@@ -13,11 +13,12 @@ const DRAWN_WIDTH: f32 = 190.;
 const HEIGHT_RATIO: f32 = 0.625;
 /// Theme radii are for real controls, about this much larger than the drawn ones.
 const RADIUS_SCALE: f32 = 0.4;
-/// Three cards fit a settings page.
-const CARD_PICTURE_WIDTH: f32 = 182.;
-/// The picture, then the paddings and borders on both sides.
-const CARD_WIDTH: f32 = CARD_PICTURE_WIDTH + 2. * (2. + 1.5 + 1. + 1.);
-const CARD_GAP: f32 = 12.;
+/// The size of a card on the first-run screen.
+pub const CARD_PICTURE_WIDTH: f32 = 182.;
+pub const CARD_GAP: f32 = 20.;
+/// The ring of the chosen card, then the one that shows the keyboard focus.
+const RING: f32 = 2.;
+const CARD_EDGE: f32 = RING + 2.;
 
 /// A theme and the scale its picture is drawn at.
 struct Pen<'a> {
@@ -218,49 +219,28 @@ pub fn miniature(theme: &ThemePreview, width: f32) -> Div {
         )
 }
 
-/// The left half of `left` next to the right half of `right`.
-pub fn split_miniature(left: &ThemePreview, right: &ThemePreview, width: f32) -> Div {
-    let half = || {
-        div()
-            .relative()
-            .w(rems_from_px(width / 2.))
-            .h_full()
-            .overflow_hidden()
-    };
-    h_flex()
-        .h(rems_from_px(width * HEIGHT_RATIO))
-        .child(half().child(miniature(left, width).absolute().top_0().left_0()))
-        .child(half().child(miniature(right, width).absolute().top_0().right_0()))
-}
-
 /// A picture with its name under it, to pick by a click or the keyboard.
-pub fn card(
-    id: impl Into<ElementId>,
-    picture: impl IntoElement,
-    label: impl Into<SharedString>,
-    is_current: bool,
-) -> Stateful<Div> {
-    let id = id.into();
-    let group = SharedString::from(id.to_string());
-    let radius = crate::theme::control_radius() + 2.;
+fn card(theme: &ThemePreview, picture_width: f32, is_current: bool) -> Stateful<Div> {
+    let id = SharedString::from(format!("theme-card-{}", theme.id));
+    // The rings follow the corners of the picture, which each theme rounds its own way.
+    let picture_radius = theme.radius_control * picture_width / DRAWN_WIDTH;
     let frame = div()
-        .p(rems_from_px(2.))
-        .rounded(rems_from_px(radius))
-        .border(rems_from_px(1.5))
+        .rounded(rems_from_px(picture_radius + RING))
+        .border(rems_from_px(RING))
         .map(|el| {
             if is_current {
                 el.border_color(crate::theme::accent())
             } else {
                 el.border_color(gpui::transparent_black())
-                    .group_hover(group.clone(), |s| {
-                        s.border_color(crate::theme::float_border())
-                    })
+                    .group_hover(id.clone(), |s| s.border_color(crate::theme::float_border()))
             }
         })
-        .child(picture);
+        // A cell of a grid may be narrower than the picture.
+        .max_w_full()
+        .child(miniature(theme, picture_width).max_w_full());
     v_flex()
-        .id(id)
-        .group(group)
+        .id(id.clone())
+        .group(id)
         .focusable()
         .tab_stop(true)
         // A click leaves the focus where it was, so Enter still presses Continue.
@@ -269,10 +249,10 @@ pub fn card(
         })
         .flex_none()
         .items_center()
-        .gap(rems_from_px(6.))
+        .gap(rems_from_px(5.))
         .p(rems_from_px(1.))
         .pb(rems_from_px(4.))
-        .rounded(rems_from_px(radius + 2.))
+        .rounded(rems_from_px(picture_radius + CARD_EDGE))
         .border(rems_from_px(1.))
         .border_color(gpui::transparent_black())
         .focus_visible(|s| s.border_color(crate::theme::focus_ring()))
@@ -285,41 +265,41 @@ pub fn card(
         })
         .hover(|s| s.text_color(crate::theme::text()))
         .child(frame)
-        .child(label.into())
+        .child(theme.name.clone())
 }
 
-/// The width a grid of `columns` takes, with a pixel to spare so that rounding
-/// never wraps the last card.
+/// The width a first-run grid of `columns` takes.
 pub fn grid_width(columns: f32) -> f32 {
-    columns * (CARD_WIDTH + CARD_GAP) - CARD_GAP + 1.
+    columns * (CARD_PICTURE_WIDTH + CARD_GAP) - CARD_GAP
 }
 
 /// How many columns, up to `max`, fit in `width`.
 pub fn columns_that_fit(width: f32, max: f32) -> f32 {
-    ((width + CARD_GAP) / (CARD_WIDTH + CARD_GAP))
+    ((width + CARD_GAP) / (CARD_PICTURE_WIDTH + CARD_GAP))
         .floor()
         .clamp(1., max)
 }
 
-/// Theme cards in as many columns as fit. `on_pick` gets the theme's id.
+/// Theme cards in as many columns as fit, with `gap` between two pictures. The outer pictures
+/// touch the edges of the grid, only their rings reach past it. `on_pick` gets the theme's id.
 pub fn grid(
     themes: &[&ThemePreview],
     current_id: &str,
+    picture_width: f32,
+    gap: f32,
     on_pick: impl Fn(&str, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
     h_flex()
         .flex_wrap()
-        .gap_x(rems_from_px(CARD_GAP))
+        .ml(rems_from_px(-CARD_EDGE))
+        // A pixel more, so that rounding never wraps the last card.
+        .mr(rems_from_px(-CARD_EDGE - 1.))
+        .gap_x(rems_from_px(gap - 2. * CARD_EDGE))
         .gap_y(rems_from_px(8.))
         .children(themes.iter().map(|theme| {
             let id = theme.id.clone();
             let on_pick = on_pick.clone();
-            card(
-                SharedString::from(format!("theme-card-{id}")),
-                miniature(theme, CARD_PICTURE_WIDTH),
-                theme.name.clone(),
-                id == current_id,
-            )
-            .on_click(move |_, window, cx| on_pick(&id, window, cx))
+            card(theme, picture_width, id == current_id)
+                .on_click(move |_, window, cx| on_pick(&id, window, cx))
         }))
 }

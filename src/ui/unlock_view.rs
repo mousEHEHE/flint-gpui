@@ -9,8 +9,11 @@ use gpui_component::{
 use secrecy::SecretString;
 use zeroize::Zeroizing;
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::preferences::{Preferences, RememberUnlock};
 use crate::touch_id::{self, TouchIdError, METHOD_NAME};
+use crate::trf;
 use crate::ui::rems_from_px;
 use crate::ui::{controls, lock_screen, VaultState};
 
@@ -36,10 +39,10 @@ enum RecoveryProblem {
 impl RecoveryProblem {
     fn message(self) -> &'static str {
         match self {
-            Self::WordCount => "Enter all 24 words of the recovery phrase.",
-            Self::EmptyPassword => "Choose a new password.",
-            Self::EmptyConfirmation => "Type the new password again to confirm it.",
-            Self::PasswordMismatch => "Passwords do not match.",
+            Self::WordCount => tr("Enter all 24 words of the recovery phrase."),
+            Self::EmptyPassword => tr("Choose a new password."),
+            Self::EmptyConfirmation => tr("Type the new password again to confirm it."),
+            Self::PasswordMismatch => tr("Passwords do not match."),
         }
     }
 }
@@ -113,27 +116,30 @@ impl UnlockView {
     ) -> Self {
         let password = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Master password")
+                .placeholder(tr("Master password"))
                 .masked(true)
         });
         let phrase_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
-                .placeholder("Recovery phrase")
+                .placeholder(tr("Recovery phrase"))
         });
         let new_password = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("New password")
+                .placeholder(tr("New password"))
                 .masked(true)
         });
         let confirm_password = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Confirm new password")
+                .placeholder(tr("Confirm new password"))
                 .masked(true)
         });
 
         let delete_word = cx.new(|cx| {
-            InputState::new(window, cx).placeholder(format!("Type {DELETE_WORD} to confirm"))
+            InputState::new(window, cx).placeholder(trf!(
+                "Type {DELETE_WORD} to confirm",
+                DELETE_WORD = DELETE_WORD
+            ))
         });
 
         cx.subscribe_in(
@@ -305,7 +311,7 @@ impl UnlockView {
         self.is_password_wrong = false;
 
         if pw.is_empty() {
-            self.error = Some("Password cannot be empty.".into());
+            self.error = Some(tr("Password cannot be empty.").into());
             cx.notify();
             return;
         }
@@ -352,7 +358,7 @@ impl UnlockView {
                 Err(e) => {
                     tracing::error!(?e, "vault unlock failed");
                     this.step = Step::PasswordForm;
-                    this.error = Some(format!("Failed to open vault: {e}"));
+                    this.error = Some(trf!("Failed to open vault: {e}", e = tr_error(&e)));
                     cx.notify();
                 }
             })
@@ -391,14 +397,19 @@ impl UnlockView {
                     Err(TouchIdError::Stale) => {
                         tracing::warn!("the {METHOD_NAME} key no longer opens the vault");
                         touch_id::delete_key();
-                        Some(format!(
+                        Some(trf!(
                             "{METHOD_NAME} no longer opens the vault. Unlock with the password \
-                             to set it up again."
+                             to set it up again.",
+                            METHOD_NAME = METHOD_NAME
                         ))
                     }
                     Err(e) => {
                         tracing::error!(?e, "{METHOD_NAME} unlock failed");
-                        Some(format!("{METHOD_NAME} failed: {e}"))
+                        Some(trf!(
+                            "{METHOD_NAME} failed: {e}",
+                            METHOD_NAME = METHOD_NAME,
+                            e = tr_error(&e)
+                        ))
                     }
                 };
                 this.step = Step::PasswordForm;
@@ -451,18 +462,19 @@ impl UnlockView {
         let normalized =
             Zeroizing::new(phrase_text.split_whitespace().collect::<Vec<_>>().join(" "));
 
-        let phrase = match crate::vault::RecoveryPhrase::from_words(&normalized) {
-            Ok(p) => p,
-            Err(_) => {
-                self.error = Some(
-                    "This is not a valid recovery phrase. Check the spelling and order of the \
-                     words."
+        let phrase =
+            match crate::vault::RecoveryPhrase::from_words(&normalized) {
+                Ok(p) => p,
+                Err(_) => {
+                    self.error = Some(
+                    tr("This is not a valid recovery phrase. Check the spelling and order of the \
+                     words.")
                         .into(),
                 );
-                cx.notify();
-                return;
-            }
-        };
+                    cx.notify();
+                    return;
+                }
+            };
 
         self.step = Step::RecoveryWorking;
         self.error = None;
@@ -502,14 +514,14 @@ impl UnlockView {
                 Err(crate::vault::VaultError::InvalidRecoveryPhrase) => {
                     this.step = Step::RecoveryForm;
                     this.error = Some(
-                        "Recovery phrase is incorrect. Check the words and their order.".into(),
+                        tr("Recovery phrase is incorrect. Check the words and their order.").into(),
                     );
                     cx.notify();
                 }
                 Err(e) => {
                     tracing::error!(?e, "vault recovery failed");
                     this.step = Step::RecoveryForm;
-                    this.error = Some(format!("Recovery failed: {e}"));
+                    this.error = Some(trf!("Recovery failed: {e}", e = tr_error(&e)));
                     cx.notify();
                 }
             })
@@ -541,7 +553,7 @@ impl UnlockView {
         }
         // On success `RootView` clears this view and shows the create screen.
         if let Err(e) = crate::ui::root_view::delete_vault(&self.vault_state, cx) {
-            self.error = Some(format!("The vault was not deleted: {e}"));
+            self.error = Some(trf!("The vault was not deleted: {e}", e = tr_error(&e)));
             cx.notify();
         }
     }
@@ -562,7 +574,7 @@ impl UnlockView {
         let is_ready = !self.password.read(cx).value().is_empty();
         let danger = cx.theme().danger;
         lock_screen::column()
-            .child(lock_screen::header("Welcome back", None, cx))
+            .child(lock_screen::header(tr("Welcome back"), None, cx))
             .child(
                 h_flex()
                     .gap(rems_from_px(6.))
@@ -575,7 +587,7 @@ impl UnlockView {
                     .when(can_use_touch_id, |el| {
                         el.child(
                             touch_id_button()
-                                .tooltip(format!("Unlock with {METHOD_NAME}"))
+                                .tooltip(trf!("Unlock with {METHOD_NAME}", METHOD_NAME = METHOD_NAME))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.unlock_with_touch_id(window, cx)
                                 })),
@@ -590,9 +602,9 @@ impl UnlockView {
                                     button.text_color(crate::theme::accent())
                                 })
                                 .tooltip(if self.is_touch_id_wanted {
-                                    format!("{METHOD_NAME} will open the vault next time. Click to cancel.")
+                                    trf!("{METHOD_NAME} will open the vault next time. Click to cancel.", METHOD_NAME = METHOD_NAME)
                                 } else {
-                                    format!("Open the vault with {METHOD_NAME} next time")
+                                    trf!("Open the vault with {METHOD_NAME} next time", METHOD_NAME = METHOD_NAME)
                                 })
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.is_touch_id_wanted = !this.is_touch_id_wanted;
@@ -604,7 +616,7 @@ impl UnlockView {
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(
                 lock_screen::submit_button("unlock-vault", is_ready)
-                    .child(lock_screen::enter_label("Unlock"))
+                    .child(lock_screen::enter_label(tr("Unlock")))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if matches!(this.step, Step::PasswordForm) {
                             this.submit_password(window, cx);
@@ -618,24 +630,23 @@ impl UnlockView {
         let links = match self.step {
             Step::PasswordForm => vec![lock_screen::footer_link(
                 "to-recovery",
-                "Forgot password?",
-                "Use recovery phrase",
+                tr("Forgot password?"),
+                tr("Use recovery phrase"),
             )
             .on_click(cx.listener(|this, _, window, cx| this.show_recovery_form(window, cx)))],
             Step::RecoveryForm => vec![
-                lock_screen::footer_link("back-to-pw", "Back to", "password unlock").on_click(
-                    cx.listener(|this, _, window, cx| {
+                lock_screen::footer_link("back-to-pw", tr("Back to"), tr("password unlock"))
+                    .on_click(cx.listener(|this, _, window, cx| {
                         this.step = Step::PasswordForm;
                         this.error = None;
                         this.password
                             .update(cx, |state, cx| state.focus(window, cx));
                         cx.notify();
-                    }),
-                ),
+                    })),
                 lock_screen::footer_link(
                     "to-delete-vault",
-                    "Lost the recovery phrase too?",
-                    "Delete this vault",
+                    tr("Lost the recovery phrase too?"),
+                    tr("Delete this vault"),
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.step = Step::DeleteForm;
@@ -645,19 +656,21 @@ impl UnlockView {
                     cx.notify();
                 })),
             ],
-            Step::DeleteForm => vec![
-                lock_screen::footer_link("delete-vault-cancel", "", "Cancel").on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.step = Step::RecoveryForm;
-                        this.error = None;
-                        this.delete_word
-                            .update(cx, |state, cx| state.set_value("", window, cx));
-                        this.phrase_input
-                            .update(cx, |state, cx| state.focus(window, cx));
-                        cx.notify();
-                    }),
-                ),
-            ],
+            Step::DeleteForm => {
+                vec![
+                    lock_screen::footer_link("delete-vault-cancel", "", tr("Cancel")).on_click(
+                        cx.listener(|this, _, window, cx| {
+                            this.step = Step::RecoveryForm;
+                            this.error = None;
+                            this.delete_word
+                                .update(cx, |state, cx| state.set_value("", window, cx));
+                            this.phrase_input
+                                .update(cx, |state, cx| state.focus(window, cx));
+                            cx.notify();
+                        }),
+                    ),
+                ]
+            }
             _ => return None,
         };
         Some(lock_screen::footer(links))
@@ -684,8 +697,10 @@ impl UnlockView {
 
         lock_screen::column()
             .child(lock_screen::header(
-                "Recover vault",
-                Some("Enter your 24-word recovery phrase and choose a new password."),
+                tr("Recover vault"),
+                Some(tr(
+                    "Enter your 24-word recovery phrase and choose a new password.",
+                )),
                 cx,
             ))
             .child(
@@ -700,7 +715,11 @@ impl UnlockView {
                     ),
             )
             .child(lock_screen::note(
-                format!("{word_count} / {RECOVERY_WORD_COUNT} words"),
+                trf!(
+                    "{word_count} / {RECOVERY_WORD_COUNT} words",
+                    word_count = word_count,
+                    RECOVERY_WORD_COUNT = RECOVERY_WORD_COUNT
+                ),
                 word_count_color,
             ))
             .child(lock_screen::field(&self.new_password, true, window, cx))
@@ -709,7 +728,7 @@ impl UnlockView {
             .children(hint.map(|hint| lock_screen::note(hint, theme.muted_foreground)))
             .child(
                 lock_screen::submit_button("recover", is_ready)
-                    .child(lock_screen::enter_label("Recover"))
+                    .child(lock_screen::enter_label(tr("Recover")))
                     .disabled(problem.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.submit_recovery(cx))),
             )
@@ -722,18 +741,20 @@ impl UnlockView {
 
         lock_screen::column()
             .child(lock_screen::header(
-                "Delete vault",
-                Some(
+                tr("Delete vault"),
+                Some(tr(
                     "Without the password or the recovery phrase this vault cannot be opened. \
                      Deleting it removes its hosts, keys and snippets from this device and \
                      closes open sessions.",
-                ),
+                )),
                 cx,
             ))
             .child(lock_screen::note(
-                "Synced data stays in your account. To get it back, create a new vault with \
+                tr(
+                    "Synced data stays in your account. To get it back, create a new vault with \
                  the same password and sign in to sync. The recovery phrase only opens this \
                  vault file, so it is of no use once the vault is deleted.",
+                ),
                 muted,
             ))
             .child(lock_screen::field(&self.delete_word, false, window, cx))
@@ -744,7 +765,7 @@ impl UnlockView {
                     .danger()
                     .w_full()
                     .h(controls::button_height())
-                    .child("Delete vault")
+                    .child(tr("Delete vault"))
                     .disabled(!is_confirmed)
                     .on_click(cx.listener(|this, _, _, cx| this.delete_vault(cx))),
             )
@@ -757,13 +778,17 @@ impl Render for UnlockView {
         let footer = self.footer(cx);
         let content = match self.step {
             Step::PasswordForm => self.render_password_form(window, cx),
-            Step::PasswordWorking => lock_screen::working("Unlocking\u{2026}", cx),
-            Step::TouchIdWorking => {
-                lock_screen::working(format!("Waiting for {METHOD_NAME}\u{2026}"), cx)
-            }
-            Step::RememberedWorking => lock_screen::working("Unlocking\u{2026}", cx),
+            Step::PasswordWorking => lock_screen::working(tr("Unlocking\u{2026}"), cx),
+            Step::TouchIdWorking => lock_screen::working(
+                trf!(
+                    "Waiting for {METHOD_NAME}\u{2026}",
+                    METHOD_NAME = METHOD_NAME
+                ),
+                cx,
+            ),
+            Step::RememberedWorking => lock_screen::working(tr("Unlocking\u{2026}"), cx),
             Step::RecoveryForm => self.render_recovery_form(window, cx),
-            Step::RecoveryWorking => lock_screen::working("Recovering\u{2026}", cx),
+            Step::RecoveryWorking => lock_screen::working(tr("Recovering\u{2026}"), cx),
             Step::DeleteForm => self.render_delete_form(window, cx),
         };
 

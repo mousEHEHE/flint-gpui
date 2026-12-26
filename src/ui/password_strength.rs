@@ -4,6 +4,7 @@ use gpui::prelude::*;
 use gpui::{div, relative, App, Div};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _};
 
+use crate::i18n::tr;
 use crate::ui::{lock_screen, rems_from_px};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -68,14 +69,14 @@ pub fn strength_meter(password: &str, cx: &App) -> Div {
         .gap(rems_from_px(2.));
     let Some(strength) = password_strength(password) else {
         return meter.child(lock_screen::note(
-            "Any password works. A few random words are best.",
+            tr("Any password works. A few random words are best."),
             theme.muted_foreground,
         ));
     };
     let (word, color, filled) = match strength {
-        Strength::Weak => ("Weak", theme.warning, 1. / 3.),
-        Strength::Fair => ("Fair", theme.warning, 2. / 3.),
-        Strength::Strong => ("Strong", theme.success, 1.),
+        Strength::Weak => (tr("Weak"), theme.warning, 1. / 3.),
+        Strength::Fair => (tr("Fair"), theme.warning, 2. / 3.),
+        Strength::Strong => (tr("Strong"), theme.success, 1.),
     };
     let bar = div()
         .flex_none()
@@ -84,7 +85,10 @@ pub fn strength_meter(password: &str, cx: &App) -> Div {
         .rounded_full()
         .bg(crate::theme::text_dim().opacity(0.25))
         .child(div().h_full().w(relative(filled)).rounded_full().bg(color));
-    let hint = lock_screen::note("Just a hint, any password works.", theme.muted_foreground);
+    let hint = lock_screen::note(
+        tr("Just a hint, any password works."),
+        theme.muted_foreground,
+    );
     meter.child(bar).child(
         h_flex()
             .justify_between()

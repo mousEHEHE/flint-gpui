@@ -18,6 +18,8 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 
+use crate::core_errors::tr_error;
+use crate::i18n::{tr, tr_in};
 use crate::ssh::TransferOutcome;
 use crate::theme;
 use crate::ui::controls::TabStop as _;
@@ -26,6 +28,7 @@ use crate::ui::server_session::{ServerSession, TransferTask};
 use crate::ui::sftp_browser::TransferKind;
 use crate::ui::terminal_tabs::{header_button, SESSION_HEADER_HEIGHT};
 use crate::ui::{rems_from_px, scaled_px};
+use crate::{key, trf, trn};
 
 const POPOVER_W: f32 = 340.0;
 /// A big selection queues thousands of transfers; past this many queued rows
@@ -71,18 +74,39 @@ impl TransferBatch {
 
     /// "Downloaded 3 files", "Upload failed: permission denied".
     pub fn message(&self) -> String {
-        let error = self.first_error.as_deref().unwrap_or_default();
-        let (past, noun) = match (self.kind, self.is_mixed) {
-            (Some(TransferKind::Upload), false) => ("Uploaded", "Upload"),
-            (Some(TransferKind::Download), false) => ("Downloaded", "Download"),
-            (Some(TransferKind::Copy), false) => ("Copied", "Copy"),
-            _ => ("Transferred", "Transfer"),
+        let error = tr_error(self.first_error.as_deref().unwrap_or_default());
+        let (none_done, one_done, many_done) = match (self.kind, self.is_mixed) {
+            (Some(TransferKind::Upload), false) => (
+                key!("Upload failed: {error}"),
+                key!("Uploaded {name}"),
+                key!("Uploaded {count} files"),
+            ),
+            (Some(TransferKind::Download), false) => (
+                key!("Download failed: {error}"),
+                key!("Downloaded {name}"),
+                key!("Downloaded {count} files"),
+            ),
+            (Some(TransferKind::Copy), false) => (
+                key!("Copy failed: {error}"),
+                key!("Copied {name}"),
+                key!("Copied {count} files"),
+            ),
+            _ => (
+                key!("Transfer failed: {error}"),
+                key!("Transferred {name}"),
+                key!("Transferred {count} files"),
+            ),
         };
         match (self.done, self.failed) {
-            (0, _) => format!("{noun} failed: {error}"),
-            (1, 0) => format!("{past} {}", self.last_name),
-            (done, 0) => format!("{past} {done} files"),
-            (done, failed) => format!("{done} done, {failed} failed: {error}"),
+            (0, _) => trf!(none_done, error = error),
+            (1, 0) => trf!(one_done, name = self.last_name),
+            (done, 0) => trn!(done, many_done, many_done),
+            (done, failed) => trf!(
+                "{done} done, {failed} failed: {error}",
+                done = done,
+                failed = failed,
+                error = error
+            ),
         }
     }
 }
@@ -244,10 +268,10 @@ impl ServerSession {
             .or(self.transfers.first())?;
         let id = transfer.id;
         let verb = match transfer.kind {
-            _ if transfer.is_paused => "Paused",
-            TransferKind::Upload => "Uploading",
-            TransferKind::Download => "Downloading",
-            TransferKind::Copy => "Copying",
+            _ if transfer.is_paused => tr("Paused"),
+            TransferKind::Upload => tr("Uploading"),
+            TransferKind::Download => tr("Downloading"),
+            TransferKind::Copy => tr("Copying"),
         };
         let pace = live_pace_text(transfer, std::time::Instant::now());
         let others = self.transfers.len() - 1;
@@ -302,7 +326,9 @@ impl ServerSession {
                 )
                 .when_some(pace, |el, pace| el.child(separator()).child(pace))
                 .child(div().flex_1())
-                .when(others > 0, |el| el.child(format!("+{others} more")))
+                .when(others > 0, |el| {
+                    el.child(trf!("+{others} more", others = others))
+                })
                 .child(
                     div()
                         .id("transfer-strip-cancel")
@@ -386,12 +412,15 @@ impl ServerSession {
                     .py(rems_from_px(4.))
                     .text_size(rems_from_px(11.5))
                     .text_color(theme::text_dim())
-                    .child(format!("+{} queued", queued_seen - QUEUED_ROWS_SHOWN))
+                    .child(trf!(
+                        "+{count} queued",
+                        count = queued_seen - QUEUED_ROWS_SHOWN
+                    ))
                     .into_any_element(),
             );
         }
         if !self.transfer_history.is_empty() {
-            body.push(self.render_section("EARLIER", true, cx));
+            body.push(self.render_section(tr("EARLIER"), true, cx));
             for transfer in &self.transfer_history {
                 body.push(self.render_transfer_history_row(transfer, cx));
             }
@@ -434,7 +463,7 @@ impl ServerSession {
                     .text_size(rems_from_px(11.))
                     .font_semibold()
                     .text_color(theme::text_dim())
-                    .child("TASKS"),
+                    .child(tr("TASKS")),
             )
             .when(active > 0, |el| {
                 el.child(
@@ -492,7 +521,7 @@ impl ServerSession {
                         .hover(|s| s.bg(theme::element_hover()).text_color(theme::text()))
                         .active(|s| s.bg(theme::element_active()))
                         .on_click(cx.listener(|this, _, _, cx| this.clear_finished_tasks(cx)))
-                        .child("Clear"),
+                        .child(tr_in("history", "Clear")),
                 )
             })
             .into_any_element()
@@ -506,7 +535,7 @@ impl ServerSession {
         let pace = if t.is_queued {
             String::new()
         } else if t.is_paused {
-            "paused".to_string()
+            tr("paused").to_string()
         } else {
             live_pace_text(t, std::time::Instant::now())
                 .unwrap_or_else(|| elapsed_compact(t.started.elapsed().as_secs()))
@@ -618,7 +647,7 @@ impl ServerSession {
         if t.is_paused {
             return browser
                 .can_retry(id)
-                .then(|| self.render_start_again("Resume", id, cx));
+                .then(|| self.render_start_again(tr("Resume"), id, cx));
         }
         if t.is_queued || !browser.can_pause(id) {
             return None;
@@ -636,7 +665,7 @@ impl ServerSession {
             .cursor_pointer()
             .hover(|s| s.bg(theme::element_hover()).text_color(theme::text()))
             .active(|s| s.bg(theme::element_active()))
-            .tooltip(|window, cx| Tooltip::new("Pause").build(window, cx))
+            .tooltip(|window, cx| Tooltip::new(tr("Pause")).build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.pause_transfer(id, cx)))
             .child(
                 Icon::empty()
@@ -680,19 +709,19 @@ impl ServerSession {
             Some(TransferOutcome::Canceled) => (
                 Some(IconName::Close),
                 theme::text_dim(),
-                "canceled".to_string(),
+                tr("canceled").to_string(),
             ),
             // The reason is too long for this cell; the expanded row shows it.
             Some(TransferOutcome::Failed(_)) => (
                 Some(IconName::TriangleAlert),
                 theme::run_red(),
-                "failed".to_string(),
+                tr("failed").to_string(),
             ),
             None => (None, theme::text_dim(), String::new()),
         };
         let when = t
             .finished_at
-            .map(|at| format!("{} ago", elapsed_compact(at.elapsed().as_secs())))
+            .map(|at| trf!("{time} ago", time = elapsed_compact(at.elapsed().as_secs())))
             .unwrap_or_default();
         let id = t.id;
         let expanded = t.expanded;
@@ -705,8 +734,8 @@ impl ServerSession {
             .filter(|browser| is_failed && browser.can_retry(id))
             .map(|browser| {
                 let label = match browser.can_resume(id) {
-                    true => "Resume",
-                    false => "Retry",
+                    true => tr("Resume"),
+                    false => tr("Retry"),
                 };
                 self.render_start_again(label, id, cx)
             });
@@ -773,11 +802,19 @@ impl ServerSession {
 /// Compact duration: "8s", "1m04s", "2h13m".
 fn elapsed_compact(secs: u64) -> String {
     if secs < 60 {
-        format!("{secs}s")
+        trf!("{seconds}s", seconds = secs)
     } else if secs < 3600 {
-        format!("{}m{:02}s", secs / 60, secs % 60)
+        trf!(
+            "{minutes}m{seconds}s",
+            minutes = secs / 60,
+            seconds = format!("{:02}", secs % 60)
+        )
     } else {
-        format!("{}h{:02}m", secs / 3600, (secs % 3600) / 60)
+        trf!(
+            "{hours}h{minutes}m",
+            hours = secs / 3600,
+            minutes = format!("{:02}", (secs % 3600) / 60)
+        )
     }
 }
 
@@ -860,7 +897,7 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
         None
     };
     let error = match &t.outcome {
-        Some(TransferOutcome::Failed(error)) => Some(error.clone()),
+        Some(TransferOutcome::Failed(error)) => Some(tr_error(error)),
         _ => None,
     };
     let size = if t.total > 0 {
@@ -875,9 +912,9 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
     };
     let direction = direction_text(t.kind, t.route.as_deref());
     let elapsed = if t.is_queued {
-        "waiting for a free slot".to_string()
+        tr("waiting for a free slot").to_string()
     } else if t.is_paused {
-        "paused".to_string()
+        tr("paused").to_string()
     } else {
         elapsed_compact(dur.as_secs())
     };
@@ -915,11 +952,11 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
         .child(
             v_flex()
                 .gap(rems_from_px(3.))
-                .child(kv("Direction", direction))
-                .child(kv("Transferred", size))
-                .children(speed.map(|speed| kv("Speed", speed)))
-                .child(kv("Elapsed", elapsed))
-                .children(time_left.map(|secs| kv("Time left", elapsed_compact(secs))))
+                .child(kv(tr_in("transfer", "Direction"), direction))
+                .child(kv(tr("Transferred"), size))
+                .children(speed.map(|speed| kv(tr("Speed"), speed)))
+                .child(kv(tr("Elapsed"), elapsed))
+                .children(time_left.map(|secs| kv(tr("Time left"), elapsed_compact(secs))))
                 .children(error.map(|error| error_row(error, dim))),
         )
 }
@@ -936,7 +973,7 @@ fn error_row(error: String, label_color: Hsla) -> impl IntoElement {
                 .w(rems_from_px(58.))
                 .flex_none()
                 .text_color(label_color)
-                .child("Error"),
+                .child(tr("Error")),
         )
         .child(
             div()
@@ -948,21 +985,19 @@ fn error_row(error: String, label_color: Hsla) -> impl IntoElement {
 }
 
 fn speed_text(bytes_per_sec: u64) -> String {
-    format!("{}/s", fmt_size(bytes_per_sec))
+    trf!("{size}/s", size = fmt_size(bytes_per_sec))
 }
 
 /// The direction line of a transfer's detail. A copy names both servers; an
 /// upload or a download names the left server when it is the one in use.
 fn direction_text(kind: TransferKind, route: Option<&str>) -> String {
-    let verb = match kind {
-        TransferKind::Copy => "Copy",
-        TransferKind::Upload => "Upload",
-        TransferKind::Download => "Download",
-    };
     match (kind, route) {
-        (TransferKind::Copy, Some(route)) => format!("{verb} {route}"),
-        (_, Some(route)) => format!("{verb} via {route}"),
-        (_, None) => verb.to_string(),
+        (TransferKind::Copy, Some(route)) => trf!("Copy {route}", route = route),
+        (TransferKind::Copy, None) => tr_in("transfer", "Copy").to_string(),
+        (TransferKind::Upload, Some(host)) => trf!("Upload via {host}", host = host),
+        (TransferKind::Upload, None) => tr_in("transfer", "Upload").to_string(),
+        (TransferKind::Download, Some(host)) => trf!("Download via {host}", host = host),
+        (TransferKind::Download, None) => tr_in("transfer", "Download").to_string(),
     }
 }
 
@@ -979,7 +1014,11 @@ fn seconds_left(t: &TransferTask, now: std::time::Instant) -> Option<u64> {
 fn live_pace_text(t: &TransferTask, now: std::time::Instant) -> Option<String> {
     let speed = speed_text(t.rate.bytes_per_sec(now)?);
     Some(match seconds_left(t, now) {
-        Some(secs) => format!("{speed} \u{00b7} {} left", elapsed_compact(secs)),
+        Some(secs) => trf!(
+            "{speed} \u{00b7} {time} left",
+            speed = speed,
+            time = elapsed_compact(secs)
+        ),
         None => speed,
     })
 }
@@ -988,7 +1027,7 @@ fn live_pace_text(t: &TransferTask, now: std::time::Instant) -> Option<String> {
 /// the size is unknown, or that it still waits for a free slot.
 fn transfer_value_text(t: &TransferTask) -> String {
     if t.is_queued {
-        return "queued".to_string();
+        return tr("queued").to_string();
     }
     if t.total > 0 {
         return format!("{}%", t.pct());
@@ -1020,8 +1059,12 @@ fn done_text(bytes: u64, skipped_links: usize) -> String {
     let size = fmt_size(bytes);
     match skipped_links {
         0 => size,
-        1 => format!("{size} \u{00b7} 1 link skipped"),
-        n => format!("{size} \u{00b7} {n} links skipped"),
+        n => trn!(
+            n,
+            "{size} \u{00b7} {count} link skipped",
+            "{size} \u{00b7} {count} links skipped",
+            size = size
+        ),
     }
 }
 

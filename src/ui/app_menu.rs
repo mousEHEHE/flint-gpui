@@ -4,6 +4,7 @@
 
 use gpui::{actions, App, Menu, MenuItem, SystemMenuType};
 
+use crate::i18n::{tr, tr_in};
 use crate::ui::app_view::{
     CloseTab, DecreaseUiScale, IncreaseUiScale, LockVault, NewConnection, NewTerminal, NextTab,
     NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit, ReopenClosedTab,
@@ -51,66 +52,93 @@ pub fn set(cx: &mut App) {
         return;
     }
     cx.set_menus(menus());
+    #[cfg(target_os = "macos")]
+    name_window_menu(tr_in("menu", "Window"));
+}
+
+/// gpui knows the menu that lists the open windows by its English title only.
+#[cfg(target_os = "macos")]
+fn name_window_menu(title: &str) {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send, MainThreadMarker};
+    use objc2_foundation::NSString;
+
+    // AppKit may only be touched from the main thread; tests run elsewhere.
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    // SAFETY: plain AppKit calls on the main thread; nil comes back as `None`.
+    unsafe {
+        let app: Retained<AnyObject> = msg_send![class!(NSApplication), sharedApplication];
+        let bar: Option<Retained<AnyObject>> = msg_send![&*app, mainMenu];
+        let Some(bar) = bar else { return };
+        let title = NSString::from_str(title);
+        let item: Option<Retained<AnyObject>> = msg_send![&*bar, itemWithTitle: &*title];
+        let Some(item) = item else { return };
+        let menu: Option<Retained<AnyObject>> = msg_send![&*item, submenu];
+        let _: () = msg_send![&*app, setWindowsMenu: menu.as_deref()];
+    }
 }
 
 fn menus() -> Vec<Menu> {
     vec![
         Menu::new("Flint").items([
-            MenuItem::action("About Flint", About),
+            MenuItem::action(tr("About Flint"), About),
             MenuItem::separator(),
-            MenuItem::action("Settings…", ToggleSettings),
-            MenuItem::action("Lock Vault", LockVault),
+            MenuItem::action(tr("Settings…"), ToggleSettings),
+            MenuItem::action(tr("Lock Vault"), LockVault),
             MenuItem::separator(),
-            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::os_submenu(tr_in("menu", "Services"), SystemMenuType::Services),
             MenuItem::separator(),
-            MenuItem::action("Hide Flint", Hide),
-            MenuItem::action("Hide Others", HideOthers),
-            MenuItem::action("Show All", ShowAll),
+            MenuItem::action(tr("Hide Flint"), Hide),
+            MenuItem::action(tr("Hide Others"), HideOthers),
+            MenuItem::action(tr("Show All"), ShowAll),
             MenuItem::separator(),
-            MenuItem::action("Quit Flint", Quit),
+            MenuItem::action(tr("Quit Flint"), Quit),
         ]),
-        Menu::new("File").items([
-            MenuItem::action("New Host", NewConnection),
-            MenuItem::action("New Terminal Tab", NewTerminal),
-            MenuItem::action("New Local Terminal", OpenLocalTerminal),
+        Menu::new(tr("File")).items([
+            MenuItem::action(tr("New Host"), NewConnection),
+            MenuItem::action(tr("New Terminal Tab"), NewTerminal),
+            MenuItem::action(tr("New Local Terminal"), OpenLocalTerminal),
             MenuItem::separator(),
-            MenuItem::action("Close Tab", CloseTab),
-            MenuItem::action("Reopen Closed Tab", ReopenClosedTab),
+            MenuItem::action(tr("Close Tab"), CloseTab),
+            MenuItem::action(tr("Reopen Closed Tab"), ReopenClosedTab),
         ]),
-        Menu::new("Edit").items([
-            MenuItem::action("Copy", CopySelection),
-            MenuItem::action("Paste", Paste),
-            MenuItem::action("Select All", SelectAll),
+        Menu::new(tr_in("menu", "Edit")).items([
+            MenuItem::action(tr("Copy"), CopySelection),
+            MenuItem::action(tr("Paste"), Paste),
+            MenuItem::action(tr("Select All"), SelectAll),
             MenuItem::separator(),
-            MenuItem::action("Find…", ToggleSearch),
+            MenuItem::action(tr("Find…"), ToggleSearch),
         ]),
-        Menu::new("View").items([
-            MenuItem::action("Show or Hide Sidebar", ToggleSidebar),
-            MenuItem::action("Show or Hide Server Panel", ToggleServerPanel),
-            MenuItem::action("Show or Hide Files", ToggleSftpPane),
+        Menu::new(tr("View")).items([
+            MenuItem::action(tr("Show or Hide Sidebar"), ToggleSidebar),
+            MenuItem::action(tr("Show or Hide Server Panel"), ToggleServerPanel),
+            MenuItem::action(tr("Show or Hide Files"), ToggleSftpPane),
             MenuItem::separator(),
-            MenuItem::action("Split or Join Terminals", SplitTerminal),
-            MenuItem::action("Local Terminal Beside", SplitLocalTerminal),
+            MenuItem::action(tr("Split or Join Terminals"), SplitTerminal),
+            MenuItem::action(tr("Local Terminal Beside"), SplitLocalTerminal),
             MenuItem::separator(),
-            MenuItem::action("Zoom In", IncreaseUiScale),
-            MenuItem::action("Zoom Out", DecreaseUiScale),
-            MenuItem::action("Actual Size", ResetUiScale),
+            MenuItem::action(tr("Zoom In"), IncreaseUiScale),
+            MenuItem::action(tr("Zoom Out"), DecreaseUiScale),
+            MenuItem::action(tr("Actual Size"), ResetUiScale),
             MenuItem::separator(),
-            MenuItem::action("Command Palette…", ToggleCommandPalette),
-            MenuItem::action("Enter Full Screen", ToggleFullscreen),
+            MenuItem::action(tr("Command Palette…"), ToggleCommandPalette),
+            MenuItem::action(tr("Enter Full Screen"), ToggleFullscreen),
         ]),
-        Menu::new("Window").items([
-            MenuItem::action("Minimize", Minimize),
-            MenuItem::action("Zoom", ZoomWindow),
+        Menu::new(tr_in("menu", "Window")).items([
+            MenuItem::action(tr("Minimize"), Minimize),
+            MenuItem::action(tr_in("menu", "Zoom"), ZoomWindow),
             MenuItem::separator(),
-            MenuItem::action("Next Tab", NextTab),
-            MenuItem::action("Previous Tab", PrevTab),
-            MenuItem::action("Next Terminal Tab", NextTerminalTab),
-            MenuItem::action("Previous Terminal Tab", PrevTerminalTab),
+            MenuItem::action(tr("Next Tab"), NextTab),
+            MenuItem::action(tr("Previous Tab"), PrevTab),
+            MenuItem::action(tr("Next Terminal Tab"), NextTerminalTab),
+            MenuItem::action(tr("Previous Terminal Tab"), PrevTerminalTab),
         ]),
-        Menu::new("Help").items([
-            MenuItem::action("Keyboard Shortcuts", ShowShortcuts),
-            MenuItem::action("Send Feedback…", SendFeedback),
+        Menu::new(tr_in("menu", "Help")).items([
+            MenuItem::action(tr("Keyboard Shortcuts"), ShowShortcuts),
+            MenuItem::action(tr("Send Feedback…"), SendFeedback),
         ]),
     ]
 }

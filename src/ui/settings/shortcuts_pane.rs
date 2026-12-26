@@ -9,10 +9,12 @@ use gpui_component::{
     v_flex, Disableable as _,
 };
 
+use crate::i18n::tr;
 use crate::ui::keymap::{self, Clash, Command, Group, COMMANDS};
 use crate::ui::rems_from_px;
+use crate::{key, trf};
 
-use crate::ui::controls::{self, TabStop as _};
+use crate::ui::controls::{self, TabStop as _, TrPlaceholder as _};
 
 /// A recorded chord that is already taken, waiting for Replace or Cancel.
 struct Conflict {
@@ -31,7 +33,9 @@ pub struct ShortcutsPane {
 
 impl ShortcutsPane {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter shortcuts"));
+        let search = cx.new(|cx| {
+            InputState::new(window, cx).tr_placeholder(key!("Filter shortcuts"), window, cx)
+        });
         cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
             InputEvent::Change => cx.notify(),
             InputEvent::Focus => this.stop_recording(cx),
@@ -134,7 +138,7 @@ impl ShortcutsPane {
             .enumerate()
             .map(|(ix, command)| self.render_row(ix, command, cx).into_any_element())
             .collect();
-        controls::group(group.label(), rows).into_any_element()
+        controls::group(tr(group.label()), rows).into_any_element()
     }
 
     fn render_row(
@@ -145,9 +149,8 @@ impl ShortcutsPane {
     ) -> impl IntoElement {
         let id = command.id;
         v_flex()
-            .min_h(rems_from_px(44.))
+            .min_h(rems_from_px(46.))
             .justify_center()
-            .px(rems_from_px(controls::ROW_INSET))
             .py(rems_from_px(8.))
             .gap(rems_from_px(4.))
             .child(
@@ -161,11 +164,11 @@ impl ShortcutsPane {
                             .truncate()
                             .text_size(rems_from_px(13.))
                             .text_color(crate::theme::text())
-                            .child(command.label),
+                            .child(tr(command.label)),
                     )
                     .when(keymap::is_customized(id, cx), |el| {
                         el.child(
-                            controls::quiet_button(("shortcut-reset", ix), "Reset").on_click(
+                            controls::quiet_button(("shortcut-reset", ix), tr("Reset")).on_click(
                                 cx.listener(move |this, _, _, cx| this.reset(Some(id), cx)),
                             ),
                         )
@@ -192,13 +195,13 @@ impl ShortcutsPane {
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_recording(id, cx)));
         if self.recording == Some(id) {
             let accent = crate::theme::accent();
-            return keys.child(keycap("Press keys\u{2026}".into(), accent, accent));
+            return keys.child(keycap(tr("Press keys\u{2026}").into(), accent, accent));
         }
         let Some(label) = keymap::label(id, cx) else {
             return keys.child(keycap(
                 "\u{2014}".into(),
                 crate::theme::text_dim(),
-                crate::theme::border(),
+                gpui::transparent_black(),
             ));
         };
         let color = if keymap::is_customized(id, cx) {
@@ -209,7 +212,7 @@ impl ShortcutsPane {
         keys.children(
             key_caps(&label)
                 .into_iter()
-                .map(|key| keycap(key, color, crate::theme::text_dim().opacity(0.35))),
+                .map(|key| keycap(key, color, gpui::transparent_black())),
         )
     }
 
@@ -218,14 +221,14 @@ impl ShortcutsPane {
     fn row_note(&self, command: &Command, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
         let note = controls::status_line;
         if self.recording == Some(command.id) {
-            let help = "Press the new shortcut. Esc cancels, Backspace removes it.";
+            let help = tr("Press the new shortcut. Esc cancels, Backspace removes it.");
             return Some(note(help.into(), crate::theme::text_dim()).into_any_element());
         }
         if let Some(conflict) = self.conflict.as_ref().filter(|c| c.id == command.id) {
             return Some(self.render_conflict(conflict, cx).into_any_element());
         }
         keymap::steals_from_terminal(command.id, cx).then(|| {
-            let warning = "The terminal no longer gets these keys.".to_string();
+            let warning = tr("The terminal no longer gets these keys.").to_string();
             note(warning, crate::theme::warning()).into_any_element()
         })
     }
@@ -235,13 +238,23 @@ impl ShortcutsPane {
             .map(|keystroke| keymap::format_chord(&keystroke, cfg!(target_os = "macos")))
             .unwrap_or_else(|_| conflict.chord.clone());
         let (text, can_replace) = match &conflict.clash {
-            Clash::BuiltIn => (format!("{chord} is used by a built-in key."), false),
+            Clash::BuiltIn => (
+                trf!("{chord} is used by a built-in key.", chord = chord),
+                false,
+            ),
             Clash::Commands(others) => {
                 let labels: Vec<String> = others
                     .iter()
-                    .map(|other| format!("\u{201C}{}\u{201D}", other.label))
+                    .map(|other| trf!("\u{201C}{name}\u{201D}", name = tr(other.label)))
                     .collect();
-                (format!("{chord} is used by {}.", labels.join(", ")), true)
+                (
+                    trf!(
+                        "{chord} is used by {commands}.",
+                        chord = chord,
+                        commands = labels.join(", ")
+                    ),
+                    true,
+                )
             }
         };
         h_flex()
@@ -254,16 +267,16 @@ impl ShortcutsPane {
                     .child(controls::status_line(text, crate::theme::warning())),
             )
             .child(
-                controls::quiet_button("shortcut-conflict-cancel", "Cancel").on_click(cx.listener(
-                    |this, _, _, cx| {
+                controls::quiet_button("shortcut-conflict-cancel", tr("Cancel")).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.conflict = None;
                         cx.notify();
-                    },
-                )),
+                    }),
+                ),
             )
             .when(can_replace, |el| {
                 el.child(
-                    controls::primary_button("shortcut-conflict-replace", "Replace")
+                    controls::primary_button("shortcut-conflict-replace", tr("Replace"))
                         .on_click(cx.listener(|this, _, _, cx| this.replace(cx))),
                 )
             })
@@ -281,7 +294,7 @@ fn keycap(text: gpui::SharedString, color: gpui::Hsla, border: gpui::Hsla) -> gp
         .rounded(rems_from_px(4.))
         .border_1()
         .border_color(border)
-        .bg(crate::theme::row_hover())
+        .bg(crate::theme::element())
         .text_size(rems_from_px(11.5))
         .text_color(color)
         .child(text)
@@ -322,17 +335,19 @@ fn matches_query(command: &Command, query: &str, cx: &gpui::App) -> bool {
     if query.is_empty() {
         return true;
     }
-    let label = keymap::label(command.id, cx).unwrap_or_default();
-    command.label.to_lowercase().contains(query) || label.to_lowercase().contains(query)
+    let keys = keymap::label(command.id, cx).unwrap_or_default();
+    [command.label, tr(command.label), &keys]
+        .iter()
+        .any(|text| text.to_lowercase().contains(query))
 }
 
 impl Render for ShortcutsPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().trim().to_lowercase();
-        let title_row = controls::title_row(controls::page_title("Shortcuts"))
+        let title_row = controls::title_row(controls::page_title(tr("Shortcuts")))
             .child(controls::filter_field(&self.search, window, cx))
             .child(
-                controls::quiet_button("shortcuts-reset-all", "Reset all")
+                controls::quiet_button("shortcuts-reset-all", tr("Reset all"))
                     .disabled(!keymap::has_customized(cx))
                     .on_click(cx.listener(|this, _, _, cx| this.reset(None, cx))),
             );
@@ -348,11 +363,11 @@ impl Render for ShortcutsPane {
             })
             .collect();
 
-        let content = v_flex().children(
-            groups
-                .is_empty()
-                .then(|| controls::list_empty("No shortcuts match").mt(rems_from_px(20.))),
-        );
+        let nothing = groups.is_empty().then(|| {
+            let text = controls::list_empty(tr("No shortcuts match"));
+            controls::group("", vec![text.into_any_element()])
+        });
+        let content = v_flex().children(nothing);
         controls::page("shortcuts-page", title_row, content.children(groups))
     }
 }

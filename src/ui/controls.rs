@@ -5,18 +5,21 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, Context, Div, ElementId, Entity, Focusable as _, MouseButton,
-    SharedString, Stateful, Window,
+    div, px, AnyElement, AnyView, App, Context, Div, ElementId, Entity, Focusable as _,
+    MouseButton, SharedString, Stateful, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputState},
+    input::{Input, InputState, TextareaState},
     searchable_list::{SearchableListItem, SearchableVec},
-    select::SelectState,
+    select::{Select, SelectState},
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
 };
 
+use crate::i18n::tr;
+use crate::preferences::Preferences;
 use crate::theme as flint_theme;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::rems_from_px;
@@ -25,12 +28,42 @@ pub(crate) const PAGE_WIDTH: f32 = 640.;
 pub(crate) const PAGE_MARGIN: f32 = 48.;
 /// Room on the right when the window is narrower than the column.
 pub(crate) const PAGE_END: f32 = 24.;
-/// Side padding of every row in a group body.
-pub(crate) const ROW_INSET: f32 = 16.;
-/// The width of every dropdown and select at the end of a row.
+/// Side padding of every row in a boxed group body.
+const ROW_INSET: f32 = 16.;
+/// How far a hover or selection plate reaches past the text on both sides.
+pub(crate) const PLATE_OUTSET: f32 = 10.;
+/// The least height of a row, one line of text with room around it.
+const ROW_HEIGHT: f32 = 46.;
+/// Space above a group. The page's first one stands closer to the title.
+const GROUP_SPACE: f32 = 36.;
+const FIRST_GROUP_SPACE: f32 = 22.;
+/// The width of a text field at the end of a row.
 pub(crate) const CONTROL_WIDTH: f32 = 220.;
+const FONT_MENU_WIDTH: f32 = 280.;
+/// Wider than this a tooltip wraps.
+const TOOLTIP_WIDTH: f32 = 380.;
+/// More of a long tooltip would not fit the smallest window.
+const TOOLTIP_LINES: usize = 20;
 /// The `group` name of a list row, for the actions shown on hover.
 pub(crate) const LIST_ROW_GROUP: &str = "list-row";
+
+/// A tooltip for text of any length, such as a command line or an error.
+pub(crate) fn long_tooltip(
+    text: impl Into<SharedString>,
+) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |window, cx| {
+        let text = text.clone();
+        Tooltip::element(move |_, _| {
+            div()
+                .max_w(rems_from_px(TOOLTIP_WIDTH))
+                .line_clamp(TOOLTIP_LINES)
+                .text_ellipsis()
+                .child(text.clone())
+        })
+        .build(window, cx)
+    }
+}
 
 /// Makes a hand-made button reachable with Tab. While it has the focus, gpui
 /// turns Enter and Space into its `on_click`.
@@ -89,7 +122,11 @@ pub(crate) fn page(
                 .pb(rems_from_px(32.))
                 .flex_none()
                 .child(title)
-                .child(content),
+                .child(
+                    div()
+                        .mt(rems_from_px(FIRST_GROUP_SPACE - GROUP_SPACE))
+                        .child(content),
+                ),
         )
 }
 
@@ -116,11 +153,35 @@ pub(crate) fn page_title(title: impl Into<SharedString>) -> Div {
 pub(crate) fn group(label: impl Into<SharedString>, rows: Vec<AnyElement>) -> Div {
     let label = label.into();
     v_flex()
-        .mt(rems_from_px(20.))
-        .when(!label.is_empty(), |el| el.child(group_label(label)))
-        .child(group_body(rows))
+        .mt(rems_from_px(GROUP_SPACE))
+        .when(!label.is_empty(), |el| el.child(group_heading(label)))
+        .children(with_hairlines(rows))
 }
 
+pub(crate) fn group_heading(label: impl Into<SharedString>) -> Div {
+    h_flex()
+        .mb(rems_from_px(4.))
+        .gap(rems_from_px(8.))
+        .items_center()
+        .text_size(rems_from_px(15.))
+        .line_height(rems_from_px(22.))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(flint_theme::text())
+        .child(label.into())
+}
+
+/// A line between two rows, none above the first or below the last.
+pub(crate) fn with_hairlines(rows: Vec<AnyElement>) -> impl Iterator<Item = Div> {
+    rows.into_iter().enumerate().map(|(ix, row)| {
+        div()
+            .when(ix > 0, |el| {
+                el.border_t_1().border_color(flint_theme::border())
+            })
+            .child(row)
+    })
+}
+
+/// The small label over a boxed group or a list outside Settings.
 pub(crate) fn group_label(label: impl Into<SharedString>) -> Div {
     h_flex()
         .h(rems_from_px(20.))
@@ -134,23 +195,14 @@ pub(crate) fn group_label(label: impl Into<SharedString>) -> Div {
         .child(label.into().to_uppercase())
 }
 
-fn group_radius() -> f32 {
-    flint_theme::control_radius() + 2.
-}
-
+/// Rows in a box, for a surface of its own such as a dialog or the first run.
 pub(crate) fn group_body(rows: Vec<AnyElement>) -> Div {
     v_flex()
-        .rounded(rems_from_px(group_radius()))
+        .rounded(rems_from_px(flint_theme::control_radius() + 2.))
         .border_1()
         .border_color(flint_theme::float_border())
         .bg(flint_theme::card())
-        .children(rows.into_iter().enumerate().map(|(ix, row)| {
-            div()
-                .when(ix > 0, |el| {
-                    el.border_t_1().border_color(flint_theme::border())
-                })
-                .child(row)
-        }))
+        .children(with_hairlines(rows).map(|row| row.px(rems_from_px(ROW_INSET))))
 }
 
 /// Label and optional description on the left, the control on the right.
@@ -159,22 +211,46 @@ pub(crate) fn row(
     description: Option<SharedString>,
     control: impl IntoElement,
 ) -> Div {
+    labelled_row(row_label(label), description, control)
+}
+
+pub(crate) fn row_label(label: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(rems_from_px(13.))
+        .text_color(flint_theme::text())
+        .child(label.into())
+}
+
+/// A row's label with the shortcuts of what the row does.
+pub(crate) fn label_with_keys(
+    label: impl Into<SharedString>,
+    keys: impl IntoIterator<Item = SharedString>,
+) -> Div {
     h_flex()
-        .min_h(rems_from_px(44.))
-        .px(rems_from_px(ROW_INSET))
-        .py(rems_from_px(8.))
+        .gap(rems_from_px(8.))
+        .child(row_label(label))
+        .children(
+            keys.into_iter()
+                .map(|keys| row_label(keys).text_color(flint_theme::text_dim())),
+        )
+}
+
+/// [`row`] with more than plain text for its label.
+pub(crate) fn labelled_row(
+    label: impl IntoElement,
+    description: Option<SharedString>,
+    control: impl IntoElement,
+) -> Div {
+    h_flex()
+        .min_h(rems_from_px(ROW_HEIGHT))
+        .py(rems_from_px(10.))
         .gap(rems_from_px(24.))
         .items_center()
         .child(
             v_flex()
                 .flex_1()
                 .min_w_0()
-                .child(
-                    div()
-                        .text_size(rems_from_px(13.))
-                        .text_color(flint_theme::text())
-                        .child(label.into()),
-                )
+                .child(label)
                 .children(description.map(description_text)),
         )
         .child(
@@ -189,7 +265,6 @@ pub(crate) fn row(
 /// A row with free content, for forms and lists that are not label + control.
 pub(crate) fn block(content: impl IntoElement) -> Div {
     v_flex()
-        .px(rems_from_px(ROW_INSET))
         .py(rems_from_px(12.))
         .gap(rems_from_px(8.))
         .child(content)
@@ -197,10 +272,10 @@ pub(crate) fn block(content: impl IntoElement) -> Div {
 
 pub(crate) fn description_text(text: impl Into<SharedString>) -> Div {
     div()
-        .mt(px(1.))
-        .text_size(rems_from_px(11.5))
-        .line_height(rems_from_px(16.))
-        .text_color(flint_theme::text_dim())
+        .mt(rems_from_px(2.))
+        .text_size(rems_from_px(12.))
+        .line_height(rems_from_px(17.))
+        .text_color(flint_theme::muted_gray())
         .child(text.into())
 }
 
@@ -267,23 +342,48 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
     selected: Option<T>,
     on_pick: impl Fn(T, &mut Window, &mut App) + 'static,
 ) -> Div {
+    segmented_if(true, id, options, selected, on_pick)
+}
+
+/// The fill of a segmented control's chosen part. On a light track a darker part would look
+/// pressed in, so there it is the page colour with a shadow.
+fn raised(el: Stateful<Div>) -> Stateful<Div> {
+    if flint_theme::is_light() {
+        el.bg(flint_theme::list_background().opacity(1.))
+            .shadow_xs()
+    } else {
+        el.bg(flint_theme::element_active())
+    }
+}
+
+/// Dimmed and out of reach while `is_enabled` is false.
+pub(crate) fn segmented_if<T: Copy + PartialEq + 'static>(
+    is_enabled: bool,
+    id: impl Into<SharedString>,
+    options: Vec<(T, SharedString)>,
+    selected: Option<T>,
+    on_pick: impl Fn(T, &mut Window, &mut App) + 'static,
+) -> Div {
     let id: SharedString = id.into();
     let on_pick = Rc::new(on_pick);
     h_flex()
         .flex_none()
-        .p(px(2.))
+        .when(!is_enabled, |el| {
+            el.opacity(flint_theme::disabled_opacity())
+        })
+        .p(px(1.))
         .gap(px(2.))
         .rounded(rems_from_px(flint_theme::control_radius() + 1.))
         .bg(flint_theme::element())
         .border_1()
-        .border_color(flint_theme::border())
+        .border_color(control_edge())
         .children(options.into_iter().enumerate().map(|(ix, (value, label))| {
             let is_selected = selected == Some(value);
             let on_pick = on_pick.clone();
             div()
                 .id(ElementId::NamedInteger(id.clone(), ix as u64))
                 .focusable()
-                .tab_stop(true)
+                .tab_stop(is_enabled)
                 .h(rems_from_px(22.))
                 .px(rems_from_px(10.))
                 .flex()
@@ -294,20 +394,24 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
                 .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
                 .text_size(rems_from_px(12.))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .cursor_pointer()
                 .map(|el| {
                     if is_selected {
-                        el.bg(flint_theme::element_active())
-                            .text_color(flint_theme::text())
+                        el.map(raised).text_color(flint_theme::text())
                     } else {
-                        el.text_color(flint_theme::muted_gray()).hover(|s| {
-                            s.bg(flint_theme::row_hover())
-                                .text_color(flint_theme::text())
-                        })
+                        el.text_color(flint_theme::muted_gray())
                     }
                 })
+                .when(is_enabled && !is_selected, |el| {
+                    el.hover(|s| {
+                        s.bg(flint_theme::row_hover())
+                            .text_color(flint_theme::text())
+                    })
+                })
                 .child(label)
-                .on_click(move |_, window, cx| on_pick(value, window, cx))
+                .when(is_enabled, |el| {
+                    el.cursor_pointer()
+                        .on_click(move |_, window, cx| on_pick(value, window, cx))
+                })
         }))
 }
 
@@ -351,22 +455,15 @@ pub(crate) fn stepper(
         .flex_none()
         .h(rems_from_px(26.))
         .items_center()
-        .rounded(rems_from_px(flint_theme::control_radius()))
-        .bg(flint_theme::element())
-        .border_1()
-        .border_color(flint_theme::border())
+        // The icon, not the edge of its button, ends the row.
+        .relative()
+        .left(rems_from_px(6.))
         .child(button(false))
         .child(
             div()
-                .min_w(rems_from_px(52.))
-                .h_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .border_l_1()
-                .border_r_1()
-                .border_color(flint_theme::border())
-                .text_size(rems_from_px(12.5))
+                .min_w(rems_from_px(44.))
+                .text_center()
+                .text_size(rems_from_px(13.))
                 .text_color(flint_theme::text())
                 .child(value.into()),
         )
@@ -378,16 +475,26 @@ pub(crate) fn button_height() -> gpui::Rems {
     rems_from_px(flint_theme::button_height())
 }
 
+/// Fills alone mark the controls, except in a theme with thick borders: High Contrast draws
+/// its fills in the page's colour.
+pub(crate) fn control_edge() -> gpui::Hsla {
+    if flint_theme::border_width() > 1. {
+        flint_theme::border()
+    } else {
+        gpui::transparent_black()
+    }
+}
+
 /// The plain button of a settings row.
 pub(crate) fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id)
         .small()
         .h(button_height())
-        // The same box as `filter_field`: the stock fill matches the page and
-        // the button read shorter than the field beside it. Styled wins over
-        // the variant's normal colours; hover still uses the variant's fill.
-        .bg(flint_theme::field())
-        .border_color(flint_theme::border())
+        .px(rems_from_px(11.))
+        // The stock fill matches the page. Styled wins over the variant's normal colours;
+        // hover still uses the variant's fill.
+        .bg(flint_theme::element())
+        .border_color(control_edge())
         .child(label.into())
 }
 
@@ -406,12 +513,13 @@ pub(crate) fn danger_button(
         .tab_stop(is_enabled)
         .flex_none()
         .h(button_height())
-        .px(rems_from_px(10.))
+        .px(rems_from_px(11.))
+        .bg(flint_theme::element())
         .flex()
         .items_center()
         .rounded(rems_from_px(flint_theme::button_radius()))
         .border_1()
-        .border_color(gpui::transparent_black())
+        .border_color(control_edge())
         .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
         .text_size(rems_from_px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
@@ -437,6 +545,36 @@ pub(crate) fn text_field(input: &Entity<InputState>) -> Input {
         .border_1()
         .border_color(flint_theme::field_border())
 }
+
+/// A placeholder that changes with the language, which Settings can switch while the field
+/// is there. `text` is a `key!`.
+pub(crate) trait TrPlaceholder: Sized {
+    fn tr_placeholder(self, text: &'static str, window: &Window, cx: &mut Context<Self>) -> Self;
+}
+
+macro_rules! impl_tr_placeholder {
+    ($($state:ty),+) => {$(
+        impl TrPlaceholder for $state {
+            fn tr_placeholder(
+                self,
+                text: &'static str,
+                window: &Window,
+                cx: &mut Context<Self>,
+            ) -> Self {
+                let mut shown = tr(text);
+                cx.observe_global_in::<Preferences>(window, move |state, window, cx| {
+                    if shown != tr(text) {
+                        shown = tr(text);
+                        state.set_placeholder(shown, window, cx);
+                    }
+                })
+                .detach();
+                self.placeholder(shown)
+            }
+        }
+    )+};
+}
+impl_tr_placeholder!(InputState, TextareaState);
 
 /// The filter box of a page's title row. The library input ignores a set
 /// height, so the box is drawn here around a bare input.
@@ -497,26 +635,19 @@ pub(crate) fn icon_button(
         .child(icon.size(rems_from_px(14.)))
 }
 
-/// One row of a list in a group body. The end rows round their own corners,
-/// since the hover plate is not clipped to the group's. Has its hover set.
-pub(crate) fn list_row(
-    id: impl Into<ElementId>,
-    is_first: bool,
-    is_last: bool,
-    is_selected: bool,
-) -> Stateful<Div> {
-    let radius = rems_from_px(group_radius() - 1.);
+/// One row of a list. Its text lines up with the page, its hover or selection plate
+/// reaches past it on both sides. Has its hover set.
+pub(crate) fn list_row(id: impl Into<ElementId>, is_selected: bool) -> Stateful<Div> {
     h_flex()
         .id(id)
         .group(LIST_ROW_GROUP)
-        .w_full()
-        .min_h(rems_from_px(44.))
-        .px(rems_from_px(ROW_INSET))
+        .min_h(rems_from_px(ROW_HEIGHT))
+        .mx(rems_from_px(-PLATE_OUTSET))
+        .px(rems_from_px(PLATE_OUTSET))
         .py(rems_from_px(6.))
         .gap(rems_from_px(12.))
         .items_center()
-        .when(is_first, |el| el.rounded_t(radius))
-        .when(is_last, |el| el.rounded_b(radius))
+        .rounded(rems_from_px(flint_theme::control_radius()))
         .map(|el| {
             if is_selected {
                 el.bg(flint_theme::row_selected())
@@ -576,16 +707,13 @@ pub(crate) fn list_meta(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
-/// A list with nothing in it: one dim line in a normal group body.
+/// A list with nothing in it: one muted line where its first row would be.
 pub(crate) fn list_empty(text: impl Into<SharedString>) -> Div {
-    group_body(vec![h_flex()
-        .min_h(rems_from_px(44.))
-        .px(rems_from_px(ROW_INSET))
-        .justify_center()
+    h_flex()
+        .min_h(rems_from_px(ROW_HEIGHT))
         .text_size(rems_from_px(13.))
-        .text_color(flint_theme::text_dim())
+        .text_color(flint_theme::muted_gray())
         .child(text.into())
-        .into_any_element()])
 }
 
 /// The single primary action of a surface.
@@ -618,6 +746,8 @@ pub(crate) fn dialog_footer(start: impl IntoElement, end: impl IntoElement) -> D
         .gap(rems_from_px(8.))
         .items_center()
         .justify_between()
+        // Some languages need two rows.
+        .flex_wrap()
         .border_t_1()
         .border_color(flint_theme::border())
         .child(h_flex().gap(rems_from_px(8.)).items_center().child(start))
@@ -644,21 +774,23 @@ pub(crate) fn dropdown_trigger(
         .tab_stop(true)
         .flex_none()
         .h(rems_from_px(26.))
-        .w(rems_from_px(CONTROL_WIDTH))
-        .pl(rems_from_px(10.))
-        .pr(rems_from_px(6.))
-        .gap(rems_from_px(8.))
+        .max_w(rems_from_px(FONT_MENU_WIDTH))
+        // The chevron ends the row; only the hover fill reaches past it.
+        .relative()
+        .left(rems_from_px(6.))
+        .pl(rems_from_px(8.))
+        .pr(rems_from_px(5.))
+        .gap(rems_from_px(7.))
         .items_center()
         .rounded(rems_from_px(flint_theme::control_radius()))
-        .bg(flint_theme::element())
         .border_1()
-        .border_color(flint_theme::border())
+        .border_color(gpui::transparent_black())
         .focus_visible(|s| s.border_color(flint_theme::focus_ring()))
         .cursor_pointer()
         .hover(|s| s.bg(flint_theme::element_hover()))
-        .text_size(rems_from_px(12.5))
+        .text_size(rems_from_px(13.))
         .text_color(flint_theme::text())
-        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+        .child(div().min_w_0().truncate().child(label.into()))
         .child(
             Icon::new(IconName::ChevronDown)
                 .size(rems_from_px(13.))
@@ -666,16 +798,46 @@ pub(crate) fn dropdown_trigger(
         )
 }
 
-/// Gives the library's searchable select the look of [`dropdown_trigger`].
-pub(crate) fn styled_as_dropdown<T: Styled>(select: T) -> T {
-    select
+/// Hundreds of families: a searchable list that only draws the rows in view. The library
+/// opens it at the left edge of its select, so an unseen select as wide as the menu lies
+/// under the visible trigger, and the menu ends at the row's right edge like the others.
+pub(crate) fn font_dropdown(
+    select: &ListSelect,
+    id: &'static str,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let state = select.state.read(cx);
+    let label = state
+        .selected_value()
+        .and_then(|value| select.items.iter().find(|item| item.value == *value))
+        .map(|item| item.label.clone())
+        .unwrap_or_default();
+    let is_ringed = state.focus_handle(cx).is_focused(window) && window.last_input_was_keyboard();
+    let trigger = dropdown_trigger((id, 0usize), label)
+        .focusable()
+        .tab_stop(false)
+        .when(is_ringed, |el| el.border_color(flint_theme::focus_ring()));
+    div()
+        .relative()
+        .w(rems_from_px(FONT_MENU_WIDTH))
         .h(rems_from_px(26.))
-        .pl(rems_from_px(10.))
-        .pr(rems_from_px(6.))
-        .rounded(rems_from_px(flint_theme::control_radius()))
-        .bg(flint_theme::element())
-        .border_color(flint_theme::border())
-        .text_size(rems_from_px(12.5))
+        .child(
+            Select::new(&select.state)
+                .id(id)
+                .small()
+                .h(rems_from_px(26.))
+                .opacity(0.)
+                .menu_width(rems_from_px(FONT_MENU_WIDTH))
+                .search_placeholder(tr("Search fonts")),
+        )
+        .child(
+            h_flex()
+                .absolute()
+                .inset_0()
+                .child(div().flex_1().h_full().occlude())
+                .child(trigger),
+        )
 }
 
 /// One entry of a dropdown: its label, whether it is the current one, and

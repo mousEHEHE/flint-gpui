@@ -14,6 +14,7 @@ use notify::{EventKind, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
 use super::{Palette, ThemePreview, Translucency, COLOR_TOKENS, FONT_TOKENS, SIZE_TOKENS};
+use crate::key;
 use crate::preferences::Preferences;
 
 pub const DEFAULT_DARK: &str = "glass-dark";
@@ -408,12 +409,12 @@ fn load_user_theme(
         });
     };
     if existing.iter().any(|theme| theme.id == id) {
-        skip("has the same file name as another theme; rename it".into());
+        skip(key!("has the same file name as another theme; rename it").into());
         return None;
     }
     match std::fs::metadata(path) {
         Ok(meta) if meta.len() > MAX_FILE_BYTES => {
-            skip("is larger than 256 KB".into());
+            skip(key!("is larger than 256 KB").into());
             return None;
         }
         Ok(_) => {}
@@ -461,7 +462,7 @@ fn parse_theme(
     let root = match serde_json::from_str::<Value>(text) {
         Ok(Value::Object(root)) => root,
         Ok(_) => {
-            warnings.add("", "is not a JSON object");
+            warnings.add("", key!("is not a JSON object"));
             return None;
         }
         Err(e) => {
@@ -485,16 +486,16 @@ fn parse_theme(
                 Some(name) if !name.is_empty() => {
                     theme.name = name.chars().take(MAX_NAME_CHARS).collect();
                 }
-                _ => warnings.add(key, "expected a text value"),
+                _ => warnings.add(key, key!("expected a text value")),
             },
             "appearance" => match value.as_str() {
                 Some("dark") => theme.is_light = false,
                 Some("light") => theme.is_light = true,
-                _ => warnings.add(key, "expected \"dark\" or \"light\""),
+                _ => warnings.add(key, key!("expected \"dark\" or \"light\"")),
             },
             "base" => match value.as_str() {
                 Some(base) => theme.base = Some(base.to_string()),
-                None => warnings.add(key, "expected a theme id"),
+                None => warnings.add(key, key!("expected a theme id")),
             },
             "colors" => {
                 theme.colors =
@@ -508,7 +509,7 @@ fn parse_theme(
             }
             // For an editor's autocomplete; the app never follows it.
             "$schema" => {}
-            _ => warnings.add(key, "unknown key"),
+            _ => warnings.add(key, key!("unknown key")),
         }
     }
     Some(theme)
@@ -522,13 +523,13 @@ fn parse_group<T>(
     parse: fn(&Value) -> Result<T, &'static str>,
 ) -> Vec<(&'static str, T)> {
     let Some(entries) = group.as_object() else {
-        warnings.add(group_key, "expected an object");
+        warnings.add(group_key, key!("expected an object"));
         return Vec::new();
     };
     let mut parsed = Vec::new();
     for (key, value) in entries {
         let Some(token) = tokens.iter().find(|token| **token == key) else {
-            warnings.add(key, "unknown token");
+            warnings.add(key, key!("unknown token"));
             continue;
         };
         match parse(value) {
@@ -540,10 +541,9 @@ fn parse_group<T>(
 }
 
 fn parse_color_value(value: &Value) -> Result<Hsla, &'static str> {
-    value
-        .as_str()
-        .and_then(parse_color)
-        .ok_or("expected #RGB, #RRGGBB, #RRGGBBAA, rgba(r, g, b, a) or \"transparent\"")
+    value.as_str().and_then(parse_color).ok_or(key!(
+        "expected #RGB, #RRGGBB, #RRGGBBAA, rgba(r, g, b, a) or \"transparent\""
+    ))
 }
 
 fn parse_font_value(value: &Value) -> Result<String, &'static str> {
@@ -552,7 +552,7 @@ fn parse_font_value(value: &Value) -> Result<String, &'static str> {
         .map(str::trim)
         .filter(|family| !family.is_empty() && family.chars().count() <= MAX_NAME_CHARS)
         .map(str::to_string)
-        .ok_or("expected a font family name of up to 60 characters")
+        .ok_or(key!("expected a font family name of up to 60 characters"))
 }
 
 fn parse_size_value(value: &Value) -> Result<f32, &'static str> {
@@ -560,7 +560,7 @@ fn parse_size_value(value: &Value) -> Result<f32, &'static str> {
         .as_f64()
         .filter(|size| (0. ..=MAX_SIZE).contains(size))
         .map(|size| size as f32)
-        .ok_or("expected a number from 0 to 640")
+        .ok_or(key!("expected a number from 0 to 640"))
 }
 
 /// `#RGB`, `#RRGGBB`, `#RRGGBBAA`, `rgba(r, g, b, a)` with `a` from 0 to 1, or `transparent`.
@@ -682,7 +682,7 @@ pub fn write_new_theme(dir: &Path, id: &str, json: &str) -> std::io::Result<Path
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other("too many theme copies"))
+    Err(std::io::Error::other(key!("too many theme copies")))
 }
 
 /// The theme on screen, every token resolved.

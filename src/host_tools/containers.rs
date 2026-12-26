@@ -1,10 +1,12 @@
 //! Docker and Podman containers, listed and controlled through their own
 //! command line, so the user's contexts and rootless setups work.
 
+use crate::i18n::{tr, tr_in};
+use crate::trf;
 use flint_core::remote_command::CommandOutput;
 use serde_json::Value;
 
-use super::{clean_text, host_message, is_sudo_refused, ToolError};
+use super::{clean_text, host_message, is_sudo_missing, is_sudo_refused, ToolError};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Engine {
@@ -93,19 +95,28 @@ impl ContainerAction {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Start => "Start",
-            Self::Restart => "Restart",
-            Self::Stop => "Stop",
-            Self::Remove => "Remove",
+            Self::Start => tr("Start"),
+            Self::Restart => tr("Restart"),
+            Self::Stop => tr("Stop"),
+            Self::Remove => tr_in("container", "Remove"),
+        }
+    }
+
+    pub fn question(self, name: &str) -> String {
+        match self {
+            Self::Start => trf!("Start {name}?", name = name),
+            Self::Restart => trf!("Restart {name}?", name = name),
+            Self::Stop => trf!("Stop {name}?", name = name),
+            Self::Remove => trf!("Remove container {name}?", name = name),
         }
     }
 
     pub fn progress(self) -> &'static str {
         match self {
-            Self::Start => "Starting\u{2026}",
-            Self::Restart => "Restarting\u{2026}",
-            Self::Stop => "Stopping\u{2026}",
-            Self::Remove => "Removing\u{2026}",
+            Self::Start => tr("Starting\u{2026}"),
+            Self::Restart => tr("Restarting\u{2026}"),
+            Self::Stop => tr("Stopping\u{2026}"),
+            Self::Remove => tr("Removing\u{2026}"),
         }
     }
 
@@ -160,12 +171,14 @@ pub fn is_permission_error(output: &CommandOutput) -> bool {
 pub fn failure(engine: Engine, is_sudo: bool, output: &CommandOutput) -> ToolError {
     let name = engine.label();
     let detail = Some(host_message(output));
-    if is_permission_error(output) || (is_sudo && is_sudo_refused(output)) {
+    let is_sudo_useless = is_sudo && (is_sudo_refused(output) || is_sudo_missing(output));
+    if is_permission_error(output) || is_sudo_useless {
         return ToolError {
-            title: format!(
-                "This user may not use {name}. Add it to the {} group and sign in again, \
+            title: trf!(
+                "This user may not use {name}. Add it to the {group} group and sign in again, \
                  or allow sudo without a password.",
-                engine.program()
+                name = name,
+                group = engine.program()
             ),
             detail,
             is_permission: true,
@@ -173,9 +186,12 @@ pub fn failure(engine: Engine, is_sudo: bool, output: &CommandOutput) -> ToolErr
     }
     let said = output.stderr.to_lowercase();
     if said.contains("cannot connect to") || said.contains("failed to connect to the docker") {
-        return ToolError::new(format!("{name} is not running on this host."), detail);
+        return ToolError::new(
+            trf!("{name} is not running on this host.", name = name),
+            detail,
+        );
     }
-    ToolError::new(format!("{name} reported an error."), detail)
+    ToolError::new(trf!("{name} reported an error.", name = name), detail)
 }
 
 /// One JSON object per line. A line that is not one, like the last of a cut

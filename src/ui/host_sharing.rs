@@ -5,6 +5,8 @@ use gpui::{App, ClickEvent, Entity, Window};
 use gpui_component::WindowExt as _;
 use uuid::Uuid;
 
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::ContextMenuItem;
 use crate::ui::sync_service::SyncService;
@@ -47,12 +49,14 @@ pub fn set_shared(
     cx.defer(move |cx| {
         let asked = window.update(cx, |_, window, cx| {
             let question = Question {
-                title: "Share without the one-time code secret?".into(),
-                message: "The code secret of this host does not go to the team, and it is \
-                          removed here too. After that the code has to be typed at every sign-in."
-                    .into(),
+                title: tr("Share without the one-time code secret?").into(),
+                message: tr(
+                    "The code secret of this host does not go to the team, and it is \
+                          removed here too. After that the code has to be typed at every sign-in.",
+                )
+                .into(),
                 preview: None,
-                confirm_label: "Share".into(),
+                confirm_label: tr("Share").into(),
                 is_danger: true,
             };
             confirm_dialog::ask(question, window, cx, move |_, cx| {
@@ -94,9 +98,11 @@ fn share_now(vault_state: &Entity<VaultState>, id: Uuid, vault_id: Option<Uuid>,
     };
     SyncService::global(cx).update(cx, |service, cx| service.sync_now(cx));
     if let (Some((key_name, team)), Some(window)) = (shared_key, cx.active_window()) {
-        let message = format!(
+        let message = trf!(
             "The key \"{key_name}\" is now shared with {team} too: every member who sees the \
-             host can use it."
+             host can use it.",
+            key_name = key_name,
+            team = team
         );
         // The menu click still holds the window, so wait until it lets go.
         cx.defer(move |cx| {
@@ -137,7 +143,7 @@ fn export_key_menu(
     if let [(_, key)] = keys.as_slice() {
         return Some(ContextMenuItem::new(
             id,
-            "Export SSH key to host",
+            tr("Export SSH key to host"),
             on_pick(*key),
         ));
     }
@@ -149,7 +155,7 @@ fn export_key_menu(
         .enumerate()
         .map(|(ix, (name, key))| ContextMenuItem::new((id, ix), name, on_pick(key)).icon(ICON))
         .collect();
-    Some(ContextMenuItem::new(id, "Export key to host", |_, _, _| {}).submenu(items))
+    Some(ContextMenuItem::new(id, tr("Export key to host"), |_, _, _| {}).submenu(items))
 }
 
 /// The name of the login key that sharing a host into `vault_id` gives the team as well.
@@ -180,20 +186,20 @@ fn sharing_choices(
 ) -> Vec<(String, Option<Uuid>)> {
     let Some(home) = home else {
         let share = |(_, vault_id, label): &(Uuid, Uuid, String)| {
-            (format!("Share with {label}"), Some(*vault_id))
+            (trf!("Share with {label}", label = label), Some(*vault_id))
         };
         return targets.iter().map(share).collect();
     };
     let Some((team_id, _, label)) = targets.iter().find(|(_, vault_id, _)| *vault_id == home)
     else {
-        return vec![("Stop sharing".to_string(), None)];
+        return vec![(tr("Stop sharing").to_string(), None)];
     };
-    let mut choices = vec![(format!("Stop sharing with {label}"), None)];
+    let mut choices = vec![(trf!("Stop sharing with {label}", label = label), None)];
     for (_, vault_id, label) in targets
         .iter()
         .filter(|(team, vault, _)| team == team_id && *vault != home)
     {
-        choices.push((format!("Move to {label}"), Some(*vault_id)));
+        choices.push((trf!("Move to {label}", label = label), Some(*vault_id)));
     }
     choices
 }

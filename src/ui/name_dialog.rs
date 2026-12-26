@@ -9,6 +9,7 @@ use gpui_component::{
     v_flex, WindowExt as _,
 };
 
+use crate::i18n::tr;
 use crate::ui::{controls, dialog_chrome, rems_from_px, scaled_px, DIALOG_NARROW};
 
 pub struct NameRequest {
@@ -81,7 +82,7 @@ fn submit(view: &Entity<NameDialog>, window: &mut Window, cx: &mut App) -> bool 
     let name = dialog.input.read(cx).value().trim().to_string();
     let save = dialog.save.clone();
     let result = match name.is_empty() {
-        true => Err("Enter a name.".to_string()),
+        true => Err(tr("Enter a name.").to_string()),
         false => save(&name, window, cx),
     };
     let Err(error) = result else {
@@ -97,7 +98,7 @@ fn submit(view: &Entity<NameDialog>, window: &mut Window, cx: &mut App) -> bool 
 impl Render for NameDialog {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let view = cx.entity();
-        let cancel = controls::quiet_button("name-cancel", "Cancel")
+        let cancel = controls::quiet_button("name-cancel", tr("Cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
         let confirm = controls::primary_button("name-save", self.confirm_label).on_click(
             move |_, window, cx| {

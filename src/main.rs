@@ -8,20 +8,26 @@ use gpui::{
 };
 use gpui_component::{theme::ThemeMode, Root};
 
+mod announcement;
 mod app_discovery;
 mod app_icon;
 mod assets;
 mod authorized_keys;
 mod avatar;
+mod core_errors;
 mod file_associations;
 mod file_edit;
 mod file_open;
 mod host_tools;
+mod i18n;
 mod import;
+mod import_files;
 mod logging;
+mod mcp;
 mod open_tabs;
 mod preferences;
 mod release_message;
+mod release_notes;
 mod self_update;
 mod server_stats;
 mod settings_sync;
@@ -51,6 +57,11 @@ fn main() {
     flint_core::app::set_version(version::CURRENT);
 
     vault::memory::disable_core_dumps();
+
+    // Before anything that may print: stdout carries the protocol.
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "mcp") {
+        mcp::bridge::run();
+    }
 
     logging::init();
     std::thread::spawn(self_update::remove_leftovers);
@@ -90,6 +101,7 @@ fn main() {
 
             // Loaded before the vault so the unlock screen is already themed.
             let prefs = Preferences::load_or_default();
+            i18n::set(prefs.language);
             let theme_preference = prefs.theme;
             cx.set_global(prefs);
             crate::ui::keymap::apply(cx);
@@ -169,8 +181,9 @@ fn main() {
                             window_placement::remember(window, cx)
                         })
                         .detach();
-                        let root =
+                        let mut root =
                             Root::new(AnyView::from(view), window, cx).line_height(relative(1.3));
+                        root.text_style().font_fallbacks = theme::font_fallbacks();
                         if theme::can_blur() {
                             root.bg(gpui::transparent_black())
                         } else {

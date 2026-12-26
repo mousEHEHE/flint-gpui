@@ -2,12 +2,15 @@ use gpui::prelude::*;
 use gpui::{div, App, ClipboardItem, Context, Window};
 use gpui_component::{h_flex, tooltip::Tooltip, v_flex, Disableable as _, Icon};
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::preferences::{Preferences, UpdateChecks};
+use crate::trf;
 use crate::ui::rems_from_px;
 use crate::ui::update_service::UpdateService;
 
-use super::appearance::apply_appearance;
-use super::common::{findable, note_line, row};
+use super::appearance::{apply_appearance, apply_language};
+use super::common::{findable, note_line, row, wide_row};
 use super::view::{SettingsView, SettingsViewEvent};
 use crate::ui::controls::{self, group, TabStop as _};
 
@@ -39,7 +42,7 @@ impl SettingsView {
         let log_file = log_path
             .as_ref()
             .map(|path| path.display().to_string())
-            .unwrap_or_else(|| "not available".to_string());
+            .unwrap_or_else(|| tr("not available").to_string());
         let value = |text: String| {
             div()
                 .max_w(rems_from_px(360.))
@@ -64,7 +67,7 @@ impl SettingsView {
                 .cursor_pointer()
                 .hover(|style| style.text_color(crate::theme::text()).underline())
                 .tooltip(|window, cx| {
-                    Tooltip::new(crate::ui::update_view::REVEAL_LABEL).build(window, cx)
+                    Tooltip::new(tr(crate::ui::update_view::REVEAL_LABEL)).build(window, cx)
                 })
                 .on_click(move |_, _, _| {
                     let log_path = log_path.clone();
@@ -79,31 +82,38 @@ impl SettingsView {
             None => path.into_any_element(),
         };
 
+        let whats_new = controls::quiet_button("about-whats-new", tr("What's new"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsViewEvent::ShowWhatsNew)));
+        let version = h_flex()
+            .gap(rems_from_px(8.))
+            .child(value(version))
+            .child(whats_new);
+
         let mut about_rows = vec![
-            row("Version", None, value(version)).into_any_element(),
-            row("License", None, value("GPL-3.0-only".into())).into_any_element(),
-            row("Log file", None, path).into_any_element(),
+            row(tr("Version"), None, version).into_any_element(),
+            row(tr("License"), None, value("GPL-3.0-only".into())).into_any_element(),
+            row(tr("Log file"), None, path).into_any_element(),
         ];
         if crate::update::platform().is_some() {
             about_rows.extend(self.render_update_check(cx));
         }
 
-        let star = controls::quiet_button("about-star", "Star")
+        let star = controls::quiet_button("about-star", tr("Star"))
             .icon(Icon::empty().path("icons/star.svg"))
             .on_click(|_, _, cx| cx.open_url(crate::logging::REPOSITORY_URL));
         let links = h_flex()
             .gap(rems_from_px(8.))
             .flex_wrap()
             .child(
-                controls::quiet_button("about-repository", "Repository")
+                controls::quiet_button("about-repository", tr("Repository"))
                     .on_click(|_, _, cx| cx.open_url(crate::logging::REPOSITORY_URL)),
             )
             .child(
-                controls::quiet_button("about-report-issue", "Report an issue")
+                controls::quiet_button("about-report-issue", tr("Report an issue"))
                     .on_click(|_, _, cx| cx.open_url(crate::logging::ISSUES_URL)),
             )
             .child(
-                controls::quiet_button("about-copy-diagnostics", "Copy diagnostics").on_click(
+                controls::quiet_button("about-copy-diagnostics", tr("Copy diagnostics")).on_click(
                     |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(
                             crate::logging::diagnostics_text(),
@@ -113,31 +123,32 @@ impl SettingsView {
             );
 
         v_flex()
-            .child(group("About flint", about_rows))
-            .child(group("Settings file", self.render_settings_file(cx)))
+            .child(group("", about_rows))
+            .child(group(tr("Settings"), self.render_settings_file(cx)))
             .child(group(
-                "Help",
+                tr("Help"),
                 vec![
                     row(
-                        "Like flint?",
-                        Some("A star on GitHub helps other people find it.".into()),
+                        tr("Like flint?"),
+                        Some(tr("A star on GitHub helps other people find it.").into()),
                         star,
                     )
                     .into_any_element(),
                     findable(
-                        "Help",
-                        controls::block(links).child(controls::description_text(
+                        tr("Help"),
+                        controls::block(links).child(controls::description_text(tr(
                             "Diagnostics are just the version and your OS. The log file has \
                              host and user names, so look through it before you attach it.",
-                        )),
+                        ))),
                     )
                     .into_any_element(),
                 ],
             ))
             .child(
-                controls::description_text("flint is free software (GPL-3.0) with no warranty.")
-                    .mt(rems_from_px(16.))
-                    .mx(rems_from_px(2.)),
+                controls::description_text(tr(
+                    "flint is free software (GPL-3.0) with no warranty.",
+                ))
+                .mt(rems_from_px(16.)),
             )
     }
 
@@ -145,42 +156,44 @@ impl SettingsView {
         let file_buttons = h_flex()
             .gap(rems_from_px(8.))
             .child(
-                controls::quiet_button("settings-file-open", "Open")
+                controls::quiet_button("settings-file-open", tr("Open"))
                     .on_click(|_, _, cx| open_settings_file(false, cx)),
             )
             .child(
                 controls::quiet_button(
                     "settings-file-reveal",
-                    crate::ui::update_view::REVEAL_LABEL,
+                    tr(crate::ui::update_view::REVEAL_LABEL),
                 )
                 .on_click(|_, _, cx| open_settings_file(true, cx)),
             );
         let transfer_buttons = h_flex()
             .gap(rems_from_px(8.))
             .child(
-                controls::quiet_button("settings-export", "Export settings…")
+                controls::quiet_button("settings-export", tr("Export settings…"))
                     .on_click(cx.listener(|this, _, window, cx| this.export_settings(window, cx))),
             )
             .child(
-                controls::quiet_button("settings-import", "Import settings…")
+                controls::quiet_button("settings-import", tr("Import settings…"))
                     .on_click(cx.listener(|this, _, window, cx| this.import_settings(window, cx))),
             );
         vec![
-            row(
-                "Settings file",
-                Some("preferences.json. Hand edits apply at the next start.".into()),
-                file_buttons,
+            findable(
+                tr("Settings file"),
+                wide_row(
+                    controls::row_label(tr("Settings file")),
+                    tr("preferences.json. Hand edits apply at the next start."),
+                    file_buttons,
+                ),
             )
             .into_any_element(),
             v_flex()
-                .child(row(
-                    "Export or import",
-                    Some(
-                        "Moves settings to another computer. Vault, sync and pinned hosts \
-                         stay on each computer."
-                            .into(),
+                .child(findable(
+                    tr("Export or import"),
+                    wide_row(
+                        controls::row_label(tr("Export or import")),
+                        tr("The vault, sync and pinned hosts stay on each computer"),
+                        transfer_buttons,
                     ),
-                    transfer_buttons,
                 ))
                 .children(note_line(&self.settings_file_note))
                 .into_any_element(),
@@ -211,11 +224,11 @@ impl SettingsView {
             let note = match written {
                 Ok(()) => {
                     tracing::info!(path = %shown, "settings exported");
-                    Ok(format!("Exported to {shown}"))
+                    Ok(trf!("Exported to {shown}", shown = shown))
                 }
                 Err(e) => {
                     tracing::error!(?e, path = %shown, "failed to export settings");
-                    Err(format!("Could not save the file: {e}"))
+                    Err(trf!("Could not save the file: {e}", e = tr_error(&e)))
                 }
             };
             this.update(cx, |this, cx| {
@@ -242,7 +255,7 @@ impl SettingsView {
             this.update_in(cx, |this, window, cx| {
                 let note = match read {
                     Ok(data) => this.apply_imported_settings(&data, window, cx),
-                    Err(e) => Err(format!("Could not read the file: {e}")),
+                    Err(e) => Err(trf!("Could not read the file: {e}", e = tr_error(&e))),
                 };
                 this.settings_file_note = Some(note);
                 cx.notify();
@@ -260,16 +273,16 @@ impl SettingsView {
     ) -> Result<String, String> {
         let imported = Preferences::import_json(cx.global::<Preferences>(), data).map_err(|e| {
             tracing::warn!(?e, "settings import refused");
-            format!("Not imported: {e}")
+            trf!("Not imported: {e}", e = tr_error(&e))
         })?;
         Preferences::update(cx, |prefs| *prefs = imported);
-        crate::ui::keymap::apply(cx);
+        apply_language(window, cx);
         apply_appearance(window, cx);
         let command = Preferences::editor_command(cx);
         self.editor_command
             .update(cx, |input, cx| input.set_value(command, window, cx));
         tracing::info!("settings imported");
-        Ok("Settings imported".into())
+        Ok(tr("Settings imported").into())
     }
 
     /// The "Check for updates on start" preference, with a button to check
@@ -285,7 +298,7 @@ impl SettingsView {
                 .filter(|_| !service.is_checking)
                 .and_then(|at| at.elapsed().ok())
                 .and_then(|passed| std::time::Instant::now().checked_sub(passed))
-                .map(|at| format!(" \u{b7} checked {}", super::ago(at)));
+                .map(|at| trf!(" \u{b7} checked {when}", when = super::ago(at)));
             (
                 service.is_checking,
                 service.result_line(is_automatic),
@@ -299,13 +312,13 @@ impl SettingsView {
             .items_center()
             .when(has_update, |el| {
                 el.child(
-                    controls::primary_button("about-view-update", "View update").on_click(
+                    controls::primary_button("about-view-update", tr("View update")).on_click(
                         cx.listener(|_, _, _, cx| cx.emit(SettingsViewEvent::ViewUpdate)),
                     ),
                 )
             })
             .child(
-                controls::quiet_button("about-check-now", "Check now")
+                controls::quiet_button("about-check-now", tr("Check now"))
                     .loading(is_checking)
                     .disabled(is_checking)
                     .on_click(|_, _, cx| {
@@ -315,8 +328,8 @@ impl SettingsView {
 
         vec![
             row(
-                "Check for updates on start",
-                Some("On start and every 6 hours. It sends only your OS name.".into()),
+                tr("Check for updates on start"),
+                Some(tr("On start and every 6 hours. It sends only your OS name.").into()),
                 controls::switch("about-check-for-updates", is_automatic, |is_on, _, cx| {
                     let answer = if is_on {
                         UpdateChecks::OnStart
@@ -329,7 +342,7 @@ impl SettingsView {
             )
             .into_any_element(),
             row(
-                "Updates",
+                tr("Updates"),
                 Some(format!("{result}{checked}").into()),
                 check_controls,
             )

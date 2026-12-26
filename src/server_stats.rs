@@ -2,6 +2,7 @@
 //! channel, and the parsing of what it prints. The numbers come from `/proc`,
 //! so the live part needs a Linux server.
 
+use crate::key;
 use std::collections::HashMap;
 use std::time::Duration;
 
@@ -158,16 +159,16 @@ fn address_label(interface: &str, ip: &str) -> &'static str {
     }
     match ip.parse::<IpAddr>() {
         Ok(IpAddr::V4(v4)) if v4.is_loopback() => "Loopback",
-        Ok(IpAddr::V4(v4)) if v4.is_private() => "Private IPv4",
+        Ok(IpAddr::V4(v4)) if v4.is_private() => key!("Private IPv4"),
         Ok(IpAddr::V4(v4)) if v4.is_link_local() => "Link-local",
         // 100.64.0.0/10, also what Tailscale hands out
         Ok(IpAddr::V4(v4)) if v4.octets()[0] == 100 && v4.octets()[1] & 0xC0 == 64 => "CGNAT",
-        Ok(IpAddr::V4(_)) => "Public IPv4",
+        Ok(IpAddr::V4(_)) => key!("Public IPv4"),
         Ok(IpAddr::V6(v6)) if v6.is_loopback() => "Loopback",
         Ok(IpAddr::V6(v6)) if v6.is_unicast_link_local() => "Link-local",
-        Ok(IpAddr::V6(v6)) if v6.is_unique_local() => "Private IPv6",
-        Ok(IpAddr::V6(_)) => "Public IPv6",
-        Err(_) => "Address",
+        Ok(IpAddr::V6(v6)) if v6.is_unique_local() => key!("Private IPv6"),
+        Ok(IpAddr::V6(_)) => key!("Public IPv6"),
+        Err(_) => key!("Address"),
     }
 }
 
@@ -374,6 +375,7 @@ fn parse_net(lines: &[&str]) -> (u64, u64) {
 fn parse_disks(lines: &[&str]) -> Vec<Disk> {
     let mut disks: Vec<Disk> = Vec::new();
     let mut seen_devices: Vec<&str> = Vec::new();
+    let mut overlay = None;
     for line in lines.iter().skip(1) {
         let words: Vec<&str> = line.split_whitespace().collect();
         if words.len() < 6 {
@@ -381,6 +383,10 @@ fn parse_disks(lines: &[&str]) -> Vec<Disk> {
         }
         let device = words[0];
         let mount = words[5..].join(" ");
+        // Containers bind single files there, such as /etc/hosts.
+        if mount.starts_with("/etc/") {
+            continue;
+        }
         let is_block_device = device.starts_with("/dev/") && !device.starts_with("/dev/loop");
         if mount != "/" && !is_block_device {
             continue;
@@ -391,12 +397,23 @@ fn parse_disks(lines: &[&str]) -> Vec<Disk> {
         let (Ok(size), Ok(used)) = (words[1].parse::<u64>(), words[2].parse::<u64>()) else {
             continue;
         };
-        seen_devices.push(device);
-        disks.push(Disk {
+        let disk = Disk {
             mount,
             size: size * 1024,
             used: used * 1024,
-        });
+        };
+        // The disk the overlay lies on, seen through a folder bound into the container.
+        let is_overlay_disk = overlay
+            .as_ref()
+            .is_some_and(|root: &Disk| (root.size, root.used) == (disk.size, disk.used));
+        if is_overlay_disk {
+            continue;
+        }
+        if device == "overlay" {
+            overlay = Some(disk.clone());
+        }
+        seen_devices.push(device);
+        disks.push(disk);
     }
     disks
 }
@@ -542,6 +559,21 @@ tmpfs               804064      1764    802300       1% /run
             "overlay 1000 500 500 50% /",
         ];
         assert_eq!(parse_disks(&df).len(), 1);
+    }
+
+    #[test]
+    fn a_container_shows_its_root_and_other_disks_only() {
+        let df = [
+            "Filesystem 1024-blocks Used Available Capacity Mounted on",
+            "overlay 1000 500 500 50% /",
+            "/dev/vda1 1000 500 500 50% /etc/resolv.conf",
+            "/dev/vda1 1000 500 500 50% /app/config.yml",
+            "/dev/vdb1 3000 100 2900 4% /etc/hosts",
+            "/dev/vdc1 1000 10 990 1% /data",
+        ];
+        let disks = parse_disks(&df);
+        let mounts: Vec<&str> = disks.iter().map(|d| d.mount.as_str()).collect();
+        assert_eq!(mounts, ["/", "/data"]);
     }
 
     #[test]

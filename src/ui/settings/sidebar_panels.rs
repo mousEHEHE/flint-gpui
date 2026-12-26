@@ -2,6 +2,7 @@ use gpui::prelude::*;
 use gpui::{App, Context, SharedString, Window};
 use gpui_component::v_flex;
 
+use crate::i18n::tr;
 use crate::preferences::{HostSubtitle, PanelSection, Preferences, RECENT_HOSTS_LIMITS};
 use crate::ui::confirm_dialog::{self, Question};
 
@@ -12,8 +13,8 @@ use crate::ui::controls::{self, group, Choice};
 impl SettingsView {
     pub(super) fn render_sidebar_panels(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
-            .child(group("Sidebar", self.render_sidebar_options(cx)))
-            .child(group("Server panel", render_panel_section_options(cx)))
+            .child(group(tr("Sidebar"), self.render_sidebar_options(cx)))
+            .child(group(tr("Server panel"), render_panel_section_options(cx)))
             .child(group("", vec![render_reset_all(cx).into_any_element()]))
     }
 
@@ -34,8 +35,7 @@ impl SettingsView {
 
         let mut rows = vec![switch_row(
             "sidebar-recent",
-            "Show recent hosts",
-            Some("A list of the hosts you opened last"),
+            tr("Show recent hosts"),
             |p| p.is_recent_hosts_shown,
             |p, is_on| p.is_recent_hosts_shown = is_on,
             cx,
@@ -63,8 +63,8 @@ impl SettingsView {
             );
             rows.push(
                 row(
-                    "Recent hosts",
-                    Some("How many the Recent list keeps".into()),
+                    tr("Recent hosts"),
+                    Some(tr("How many the Recent list keeps").into()),
                     limit,
                 )
                 .into_any_element(),
@@ -77,50 +77,38 @@ impl SettingsView {
             subtitle_dropdown,
             cx,
         );
-        rows.push(
-            row(
-                "Next to a host's name",
-                Some("The grey text after each host in the sidebar".into()),
-                subtitle_control,
-            )
-            .into_any_element(),
-        );
+        rows.push(row(tr("Next to a host's name"), None, subtitle_control).into_any_element());
         rows.push(switch_row(
             "sidebar-compact",
-            "Compact rows",
-            Some("Shorter rows fit more hosts"),
+            tr("Compact rows"),
             |p| p.is_sidebar_compact,
             |p, is_on| p.is_sidebar_compact = is_on,
             cx,
         ));
         rows.push(switch_row(
             "sidebar-icons-colored",
-            "Coloured host icons",
-            Some("Show distro icons in their own colours in the sidebar"),
+            tr("Coloured host icons"),
             |p| p.is_sidebar_icons_colored,
             |p, is_on| p.is_sidebar_icons_colored = is_on,
             cx,
         ));
         rows.push(switch_row(
             "sidebar-section-groups",
-            "Show groups",
-            Some("Folders of hosts"),
+            tr("Show groups"),
             |p| p.is_sidebar_groups_shown,
             |p, is_on| p.is_sidebar_groups_shown = is_on,
             cx,
         ));
         rows.push(switch_row(
             "sidebar-section-pinned",
-            "Show pinned",
-            Some("Hosts you starred"),
+            tr("Show pinned"),
             |p| p.is_sidebar_pinned_shown,
             |p, is_on| p.is_sidebar_pinned_shown = is_on,
             cx,
         ));
         rows.push(switch_row(
             "sidebar-feedback",
-            "Show the feedback button",
-            None,
+            tr("Show the feedback button"),
             |p| p.is_feedback_button_shown,
             |p, is_on| p.is_feedback_button_shown = is_on,
             cx,
@@ -133,7 +121,6 @@ impl SettingsView {
 fn switch_row(
     id: &'static str,
     label: &'static str,
-    description: Option<&'static str>,
     get: fn(&Preferences) -> bool,
     set: fn(&mut Preferences, bool),
     cx: &App,
@@ -149,7 +136,7 @@ fn switch_row(
         switch,
         cx,
     );
-    row(label, description.map(SharedString::from), control).into_any_element()
+    row(label, None, control).into_any_element()
 }
 
 /// Which blocks the server panel shows. The panel's own menu does the same.
@@ -176,18 +163,18 @@ fn render_panel_section_options(cx: &App) -> Vec<gpui::AnyElement> {
 }
 
 fn render_reset_all(cx: &App) -> gpui::Div {
-    let button = controls::danger_button("sidebar-panels-reset-all", "Reset all", true, cx)
+    let button = controls::danger_button("sidebar-panels-reset-all", tr("Reset all"), true, cx)
         .on_click(|_, window, cx| {
             let question = Question {
-                title: "Reset all sidebar and panel settings?".into(),
-                message: "Sidebar and server panel settings go back to their defaults.".into(),
+                title: tr("Reset all sidebar and panel settings?").into(),
+                message: tr("Sidebar and server panel settings go back to their defaults.").into(),
                 preview: None,
-                confirm_label: "Reset".into(),
+                confirm_label: tr("Reset").into(),
                 is_danger: true,
             };
             confirm_dialog::ask(question, window, cx, reset_sidebar_panels);
         });
-    row("Reset all sidebar and panel settings", None, button)
+    row(tr("Reset all sidebar and panel settings"), None, button)
 }
 
 fn reset_sidebar_panels(_: &mut Window, cx: &mut App) {

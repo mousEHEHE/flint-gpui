@@ -35,9 +35,11 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Port forwarding: local, remote and dynamic.
 - Docker and Podman containers, systemd services with their logs, processes, open ports and tmux sessions of a server, in the Tools tab of the side panel. A port can be forwarded with one click.
 - Terminal with tabs and search. It can suggest commands from shell history of the server.
+- Jump to the previous or next command with Cmd+Up and Cmd+Down (Ctrl+Up and Ctrl+Down on Windows and Linux), copy the output of one command, and see which one failed, when the shell marks its commands (OSC 133). Settings > Terminal has the line for bash and zsh.
 - Two terminals side by side: Cmd+D (Ctrl+Shift+D on Windows and Linux), again to join them.
-- A terminal on your own computer too (macOS and Linux): Option+Cmd+T, or "Local terminal" in the command palette.
-- A local terminal next to a server's, in the same tab: Shift+Cmd+D (Ctrl+Alt+Shift+D on Linux), or the laptop button by the terminal tabs.
+- A grid of terminals from all open hosts: Cmd+G (Ctrl+Shift+G on Windows and Linux). Switch tiles on to type into several of them at once.
+- A terminal on your own computer too: Option+Cmd+T (Ctrl+Alt+Shift+T on Windows and Linux), or "Local terminal" in the command palette. On Windows it is PowerShell.
+- A local terminal next to a server's, in the same tab: Shift+Cmd+D (Ctrl+Alt+Shift+D on Windows and Linux), or the laptop button by the terminal tabs.
 - Powerline and Nerd Font icons in prompts and status bars (starship, Zellij, tmux) show without installing a font.
 - Two-panel file manager, local and remote, or two servers. Drag and drop works.
 - Pause and resume an upload or download, also after a lost connection.
@@ -46,7 +48,9 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Open a remote file in your local editor, it uploads back when you save (macOS and Windows).
 - A color for a host, so you see which one is production.
 - Snippets.
-- Import from `~/.ssh/config`, and from PuTTY on Windows with its `.ppk` keys. A `.ppk` key can also be added in Settings.
+- Import from `~/.ssh/config`, with jump hosts, port forwards and remote commands, and from PuTTY on Windows with its `.ppk` keys. Also from files of MobaXterm, Xshell and SecureCRT, and from CSV. The passwords in these are not read. A `.ppk` key can also be added in Settings.
+- Claude Code and other AI agents can run commands and read and write files on the hosts you choose (`flint mcp`). Off by default, asks before each call or allows a host, and never gives them a password or key.
+- Interface in ten languages: English, Russian, German, Spanish, French, Portuguese (Brazil), Hindi, Chinese (simplified), Japanese and Korean.
 - Everything is kept in a vault with master password and a 24-word recovery phrase.
 - Export of your own hosts, keys and snippets to one encrypted file, and import from it.
 - Deleted hosts, keys and snippets can be restored for 30 days on the same computer.
@@ -88,7 +92,6 @@ sudo apt install build-essential clang cmake pkg-config \
 ## What is missing
 
 - No X11 forwarding.
-- No local terminal on Windows yet.
 - The vault does not lock by itself, only when you lock it.
 - A paused file transfer does not survive closing its tab or the app.
 - Linux build is almost not tested.

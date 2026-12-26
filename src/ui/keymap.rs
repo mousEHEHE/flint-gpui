@@ -11,6 +11,7 @@ use gpui::{
     SharedString,
 };
 
+use crate::key;
 use crate::preferences::Preferences;
 use crate::ui::app_view::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
@@ -25,10 +26,14 @@ use crate::ui::file_pane_keys::{PaneCommand, KEY_CONTEXT as FILE_PANE};
 use crate::ui::keyboard_layout::{chord_variants, unshifted_us_key, us_layout_key};
 use crate::ui::server_form::{SaveForm, KEY_CONTEXT as SERVER_FORM};
 use crate::ui::servers_view::{DeleteSelectedHosts, FocusHostSearch, KEY_CONTEXT as HOST_LIST};
+use crate::ui::terminal_grid::{
+    FocusTileDown, FocusTileLeft, FocusTileRight, FocusTileUp, ToggleGrid,
+    KEY_CONTEXT as TERMINAL_GRID,
+};
 use crate::ui::terminal_search::ToggleSearch;
 use crate::ui::terminal_view::{
-    ClearScreen, CopySelection, DecreaseFontSize, FillPassword, IncreaseFontSize, Paste,
-    ResetFontSize, SelectAll,
+    ClearScreen, CopySelection, DecreaseFontSize, FillPassword, IncreaseFontSize, NextCommand,
+    Paste, PreviousCommand, ResetFontSize, SelectAll,
 };
 
 /// Command id to chord. `None` means the user removed the shortcut; a command
@@ -55,11 +60,11 @@ impl Group {
 
     pub fn label(self) -> &'static str {
         match self {
-            Group::General => "General",
-            Group::Tabs => "Tabs & panes",
-            Group::Terminal => "Terminal",
-            Group::Files => "Files",
-            Group::Hosts => "Host list",
+            Group::General => key!("General"),
+            Group::Tabs => key!("Tabs & panes"),
+            Group::Terminal => key!("Terminal"),
+            Group::Files => key!("Files"),
+            Group::Hosts => key!("Host list"),
         }
     }
 }
@@ -139,6 +144,24 @@ const fn terminal(
     }
 }
 
+const fn in_grid(
+    id: &'static str,
+    label: &'static str,
+    mac: &'static str,
+    other: &'static str,
+    bind: fn(&str, Option<&str>) -> KeyBinding,
+) -> Command {
+    Command {
+        id,
+        label,
+        group: Group::Tabs,
+        mac,
+        other,
+        context: Some(TERMINAL_GRID),
+        run: Run::Action(bind),
+    }
+}
+
 const fn files(
     id: &'static str,
     label: &'static str,
@@ -183,86 +206,94 @@ use Group::{General, Tabs};
 // spelled as the symbol it types ("cmd-}"), the way gpui reports the press.
 #[rustfmt::skip]
 pub const COMMANDS: &[Command] = &[
-    global("app.quit", "Quit", General, "cmd-q", "", action::<Quit>),
-    global("app.settings", "Settings", General, "cmd-,", "ctrl-,", action::<ToggleSettings>),
-    global("app.command_palette", "Command palette", General, "cmd-p", "ctrl-shift-p", action::<ToggleCommandPalette>),
-    global("app.lock", "Lock vault", General, "cmd-l", "ctrl-shift-l", action::<LockVault>),
-    global("app.new_host", "New host", General, "cmd-t", "ctrl-shift-t", action::<NewConnection>),
-    global("app.toggle_sidebar", "Show or hide sidebar", General, "ctrl-cmd-s", "ctrl-shift-s", action::<ToggleSidebar>),
+    global("app.quit", key!("Quit"), General, "cmd-q", "", action::<Quit>),
+    global("app.settings", key!("Settings"), General, "cmd-,", "ctrl-,", action::<ToggleSettings>),
+    global("app.command_palette", key!("Command palette"), General, "cmd-p", "ctrl-shift-p", action::<ToggleCommandPalette>),
+    global("app.lock", key!("Lock vault"), General, "cmd-l", "ctrl-shift-l", action::<LockVault>),
+    global("app.new_host", key!("New host"), General, "cmd-t", "ctrl-shift-t", action::<NewConnection>),
+    global("app.toggle_sidebar", key!("Show or hide sidebar"), General, "ctrl-cmd-s", "ctrl-shift-s", action::<ToggleSidebar>),
     Command {
         id: "app.save_host",
-        label: "Save host form",
+        label: key!("Save host form"),
         group: General,
         mac: "cmd-s cmd-enter",
         other: "ctrl-s ctrl-enter",
         context: Some(SERVER_FORM),
         run: Run::Action(action::<SaveForm>),
     },
-    global("app.zoom_in", "Zoom in", General, "cmd-alt-=", "ctrl-alt-=", action::<IncreaseUiScale>),
-    global("app.zoom_out", "Zoom out", General, "cmd-alt--", "ctrl-alt--", action::<DecreaseUiScale>),
-    global("app.zoom_reset", "Reset zoom", General, "cmd-alt-0", "ctrl-alt-0", action::<ResetUiScale>),
-    global("tabs.new_terminal", "New terminal", Tabs, "cmd-n", "ctrl-shift-n", action::<NewTerminal>),
-    global("tabs.local_terminal", "Local terminal", Tabs, "cmd-alt-t", "ctrl-alt-shift-t", action::<OpenLocalTerminal>),
-    global("tabs.split", "Split or join terminals", Tabs, "cmd-d", "ctrl-shift-d", action::<SplitTerminal>),
-    global("tabs.local_beside", "Local terminal beside", Tabs, "cmd-shift-d", "ctrl-alt-shift-d", action::<SplitLocalTerminal>),
-    global("tabs.toggle_files", "Show or hide files", Tabs, "cmd-b", "ctrl-shift-b", action::<ToggleSftpPane>),
-    global("tabs.server_panel", "Show or hide server panel", Tabs, "cmd-i", "ctrl-shift-i", action::<ToggleServerPanel>),
-    global("tabs.focus_files", "Focus files", Tabs, "cmd-shift-e", "ctrl-shift-e", action::<ToggleFilesFocus>),
-    global("tabs.terminal_folder", "Go to the terminal's folder", Tabs, "", "", action::<GoToTerminalFolder>),
-    global("tabs.close", "Close tab", Tabs, "cmd-w", "ctrl-shift-w", action::<CloseTab>),
+    global("app.zoom_in", key!("Zoom in"), General, "cmd-alt-=", "ctrl-alt-=", action::<IncreaseUiScale>),
+    global("app.zoom_out", key!("Zoom out"), General, "cmd-alt--", "ctrl-alt--", action::<DecreaseUiScale>),
+    global("app.zoom_reset", key!("Reset zoom"), General, "cmd-alt-0", "ctrl-alt-0", action::<ResetUiScale>),
+    global("tabs.new_terminal", key!("New terminal"), Tabs, "cmd-n", "ctrl-shift-n", action::<NewTerminal>),
+    global("tabs.local_terminal", key!("Local terminal"), Tabs, "cmd-alt-t", "ctrl-alt-shift-t", action::<OpenLocalTerminal>),
+    global("tabs.split", key!("Split or join terminals"), Tabs, "cmd-d", "ctrl-shift-d", action::<SplitTerminal>),
+    global("tabs.local_beside", key!("Local terminal beside"), Tabs, "cmd-shift-d", "ctrl-alt-shift-d", action::<SplitLocalTerminal>),
+    global("tabs.toggle_files", key!("Show or hide files"), Tabs, "cmd-b", "ctrl-shift-b", action::<ToggleSftpPane>),
+    global("tabs.server_panel", key!("Show or hide server panel"), Tabs, "cmd-i", "ctrl-shift-i", action::<ToggleServerPanel>),
+    global("tabs.focus_files", key!("Focus files"), Tabs, "cmd-shift-e", "ctrl-shift-e", action::<ToggleFilesFocus>),
+    global("tabs.terminal_folder", key!("Go to the terminal's folder"), Tabs, "", "", action::<GoToTerminalFolder>),
+    global("tabs.close", key!("Close tab"), Tabs, "cmd-w", "ctrl-shift-w", action::<CloseTab>),
     // Off macOS Ctrl+Shift+T is already New host, the twin of Cmd+T.
-    global("tabs.reopen", "Reopen closed tab", Tabs, "cmd-shift-t", "ctrl-shift-r", action::<ReopenClosedTab>),
-    global("tabs.next", "Next tab", Tabs, "cmd-}", "ctrl-tab", action::<NextTab>),
-    global("tabs.prev", "Previous tab", Tabs, "cmd-{", "ctrl-shift-tab", action::<PrevTab>),
-    global("tabs.tab_1", "Go to tab 1", Tabs, "cmd-1", "ctrl-1", action::<ActivateTab1>),
-    global("tabs.tab_2", "Go to tab 2", Tabs, "cmd-2", "ctrl-2", action::<ActivateTab2>),
-    global("tabs.tab_3", "Go to tab 3", Tabs, "cmd-3", "ctrl-3", action::<ActivateTab3>),
-    global("tabs.tab_4", "Go to tab 4", Tabs, "cmd-4", "ctrl-4", action::<ActivateTab4>),
-    global("tabs.tab_5", "Go to tab 5", Tabs, "cmd-5", "ctrl-5", action::<ActivateTab5>),
-    global("tabs.tab_6", "Go to tab 6", Tabs, "cmd-6", "ctrl-6", action::<ActivateTab6>),
-    global("tabs.tab_7", "Go to tab 7", Tabs, "cmd-7", "ctrl-7", action::<ActivateTab7>),
-    global("tabs.tab_8", "Go to tab 8", Tabs, "cmd-8", "ctrl-8", action::<ActivateTab8>),
-    global("tabs.tab_9", "Go to tab 9", Tabs, "cmd-9", "ctrl-9", action::<ActivateTab9>),
+    global("tabs.reopen", key!("Reopen closed tab"), Tabs, "cmd-shift-t", "ctrl-shift-r", action::<ReopenClosedTab>),
+    global("tabs.next", key!("Next tab"), Tabs, "cmd-}", "ctrl-tab", action::<NextTab>),
+    global("tabs.prev", key!("Previous tab"), Tabs, "cmd-{", "ctrl-shift-tab", action::<PrevTab>),
+    global("tabs.tab_1", key!("Go to tab 1"), Tabs, "cmd-1", "ctrl-1", action::<ActivateTab1>),
+    global("tabs.tab_2", key!("Go to tab 2"), Tabs, "cmd-2", "ctrl-2", action::<ActivateTab2>),
+    global("tabs.tab_3", key!("Go to tab 3"), Tabs, "cmd-3", "ctrl-3", action::<ActivateTab3>),
+    global("tabs.tab_4", key!("Go to tab 4"), Tabs, "cmd-4", "ctrl-4", action::<ActivateTab4>),
+    global("tabs.tab_5", key!("Go to tab 5"), Tabs, "cmd-5", "ctrl-5", action::<ActivateTab5>),
+    global("tabs.tab_6", key!("Go to tab 6"), Tabs, "cmd-6", "ctrl-6", action::<ActivateTab6>),
+    global("tabs.tab_7", key!("Go to tab 7"), Tabs, "cmd-7", "ctrl-7", action::<ActivateTab7>),
+    global("tabs.tab_8", key!("Go to tab 8"), Tabs, "cmd-8", "ctrl-8", action::<ActivateTab8>),
+    global("tabs.tab_9", key!("Go to tab 9"), Tabs, "cmd-9", "ctrl-9", action::<ActivateTab9>),
     // Off macOS Ctrl+Tab is taken by the session tabs, and vim has Ctrl+PageDown.
-    global("tabs.next_terminal", "Next terminal tab", Tabs, "ctrl-tab", "ctrl-shift-pagedown", action::<NextTerminalTab>),
-    global("tabs.prev_terminal", "Previous terminal tab", Tabs, "ctrl-shift-tab", "ctrl-shift-pageup", action::<PrevTerminalTab>),
-    global("tabs.close_terminal", "Close terminal tab", Tabs, "cmd-shift-w", "ctrl-alt-shift-w", action::<CloseTerminalTab>),
-    global("tabs.other_pane", "Focus other half of split", Tabs, "cmd-alt-right cmd-alt-left", "ctrl-shift-o", action::<FocusOtherPane>),
-    terminal("terminal.copy", "Copy", "cmd-c", "ctrl-shift-c", action::<CopySelection>),
-    terminal("terminal.paste", "Paste", "cmd-v", "ctrl-shift-v", action::<Paste>),
-    terminal("terminal.select_all", "Select all", "cmd-a", "ctrl-shift-a", action::<SelectAll>),
-    terminal("terminal.clear", "Clear screen", "cmd-k", "ctrl-shift-k", action::<ClearScreen>),
-    terminal("terminal.find", "Find", "cmd-f", "ctrl-shift-f", action::<ToggleSearch>),
-    terminal("terminal.fill_password", "Fill saved password", "cmd-shift-p", "ctrl-alt-shift-p", action::<FillPassword>),
-    terminal("terminal.font_bigger", "Bigger text", "cmd-=", "ctrl-=", action::<IncreaseFontSize>),
-    terminal("terminal.font_smaller", "Smaller text", "cmd--", "ctrl--", action::<DecreaseFontSize>),
-    terminal("terminal.font_reset", "Default text size", "cmd-0", "ctrl-0", action::<ResetFontSize>),
-    files("files.edit", "Edit in flint", "cmd-e", "ctrl-e", PaneCommand::Edit),
+    global("tabs.next_terminal", key!("Next terminal tab"), Tabs, "ctrl-tab", "ctrl-shift-pagedown", action::<NextTerminalTab>),
+    global("tabs.prev_terminal", key!("Previous terminal tab"), Tabs, "ctrl-shift-tab", "ctrl-shift-pageup", action::<PrevTerminalTab>),
+    global("tabs.close_terminal", key!("Close terminal tab"), Tabs, "cmd-shift-w", "ctrl-alt-shift-w", action::<CloseTerminalTab>),
+    global("tabs.other_pane", key!("Focus other half of split"), Tabs, "cmd-alt-right cmd-alt-left", "ctrl-shift-o", action::<FocusOtherPane>),
+    global("tabs.grid", key!("Show or leave the terminal grid"), Tabs, "cmd-g", "ctrl-shift-g", action::<ToggleGrid>),
+    in_grid("tabs.tile_left", key!("Grid: tile on the left"), "ctrl-cmd-left", "ctrl-shift-left", action::<FocusTileLeft>),
+    in_grid("tabs.tile_right", key!("Grid: tile on the right"), "ctrl-cmd-right", "ctrl-shift-right", action::<FocusTileRight>),
+    in_grid("tabs.tile_up", key!("Grid: tile above"), "ctrl-cmd-up", "ctrl-shift-up", action::<FocusTileUp>),
+    in_grid("tabs.tile_down", key!("Grid: tile below"), "ctrl-cmd-down", "ctrl-shift-down", action::<FocusTileDown>),
+    terminal("terminal.copy", key!("Copy"), "cmd-c", "ctrl-shift-c", action::<CopySelection>),
+    terminal("terminal.paste", key!("Paste"), "cmd-v", "ctrl-shift-v", action::<Paste>),
+    terminal("terminal.select_all", key!("Select all"), "cmd-a", "ctrl-shift-a", action::<SelectAll>),
+    terminal("terminal.clear", key!("Clear screen"), "cmd-k", "ctrl-shift-k", action::<ClearScreen>),
+    terminal("terminal.find", key!("Find"), "cmd-f", "ctrl-shift-f", action::<ToggleSearch>),
+    // Off macOS as in VS Code: Ctrl+Shift+arrows move in the grid, and desktops take Ctrl+Alt+arrows.
+    terminal("terminal.previous_command", key!("Previous command"), "cmd-up", "ctrl-up", action::<PreviousCommand>),
+    terminal("terminal.next_command", key!("Next command"), "cmd-down", "ctrl-down", action::<NextCommand>),
+    terminal("terminal.fill_password", key!("Fill saved password"), "cmd-shift-p", "ctrl-alt-shift-p", action::<FillPassword>),
+    terminal("terminal.font_bigger", key!("Bigger text"), "cmd-=", "ctrl-=", action::<IncreaseFontSize>),
+    terminal("terminal.font_smaller", key!("Smaller text"), "cmd--", "ctrl--", action::<DecreaseFontSize>),
+    terminal("terminal.font_reset", key!("Default text size"), "cmd-0", "ctrl-0", action::<ResetFontSize>),
+    files("files.edit", key!("Edit in flint"), "cmd-e", "ctrl-e", PaneCommand::Edit),
     Command {
         id: "files.save_edit",
-        label: "Save the file in the editor",
+        label: key!("Save the file in the editor"),
         group: Group::Files,
         mac: "cmd-s",
         other: "ctrl-s",
         context: Some(FILE_EDITOR),
         run: Run::Action(action::<SaveFile>),
     },
-    files("files.rename", "Rename", "f2", "f2", PaneCommand::Rename),
+    files("files.rename", key!("Rename"), "f2", "f2", PaneCommand::Rename),
     // F5 needs Fn on laptops and most laptops have no Delete key, so these
     // keep a second chord.
-    files("files.delete", "Delete", "cmd-backspace delete", "delete ctrl-backspace", PaneCommand::Delete),
-    files("files.transfer", "Upload or download", "cmd-enter f5", "f5 ctrl-enter", PaneCommand::Transfer),
-    files("files.refresh", "Refresh", "cmd-r", "ctrl-r", PaneCommand::Refresh),
-    files("files.filter", "Filter", "cmd-f", "ctrl-f", PaneCommand::ToggleFilter),
-    files("files.select_all", "Select all", "cmd-a", "ctrl-a", PaneCommand::SelectAll),
-    files("files.new_folder", "New folder", "cmd-shift-n", "f7", PaneCommand::NewFolder),
-    files("files.hidden", "Show or hide hidden files", "cmd->", "ctrl->", PaneCommand::ToggleHidden),
-    files("files.back", "Back", "cmd-[", "alt-left", PaneCommand::Back),
-    files("files.forward", "Forward", "cmd-]", "alt-right", PaneCommand::Forward),
-    files("files.copy", "Copy files", "cmd-c", "ctrl-c", PaneCommand::Copy),
-    files("files.paste", "Paste files", "cmd-v", "ctrl-v", PaneCommand::Paste),
-    hosts("hosts.delete", "Delete hosts", "cmd-backspace", "delete", action::<DeleteSelectedHosts>),
-    hosts("hosts.search", "Search hosts", "cmd-f", "ctrl-f", action::<FocusHostSearch>),
+    files("files.delete", key!("Delete"), "cmd-backspace delete", "delete ctrl-backspace", PaneCommand::Delete),
+    files("files.transfer", key!("Upload or download"), "cmd-enter f5", "f5 ctrl-enter", PaneCommand::Transfer),
+    files("files.refresh", key!("Refresh"), "cmd-r", "ctrl-r", PaneCommand::Refresh),
+    files("files.filter", key!("Filter"), "cmd-f", "ctrl-f", PaneCommand::ToggleFilter),
+    files("files.select_all", key!("Select all"), "cmd-a", "ctrl-a", PaneCommand::SelectAll),
+    files("files.new_folder", key!("New folder"), "cmd-shift-n", "f7", PaneCommand::NewFolder),
+    files("files.hidden", key!("Show or hide hidden files"), "cmd->", "ctrl->", PaneCommand::ToggleHidden),
+    files("files.back", key!("Back"), "cmd-[", "alt-left", PaneCommand::Back),
+    files("files.forward", key!("Forward"), "cmd-]", "alt-right", PaneCommand::Forward),
+    files("files.copy", key!("Copy files"), "cmd-c", "ctrl-c", PaneCommand::Copy),
+    files("files.paste", key!("Paste files"), "cmd-v", "ctrl-v", PaneCommand::Paste),
+    hosts("hosts.delete", key!("Delete hosts"), "cmd-backspace", "delete", action::<DeleteSelectedHosts>),
+    hosts("hosts.search", key!("Search hosts"), "cmd-f", "ctrl-f", action::<FocusHostSearch>),
 ];
 
 /// Marks the bindings made from this table, so `apply` can take them out

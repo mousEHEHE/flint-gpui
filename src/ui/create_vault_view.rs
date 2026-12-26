@@ -15,7 +15,10 @@ use secrecy::SecretString;
 use zeroize::Zeroizing;
 
 use crate::account::GitHubStep;
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::touch_id::{self, METHOD_NAME};
+use crate::trf;
 use crate::ui::password_strength::strength_meter;
 use crate::ui::sync_service::{SignIn, SyncService};
 use crate::ui::{controls, lock_screen, rems_from_px, VaultState};
@@ -91,9 +94,9 @@ impl CreateVaultView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let password = masked_input("Password", window, cx);
-        let confirm = masked_input("Confirm password", window, cx);
-        let account_password = masked_input("Account password", window, cx);
+        let password = masked_input(tr("Password"), window, cx);
+        let confirm = masked_input(tr("Confirm password"), window, cx);
+        let account_password = masked_input(tr("Account password"), window, cx);
 
         cx.subscribe_in(&password, window, Self::on_input).detach();
         cx.subscribe_in(&confirm, window, Self::on_input).detach();
@@ -250,10 +253,10 @@ impl CreateVaultView {
         let password = self.password.read(cx).value().to_string();
         let confirm = Zeroizing::new(self.confirm.read(cx).value().to_string());
         if password.is_empty() {
-            return Err("Password cannot be empty.");
+            return Err(tr("Password cannot be empty."));
         }
         if password != *confirm {
-            return Err("Passwords do not match.");
+            return Err(tr("Passwords do not match."));
         }
         Ok(password)
     }
@@ -261,7 +264,7 @@ impl CreateVaultView {
     fn checked_account_password(&self, cx: &App) -> Result<String, &'static str> {
         let password = self.account_password.read(cx).value().to_string();
         if password.is_empty() {
-            return Err("Password cannot be empty.");
+            return Err(tr("Password cannot be empty."));
         }
         Ok(password)
     }
@@ -339,7 +342,7 @@ impl CreateVaultView {
                 Err(e) => {
                     tracing::error!(?e, "vault creation failed");
                     this.step = Step::Form;
-                    this.error = Some(format!("Failed to create vault: {e}"));
+                    this.error = Some(trf!("Failed to create vault: {e}", e = tr_error(&e)));
                     cx.notify();
                 }
             })
@@ -364,15 +367,15 @@ fn masked_input(
 impl CreateVaultView {
     fn render_plain(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.step, Step::Working) {
-            return lock_screen::working("Creating vault\u{2026}", cx);
+            return lock_screen::working(tr("Creating vault\u{2026}"), cx);
         }
         lock_screen::column()
             .child(lock_screen::header(
-                "Create vault",
-                Some(
+                tr("Create vault"),
+                Some(tr(
                     "Pick a master password. It locks your hosts and keys, and nobody can \
                      reset it for you.",
-                ),
+                )),
                 cx,
             ))
             .child(self.render_new_password(window, cx))
@@ -383,7 +386,7 @@ impl CreateVaultView {
                     "create-vault",
                     self.are_filled(&[&self.password, &self.confirm], cx),
                 )
-                .child(lock_screen::enter_label("Create vault"))
+                .child(lock_screen::enter_label(tr("Create vault")))
                 .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
             )
             .into_any_element()
@@ -424,14 +427,14 @@ impl CreateVaultView {
                 .justify_between()
                 .text_size(rems_from_px(13.))
                 .text_color(crate::theme::text())
-                .child(format!("Unlock with {METHOD_NAME}"))
+                .child(trf!("Unlock with {METHOD_NAME}", METHOD_NAME = METHOD_NAME))
                 .child(switch),
         )
     }
 
     fn footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let back = self.can_go_back(cx).then(|| {
-            lock_screen::footer_link("create-back", "", "Back")
+            lock_screen::footer_link("create-back", "", tr("Back"))
                 .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
         });
         lock_screen::setup_footer(lock_screen::PASSWORD_STEP, back)
@@ -462,10 +465,10 @@ impl CreateVaultView {
     fn render_browser(&self, cx: &mut Context<Self>) -> AnyElement {
         lock_screen::column()
             .child(lock_screen::header(
-                "Continue in your browser",
-                Some(
+                tr("Continue in your browser"),
+                Some(tr(
                     "Sign in to GitHub there, then come back. GitHub only tells flint who you are.",
-                ),
+                )),
                 cx,
             ))
             .into_any_element()
@@ -481,11 +484,11 @@ impl CreateVaultView {
         let muted = cx.theme().muted_foreground;
         lock_screen::column()
             .child(lock_screen::header(
-                format!("Sign in as @{login}"),
-                Some(
+                trf!("Sign in as @{login}", login = login),
+                Some(tr(
                     "Enter your flint account password. This device's vault will open with it, \
                      and your account's recovery phrase works here too.",
-                ),
+                )),
                 cx,
             ))
             .child(lock_screen::field(&self.account_password, true, window, cx))
@@ -493,13 +496,15 @@ impl CreateVaultView {
             .children(error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(self.submit_button(
                 "account-sign-in",
-                "Sign in",
+                tr("Sign in"),
                 self.are_filled(&[&self.account_password], cx),
                 cx,
             ))
             .child(lock_screen::note(
-                "Don't have your recovery phrase? After signing in, make a new one in \
+                tr(
+                    "Don't have your recovery phrase? After signing in, make a new one in \
                  Settings, Security.",
+                ),
                 muted,
             ))
             .into_any_element()
@@ -514,11 +519,11 @@ impl CreateVaultView {
     ) -> AnyElement {
         lock_screen::column()
             .child(lock_screen::header(
-                format!("Create a flint account for @{login}"),
-                Some(
+                trf!("Create a flint account for @{login}", login = login),
+                Some(tr(
                     "Pick a master password. It locks this vault and its synced copy, and \
                      nobody can reset it for you. The recovery phrase comes next.",
-                ),
+                )),
                 cx,
             ))
             .child(self.render_new_password(window, cx))
@@ -526,7 +531,7 @@ impl CreateVaultView {
             .children(error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(self.submit_button(
                 "account-create",
-                "Create account",
+                tr("Create account"),
                 self.are_filled(&[&self.password, &self.confirm], cx),
                 cx,
             ))
@@ -535,7 +540,7 @@ impl CreateVaultView {
 
     fn render_retry(&self, error: &str, cx: &mut Context<Self>) -> AnyElement {
         let column = lock_screen::column()
-            .child(lock_screen::header("Sign in with GitHub", None, cx))
+            .child(lock_screen::header(tr("Sign in with GitHub"), None, cx))
             .child(lock_screen::error(error, cx));
         // Only a retry: the new account's recovery phrase lives only in this
         // unsaved vault.
@@ -543,7 +548,7 @@ impl CreateVaultView {
             return column
                 .child(
                     lock_screen::primary_button("account-save-again")
-                        .child("Try again")
+                        .child(tr("Try again"))
                         .on_click(cx.listener(|_, _, _, cx| {
                             SyncService::global(cx)
                                 .update(cx, |service, cx| service.save_unsaved_vault(cx));
@@ -554,7 +559,7 @@ impl CreateVaultView {
         column
             .child(
                 lock_screen::primary_button("account-retry")
-                    .child("Try again")
+                    .child(tr("Try again"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.start_account_sign_in(window, cx)),
                     ),
@@ -577,9 +582,9 @@ impl CreateVaultView {
 
 fn working_label(step: &GitHubStep) -> &'static str {
     if step.is_new {
-        "Creating your account\u{2026}"
+        tr("Creating your account\u{2026}")
     } else {
-        "Signing in\u{2026}"
+        tr("Signing in\u{2026}")
     }
 }
 

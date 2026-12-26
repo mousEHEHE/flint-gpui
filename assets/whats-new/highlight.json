@@ -1,0 +1,105 @@
+{
+  "version": "0.3.0",
+  "languages": {
+    "en": {
+      "title": "Docker, services and processes are now in the server panel",
+      "text": "What runs and what has failed. Start, stop and read the logs right there.",
+      "items": [
+        "A grid of terminals, with typing into several at once",
+        "A file editor right on the server",
+        "File transfers go on after a lost connection",
+        "Fixed downloads of files over 1 GB"
+      ]
+    },
+    "ru": {
+      "title": "Docker, службы и процессы теперь видны в панели сервера",
+      "text": "Что работает и что упало. Запуск, остановка и журнал там же.",
+      "items": [
+        "Сетка терминалов с вводом сразу в несколько",
+        "Редактор файлов прямо на сервере",
+        "Передачу файла можно продолжить после обрыва",
+        "Исправлено скачивание файлов больше 1 ГБ"
+      ]
+    },
+    "de": {
+      "title": "Docker, Dienste und Prozesse sind jetzt im Server-Panel",
+      "text": "Was läuft und was fehlgeschlagen ist. Direkt dort starten, stoppen und Logs lesen.",
+      "items": [
+        "Ein Terminal-Raster mit Eingabe in mehrere gleichzeitig",
+        "Ein Datei-Editor direkt auf dem Server",
+        "Übertragungen laufen nach Verbindungsabbruch weiter",
+        "Downloads von Dateien über 1 GB repariert"
+      ]
+    },
+    "es": {
+      "title": "Docker, servicios y procesos, ya en el panel del servidor",
+      "text": "Qué está en marcha y qué ha fallado. Inicia, detén y lee los registros ahí mismo.",
+      "items": [
+        "Cuadrícula de terminales, con escritura en varios a la vez",
+        "Un editor de archivos directamente en el servidor",
+        "Las transferencias siguen tras perder la conexión",
+        "Corregidas las descargas de archivos de más de 1 GB"
+      ]
+    },
+    "fr": {
+      "title": "Docker, services et processus dans le panneau du serveur",
+      "text": "Ce qui tourne et ce qui a échoué. Démarrez, arrêtez et lisez les journaux sur place.",
+      "items": [
+        "Une grille de terminaux, avec saisie dans plusieurs à la fois",
+        "Un éditeur de fichiers directement sur le serveur",
+        "Les transferts reprennent après une coupure",
+        "Téléchargements de plus de 1 Go corrigés"
+      ]
+    },
+    "pt-BR": {
+      "title": "Docker, serviços e processos agora no painel do servidor",
+      "text": "O que está rodando e o que falhou. Inicie, pare e leia os logs ali mesmo.",
+      "items": [
+        "Uma grade de terminais, com digitação em vários de uma vez",
+        "Um editor de arquivos direto no servidor",
+        "Transferências continuam após uma conexão perdida",
+        "Corrigido o download de arquivos acima de 1 GB"
+      ]
+    },
+    "hi": {
+      "title": "Docker, सेवाएँ और प्रोसेस अब सर्वर पैनल में",
+      "text": "क्या चल रहा है और क्या विफल हुआ। वहीं से शुरू करें, रोकें और लॉग पढ़ें।",
+      "items": [
+        "टर्मिनल ग्रिड, कई टर्मिनल में एक साथ टाइपिंग",
+        "सीधे सर्वर पर फ़ाइल एडिटर",
+        "कनेक्शन टूटने के बाद भी फ़ाइल ट्रांसफ़र जारी",
+        "1 GB से बड़ी फ़ाइलों का डाउनलोड ठीक किया गया"
+      ]
+    },
+    "zh-Hans": {
+      "title": "Docker、服务和进程现已进入服务器面板",
+      "text": "哪些在运行、哪些已失败，一目了然。就地启动、停止和查看日志。",
+      "items": [
+        "终端网格，可同时向多个终端输入",
+        "直接在服务器上编辑文件",
+        "连接中断后，文件传输可继续",
+        "修复了超过 1 GB 文件的下载问题"
+      ]
+    },
+    "ja": {
+      "title": "Docker、サービス、プロセスがサーバーパネルに",
+      "text": "何が動き、何が失敗したかがわかります。起動、停止、ログの確認もその場で。",
+      "items": [
+        "複数同時入力に対応したターミナルグリッド",
+        "サーバー上で直接使えるファイルエディタ",
+        "接続が切れた後もファイル転送を継続",
+        "1 GBを超えるファイルのダウンロードを修正"
+      ]
+    },
+    "ko": {
+      "title": "이제 서버 패널에서 Docker, 서비스, 프로세스 관리",
+      "text": "실행 중인 것과 실패한 것을 확인하세요. 시작, 중지, 로그 확인까지 바로 할 수 있습니다.",
+      "items": [
+        "여러 터미널에 동시 입력하는 터미널 그리드",
+        "서버에서 바로 쓰는 파일 편집기",
+        "연결이 끊겨도 이어지는 파일 전송",
+        "1GB가 넘는 파일 다운로드 문제 수정"
+      ]
+    }
+  }
+}

@@ -20,24 +20,29 @@ use uuid::Uuid;
 use zeroize::Zeroizing;
 
 use crate::connection::Connection;
+use crate::core_errors::tr_error;
 use crate::file_associations::{FileAssociations, SharedFileAssociations};
+use crate::i18n::tr;
 use crate::open_tabs::OpenTabs;
 use crate::preferences::Preferences;
 use crate::settings_sync::{self, Decision};
 use crate::ssh::{AuthCredential, ForwardState, SshRoute, TransferOutcome};
 use crate::ssh_target::{find_saved_host, find_saved_jump_host, SshTarget};
 use crate::tmux::TmuxStart;
+use crate::ui::agent_question::AgentQuestion;
 use crate::ui::app_menu::{About, SendFeedback, ShowShortcuts};
 use crate::ui::app_picker::{AppPicker, AppPickerEvent};
 use crate::ui::auto_lock::{self, AutoLock};
 use crate::ui::closed_tabs::ClosedTabs;
-use crate::ui::command_palette::{CommandPalette, CommandPaletteEvent, PaletteCommand};
+use crate::ui::command_palette::{
+    CommandPalette, CommandPaletteEvent, PaletteCommand, PaletteFront,
+};
 use crate::ui::confirm_dialog::{self, Question, UnsavedAnswer};
 use crate::ui::controls;
 use crate::ui::feedback_view::{FeedbackEvent, FeedbackView};
 use crate::ui::hidden_hosts;
 use crate::ui::host_labels::{self, LabelChange};
-use crate::ui::import_view::{plural, ImportView, ImportViewEvent};
+use crate::ui::import_view::{ImportView, ImportViewEvent};
 use crate::ui::name_dialog::{self, NameRequest};
 use crate::ui::passphrase_prompt::{PassphrasePromptEvent, PassphrasePromptView};
 use crate::ui::server_form::{FormEvent, FormMode, ServerFormView};
@@ -49,20 +54,23 @@ use crate::ui::servers_view::{HostScope, ServersView, ServersViewEvent};
 use crate::ui::settings::{SettingsSection, SettingsView, SettingsViewEvent};
 use crate::ui::sftp_browser::{ReopenedFile, RestorePaths, SftpBrowser, TransferKind};
 use crate::ui::shortcut_hints;
-use crate::ui::sidebar::{HostStatus, Sidebar, SidebarEvent};
+use crate::ui::sidebar::{GridRow, HostStatus, Sidebar, SidebarEvent};
 use crate::ui::snippet_prompt::{self, SnippetAnswer, SnippetQuestion};
 use crate::ui::sync_service::SyncService;
 use crate::ui::tasks_popover::TransferBatch;
-use crate::ui::terminal_tabs::running_work;
+use crate::ui::terminal_grid::{GridEvent, TerminalGrid, ToggleGrid};
+use crate::ui::terminal_tabs::{paused_note, running_work_note, Closing};
 use crate::ui::transfer_conflict::transfer_conflict_dialog;
 use crate::ui::update_consent_view::{UpdateConsentEvent, UpdateConsentView};
 use crate::ui::update_service::UpdateService;
 use crate::ui::update_view::{UpdateView, UpdateViewEvent};
+use crate::ui::whats_new_view::{WhatsNewEvent, WhatsNewView};
 use crate::ui::window_chrome;
 use crate::ui::{dialog_chrome, VaultState, DIALOG_NARROW, DIALOG_WIDE};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::ui::{resize_edge, ResizeEdge};
 use crate::vault::{AuthMethod, ServerEntry, SettingsState, VaultError, VaultManager};
+use crate::{key, trf, trn};
 use flint_core::route::{self, CredentialIssue};
 use flint_core::snippet_variables::Template;
 
@@ -108,6 +116,7 @@ actions!(
 
 pub fn init(cx: &mut App) {
     crate::ui::command_palette::init(cx);
+    crate::ui::notes_view::init(cx);
     crate::ui::app_menu::init(cx);
 
     // A global handler, so it also works on the lock screens.
@@ -130,7 +139,7 @@ const UPDATE_QUESTION_DELAY: std::time::Duration = std::time::Duration::from_mil
 const VAULT_SAVE_DELAY: std::time::Duration = std::time::Duration::from_secs(2);
 
 const UNSAVED_SETTINGS: &str =
-    "This snippet or proxy has changes that are not saved. They will be lost.";
+    key!("This snippet or proxy has changes that are not saved. They will be lost.");
 
 /// Tags the "Deleted · Undo" toast, one per delete.
 struct HostDeleteToast;
@@ -184,6 +193,7 @@ pub struct AppView {
     /// first unlock; until then the file must not be written over.
     tabs_owed_after_unlock: Option<OpenTabs>,
     auto_lock: AutoLock,
+    agent_question: Entity<AgentQuestion>,
     /// Snippets that wait for the user to fill in their variables.
     snippet_runs: VecDeque<SnippetRun>,
     /// The one whose dialog is open.
@@ -201,6 +211,10 @@ pub struct AppView {
     file_associations: SharedFileAssociations,
     tabs: Vec<Entity<ServerSession>>,
     active_tab: usize,
+    /// Terminals of several tabs side by side. While it shows, `active_tab` is the tab of its
+    /// active tile.
+    grid: Entity<TerminalGrid>,
+    is_grid_shown: bool,
     closed_tabs: ClosedTabs,
 }
 
@@ -243,6 +257,8 @@ impl AppView {
                 this.servers_view
                     .update(cx, |view, cx| view.set_scope(HostScope::All, cx));
             }
+            SidebarEvent::ShowGrid if this.is_grid_shown => {}
+            SidebarEvent::ShowGrid => this.toggle_grid(window, cx),
             SidebarEvent::EditServerRequested(id) => this.show_edit_form(*id, window, cx),
             SidebarEvent::DeleteServerRequested(id) => this.delete_hosts(vec![*id], window, cx),
             SidebarEvent::ConnectInNewTab(id) => this.connect_in_new_tab(*id, window, cx),
@@ -320,10 +336,13 @@ impl AppView {
                 }
                 ServersViewEvent::ToggleSidebar => this.toggle_sidebar(cx),
                 ServersViewEvent::OpenCommandPalette => this.toggle_command_palette(window, cx),
-                ServersViewEvent::ShowUpdate => this.show_update_dialog(window, cx),
+                ServersViewEvent::ShowUpdate => this.open_update_mark(window, cx),
             },
         )
         .detach();
+
+        let grid = cx.new(|cx| TerminalGrid::new(window, cx));
+        cx.subscribe_in(&grid, window, Self::on_grid_event).detach();
 
         cx.observe_window_activation(window, |this, window, cx| {
             // The modifier may be let go in another app, out of our sight.
@@ -451,12 +470,17 @@ impl AppView {
 
         cx.on_app_quit(|this, cx| {
             this.rescue_editors(cx);
-            for session in &this.tabs {
-                session.update(cx, |session, cx| session.remove_part_files(cx));
-            }
+            let part_files: Vec<_> = this
+                .tabs
+                .iter()
+                .flat_map(|session| session.update(cx, |s, cx| s.remove_part_files(cx)))
+                .collect();
             this.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
             this.save_vault_now(cx);
-            async {}
+            // gpui waits 200 ms at most (`SHUTDOWN_TIMEOUT`).
+            async move {
+                futures::future::join_all(part_files).await;
+            }
         })
         .detach();
 
@@ -482,6 +506,7 @@ impl AppView {
             picker_owed_after_unlock: None,
             tabs_owed_after_unlock: Some(OpenTabs::load()),
             auto_lock: AutoLock::new(cx),
+            agent_question: AgentQuestion::install(window, cx),
             snippet_runs: VecDeque::new(),
             asked_snippet_run: None,
             snippet_values: HashMap::new(),
@@ -495,6 +520,8 @@ impl AppView {
             )),
             tabs: vec![],
             active_tab: 0,
+            grid,
+            is_grid_shown: false,
             closed_tabs: ClosedTabs::default(),
         }
     }
@@ -512,6 +539,7 @@ impl AppView {
         }
 
         self.close_overlays(window, cx);
+        self.grid.update(cx, |grid, cx| grid.stop_typing(cx));
         self.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
 
         // A lock must hold after a restart too.
@@ -564,6 +592,9 @@ impl AppView {
         self.close_overlays(window, cx);
         let closed_sessions = self.tabs.len();
         for session in std::mem::take(&mut self.tabs) {
+            let server_id = session.read(cx).server_id.clone();
+            self.grid
+                .update(cx, |grid, cx| grid.drop_reconnecting(&server_id, cx));
             session.update(cx, |session, cx| session.cleanup_before_close(cx));
         }
         self.pending_snippet_for_server = None;
@@ -601,7 +632,7 @@ impl AppView {
         // brings back a conflict dialog that the lock closed. A reconnect may
         // have opened a passphrase prompt; focus must stay in it.
         if !window.has_active_dialog(cx) {
-            self.set_active_tab(self.active_tab, window, cx);
+            self.refocus_front(window, cx);
         }
 
         for session in std::mem::take(&mut self.sessions_owed_startup_snippet) {
@@ -696,6 +727,7 @@ impl AppView {
             return;
         }
         self.command_palette = None;
+        self.grid.update(cx, |grid, cx| grid.stop_typing(cx));
         let sv = cx.new(|cx| SettingsView::new(self.vault_state.clone(), window, cx));
         cx.subscribe_in(
             &sv,
@@ -712,6 +744,7 @@ impl AppView {
                     this.close_settings(window, cx);
                     this.show_update_dialog(window, cx);
                 }
+                SettingsViewEvent::ShowWhatsNew => this.show_whats_new_dialog(window, cx),
                 SettingsViewEvent::AddKeyToHost(key_id) => {
                     this.close_settings(window, cx);
                     this.show_host_picker_for_key(*key_id, window, cx);
@@ -762,7 +795,7 @@ impl AppView {
         confirm_dialog::ask_to_discard(
             self,
             has_changes,
-            UNSAVED_SETTINGS,
+            tr(UNSAVED_SETTINGS),
             window,
             cx,
             Self::close_settings,
@@ -777,6 +810,7 @@ impl AppView {
         cx: &mut Context<Self>,
         action: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) {
+        self.command_palette = None;
         let has_changes = self.has_unsaved_settings(cx);
         if has_changes {
             // The palette may have had the keys and is gone; "Cancel" gives them back.
@@ -785,7 +819,7 @@ impl AppView {
         confirm_dialog::ask_to_discard(
             self,
             has_changes,
-            UNSAVED_SETTINGS,
+            tr(UNSAVED_SETTINGS),
             window,
             cx,
             move |this, window, cx| {
@@ -806,6 +840,7 @@ impl AppView {
     fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.settings_view {
             Some(settings) => settings.focus_handle(cx).focus(window, cx),
+            None if self.is_grid_shown => self.focus_front_tab(window, cx),
             None => self.focus_handle.focus(window, cx),
         }
     }
@@ -826,30 +861,44 @@ impl AppView {
             self.focus_main(window, cx);
         } else {
             let has_active_server = self.active_session_shell_handle(cx).is_some();
-            let is_split = self
-                .tabs
-                .get(self.active_tab)
-                .is_some_and(|s| s.read(cx).split.is_some());
             let active_server_id: Option<Uuid> = self
                 .tabs
                 .get(self.active_tab)
                 .and_then(|s| Uuid::parse_str(&s.read(cx).server_id).ok());
+            let front = PaletteFront {
+                has_session: active_server_id.is_some(),
+                is_split: self
+                    .tabs
+                    .get(self.active_tab)
+                    .is_some_and(|s| s.read(cx).split.is_some()),
+                is_grid: self.is_grid_shown,
+                has_several_terminals: self.grid.read(cx).terminal_count() > 1,
+                ..PaletteFront::default()
+            };
             let connected_ids: std::collections::HashSet<String> = self
                 .tabs
                 .iter()
                 .map(|s| s.read(cx).server_id.clone())
                 .collect();
             let vault_state = self.vault_state.clone();
+            let tools = self
+                .session_on_screen()
+                .filter(|session| session.read(cx).is_connected())
+                .map(|session| session.read(cx).server_tools(cx));
             let palette = cx.new(|cx| {
-                CommandPalette::new(
+                let mut palette = CommandPalette::new(
                     vault_state,
                     has_active_server,
-                    is_split,
+                    front,
                     active_server_id,
                     connected_ids,
                     window,
                     cx,
-                )
+                );
+                if let Some(tools) = tools {
+                    palette.follow_tools(&tools, cx);
+                }
+                palette
             });
             cx.subscribe_in(
                 &palette,
@@ -887,7 +936,7 @@ impl AppView {
                                 match server_id {
                                     None => {
                                         this.run_snippet_on_active_session(snip, cx);
-                                        this.focus_handle.focus(window, cx);
+                                        this.focus_main(window, cx);
                                     }
                                     Some(srv) => {
                                         this.pending_snippet_for_server =
@@ -953,9 +1002,10 @@ impl AppView {
                 self.close_tab_asking(self.active_tab, window, cx);
                 // The palette had the focus; give it to the tab that is now shown.
                 if !window.has_active_dialog(cx) {
-                    self.set_active_tab(self.active_tab, window, cx);
+                    self.refocus_front(window, cx);
                 }
             }
+            PaletteCommand::ToggleGrid => self.toggle_grid(window, cx),
             PaletteCommand::ReopenClosedTab => self.reopen_closed_tab(window, cx),
             PaletteCommand::NewTerminal => self.open_extra_terminal(cx),
             PaletteCommand::ToggleSplit => self.toggle_split(cx),
@@ -969,6 +1019,11 @@ impl AppView {
             PaletteCommand::ToggleSftpPane => self.toggle_sftp_pane(cx),
             PaletteCommand::ToggleSidebar => self.toggle_sidebar(cx),
             PaletteCommand::ToggleServerPanel => self.toggle_server_panel(cx),
+            PaletteCommand::ShowTool(tool) => {
+                if let Some(session) = self.session_on_screen() {
+                    session.update(cx, |session, cx| session.show_server_tool(tool, cx));
+                }
+            }
             PaletteCommand::FocusFiles => {
                 let Some(session) = self.tabs.get(self.active_tab) else {
                     return;
@@ -1127,9 +1182,11 @@ impl AppView {
 
     /// The connect a snippet or key was queued for did not start, so it must
     /// not run on some later connect to the same host.
-    fn forget_pending_snippet(&mut self, server_id: Uuid) {
+    fn forget_pending_snippet(&mut self, server_id: Uuid, cx: &mut Context<Self>) {
         self.reconnected.remove(&server_id);
         let server_id = server_id.to_string();
+        self.grid
+            .update(cx, |grid, cx| grid.drop_reconnecting(&server_id, cx));
         let is_key_for_host = self
             .pending_key_for_server
             .as_ref()
@@ -1243,7 +1300,7 @@ impl AppView {
             crate::authorized_keys::install_script(public_key, &format!("{name}@flint"))
         }) else {
             self.set_error(
-                "The key was not added: its public key could not be read.".into(),
+                tr("The key was not added: its public key could not be read.").into(),
                 cx,
             );
             return;
@@ -1263,18 +1320,29 @@ impl AppView {
             let outcome = crate::authorized_keys::outcome(output.as_deref());
             this.update(cx, |this, cx| match outcome {
                 Ok(crate::authorized_keys::Outcome::Added) => this.set_status(
-                    format!("Added \u{201C}{key_name}\u{201D} to {host_name}."),
+                    trf!(
+                        "Added \u{201C}{key_name}\u{201D} to {host_name}.",
+                        key_name = key_name,
+                        host_name = host_name
+                    ),
                     cx,
                 ),
                 Ok(crate::authorized_keys::Outcome::AlreadyThere) => this.set_status(
-                    format!("{host_name} already has \u{201C}{key_name}\u{201D}."),
+                    trf!(
+                        "{host_name} already has \u{201C}{key_name}\u{201D}.",
+                        host_name = host_name,
+                        key_name = key_name
+                    ),
                     cx,
                 ),
                 Err(problem) => {
                     tracing::warn!(host = %host_name, %problem, "could not add the key");
                     this.set_error(
-                        format!(
-                            "Could not add \u{201C}{key_name}\u{201D} to {host_name}: {problem}"
+                        trf!(
+                            "Could not add \u{201C}{key_name}\u{201D} to {host_name}: {problem}",
+                            key_name = key_name,
+                            host_name = host_name,
+                            problem = tr_error(&problem)
                         ),
                         cx,
                     );
@@ -1289,6 +1357,21 @@ impl AppView {
         self.tabs
             .iter()
             .position(|session| session.read(cx).server_id == server_id)
+    }
+
+    /// For the calls of coding agents: where the host's tab is connected to, and how.
+    pub(crate) fn open_connection(
+        &self,
+        server_id: &str,
+        cx: &App,
+    ) -> Option<(Connection, crate::ssh::SshConnection)> {
+        let session = self.tabs.get(self.tab_index_for_host(server_id, cx)?)?;
+        let session = session.read(cx);
+        // Without a shell the sign-in is still going on.
+        session
+            .shell_handle(cx)
+            .filter(|_| session.is_connected())?;
+        Some((session.conn_info.clone(), session.connection.clone()?))
     }
 
     fn active_session_shell_handle(&self, cx: &App) -> Option<crate::shell::ShellHandle> {
@@ -1357,11 +1440,55 @@ impl AppView {
     fn send_snippet(&mut self, run: &SnippetRun, script: String, cx: &mut Context<Self>) {
         let Some(shell) = run.shell(cx) else {
             tracing::warn!(snippet_id = %run.snippet_id, "no shell to run the snippet in");
-            self.set_error("The snippet did not run: not connected.".to_string(), cx);
+            self.set_error(
+                tr("The snippet did not run: not connected.").to_string(),
+                cx,
+            );
             return;
         };
+        // Nobody pressed Run for a startup snippet, so it moves and says nothing.
+        if !run.is_startup && !self.show_snippet_terminal(run, cx) {
+            self.set_error(
+                tr("The snippet did not run: its terminal is not in the grid, and the grid is full. Remove a terminal first.")
+                    .to_string(),
+                cx,
+            );
+            return;
+        }
         self.record_snippet_used(run.snippet_id, run.server_id, cx);
         send_script(shell, script, cx);
+    }
+
+    /// A terminal on this computer may be in front of the one the snippet goes to. `false` when
+    /// that one cannot be brought on screen.
+    fn show_snippet_terminal(&mut self, run: &SnippetRun, cx: &mut Context<Self>) -> bool {
+        let front = self.tabs.get(self.active_tab).cloned();
+        let Some(session) = front.filter(|front| front.downgrade() == run.session) else {
+            return true;
+        };
+        let target = session.read(cx).server_terminal(cx).map(|terminal| {
+            let terminal = terminal.read(cx);
+            (terminal.tile_id, terminal.unseen.is_shown)
+        });
+        let Some((tile, is_shown)) = target else {
+            return true;
+        };
+        if !self.is_grid_shown {
+            if !is_shown {
+                session.update(cx, |session, cx| session.show_tile(tile, cx));
+            }
+            return true;
+        }
+        if !is_shown && !self.grid.update(cx, |grid, cx| grid.show_tile(tile, cx)) {
+            return false;
+        }
+        if let Some(name) = self.grid.read(cx).name_while_typing(tile, cx) {
+            self.set_status(
+                trf!("The snippet ran only in {terminal}", terminal = name),
+                cx,
+            );
+        }
+        true
     }
 
     /// The next snippet to ask about: one of the tab in front, and only while
@@ -1506,12 +1633,26 @@ impl AppView {
         }
     }
 
+    /// Give the keys back to what is on screen, the grid or a tab.
+    fn refocus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_grid_shown {
+            self.focus_front_tab(window, cx);
+        } else {
+            self.set_active_tab(self.active_tab, window, cx);
+        }
+    }
+
     /// Give the keys to the tab in front: its terminal, the field it waits
     /// on, or this view while it has neither. They must not stay on the tab
     /// that was in front before: its elements are no longer drawn, and gpui
     /// then hands every key to the window root, past the shortcuts here
     /// (Cmd+1 did nothing while the tab in front was still connecting).
     fn focus_front_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_grid_shown {
+            self.focused_tab = Some(self.grid.entity_id());
+            self.grid.focus_handle(cx).focus(window, cx);
+            return;
+        }
         let front = self.tabs.get(self.active_tab).cloned();
         self.focused_tab = front.as_ref().map(|session| session.entity_id());
         let is_host_list = front.is_none();
@@ -1527,16 +1668,19 @@ impl AppView {
     /// in the sidebar, a closed tab, a host opened from the list. A dialog
     /// or an overlay keeps the keys until it closes.
     fn focus_front_tab_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let front = self
-            .tabs
-            .get(self.active_tab)
-            .map(|session| session.entity_id());
+        let front = match self.is_grid_shown {
+            true => Some(self.grid.entity_id()),
+            false => self
+                .tabs
+                .get(self.active_tab)
+                .map(|session| session.entity_id()),
+        };
         if front == self.focused_tab || self.is_overlay_open(window, cx) {
             return;
         }
         self.focus_front_tab(window, cx);
         // A question asked while another tab was in front.
-        if let Some(session) = self.tabs.get(self.active_tab).cloned() {
+        if let Some(session) = self.session_on_screen().cloned() {
             self.open_conflict_dialog(session, cx);
         }
     }
@@ -1578,7 +1722,7 @@ impl AppView {
             .manager()
             .and_then(|vm| vm.get_entry(id).ok());
         let Some(entry) = entry else {
-            self.forget_pending_snippet(id);
+            self.forget_pending_snippet(id, cx);
             return;
         };
         self.open_server(entry, window, cx);
@@ -1646,7 +1790,10 @@ impl AppView {
                 None => {
                     tracing::warn!(host = %target.host, jump = %jump, "quick connect: jump host is not saved");
                     self.set_error(
-                        format!("Jump host \u{201C}{jump}\u{201D} is not saved. Add it first."),
+                        trf!(
+                            "Jump host \u{201C}{jump}\u{201D} is not saved. Add it first.",
+                            jump = jump
+                        ),
                         cx,
                     );
                     return;
@@ -1664,7 +1811,14 @@ impl AppView {
             Some(Ok(())) => {}
             Some(Err(e)) => {
                 tracing::error!(?e, host = %entry.host, "quick connect: failed to save host");
-                self.set_error(format!("Could not save {}: {e}", entry.host), cx);
+                self.set_error(
+                    trf!(
+                        "Could not save {host}: {error}",
+                        host = entry.host,
+                        error = tr_error(&e)
+                    ),
+                    cx,
+                );
                 return;
             }
             None => return,
@@ -1673,22 +1827,39 @@ impl AppView {
         tracing::info!(host = %entry.host, user = %entry.username, port, "quick connect: host saved");
         let label = entry.label.clone();
         self.open_server(entry, window, cx);
-        self.set_status(format!("Saved as {label}"), cx);
+        self.set_status(trf!("Saved as {label}", label = label), cx);
     }
 
     fn show_all_servers(&mut self, cx: &mut Context<Self>) {
         self.change_active_tab(self.tabs.len(), cx);
     }
 
+    /// Show the tab, also when the grid is on screen.
     fn change_active_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
-        self.active_tab = idx;
-        for (ix, session) in self.tabs.iter().enumerate() {
-            session.update(cx, |session, cx| {
-                session.set_in_front(ix == idx, cx);
-                session.unseen.set_shown(ix == idx);
-            });
+        if std::mem::take(&mut self.is_grid_shown) {
+            self.grid.update(cx, |grid, cx| grid.hide(cx));
         }
-        let active_id = self.tabs.get(idx).map(|s| s.read(cx).server_id.clone());
+        self.set_front_tab(idx, cx);
+    }
+
+    /// The tab that commands go to. The grid stays on screen, and decides about its
+    /// terminals itself.
+    fn set_front_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        self.active_tab = idx;
+        if self.is_grid_shown {
+            // The grid hears of a new or closed tab first.
+            self.sync_session_states(cx);
+            self.active_tab = self.tab_of_active_tile(cx).unwrap_or(idx);
+        } else {
+            for (ix, session) in self.tabs.iter().enumerate() {
+                session.update(cx, |session, cx| {
+                    session.set_in_front(ix == idx, cx);
+                    session.unseen.set_shown(ix == idx);
+                });
+            }
+        }
+        let front = self.tabs.get(self.active_tab);
+        let active_id = front.map(|s| s.read(cx).server_id.clone());
         self.sidebar
             .update(cx, |s, cx| s.set_active_server(active_id, cx));
         self.sync_session_states(cx);
@@ -1696,7 +1867,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// Every change of the tabs passes through `change_active_tab`, so this
+    /// Every change of the tabs passes through `set_front_tab`, so this
     /// writes the file on each one. It is a few hundred bytes.
     fn remember_open_tabs(&self, cx: &App) {
         if self.tabs_owed_after_unlock.is_some() {
@@ -1721,6 +1892,19 @@ impl AppView {
     /// Push each session's connection state to the sidebar and the all-servers
     /// grid, which show it next to the host.
     fn sync_session_states(&mut self, cx: &mut Context<Self>) {
+        let shown_tabs: Vec<_> = self
+            .tabs
+            .iter()
+            .filter(|tab| !is_host_hidden(&tab.read(cx).server_id, cx))
+            .cloned()
+            .collect();
+        self.grid
+            .update(cx, |grid, cx| grid.set_sessions(&shown_tabs, cx));
+        let grid_row = GridRow {
+            is_shown: self.is_grid_shown,
+            terminal_count: self.grid.read(cx).terminal_count(),
+        };
+        let grid_row = (grid_row.is_shown || grid_row.terminal_count > 1).then_some(grid_row);
         // In tab order, so the sidebar's OPEN zone does not reshuffle as
         // sessions come and go.
         let mut sessions: Vec<(String, HostStatus)> = Vec::with_capacity(self.tabs.len());
@@ -1749,6 +1933,7 @@ impl AppView {
         }
         self.sidebar.update(cx, |s, cx| {
             s.set_sessions(sessions, cx);
+            s.set_grid_row(grid_row, cx);
             s.set_unseen_sessions(unseen_ids, cx);
         });
         self.servers_view
@@ -1805,7 +1990,11 @@ impl AppView {
                     return;
                 }
                 self.offered_settings_version = Some(remote.version);
-                let message = format!("Settings changed on {device_name}: {}", labels.join(", "));
+                let message = trf!(
+                    "Settings changed on {device_name}: {settings}",
+                    device_name = device_name,
+                    settings = labels.join(", ")
+                );
                 show_synced_settings_toast(message, remote, window, cx);
             }
         }
@@ -1835,7 +2024,7 @@ impl AppView {
             tracing::info!(host = %id, "open session follows its host to a new id");
             session.update(cx, |session, _| session.server_id = id);
         }
-        self.change_active_tab(self.active_tab, cx);
+        self.set_front_tab(self.active_tab, cx);
     }
 
     /// An open session shows its host's new colour at once. While the vault is locked it
@@ -1947,9 +2136,9 @@ impl AppView {
             Some(vm) => route::target_credential(vm, &entry),
             None => {
                 if matches!(intent, ConnectIntent::OpenTab) {
-                    self.forget_pending_snippet(entry.id);
+                    self.forget_pending_snippet(entry.id, cx);
                 }
-                self.set_error("The vault is locked.".to_string(), cx);
+                self.set_error(tr("The vault is locked.").to_string(), cx);
                 return;
             }
         };
@@ -1966,10 +2155,10 @@ impl AppView {
             }
             Err(CredentialIssue::KeyMissing) => {
                 if matches!(intent, ConnectIntent::OpenTab) {
-                    self.forget_pending_snippet(entry.id);
+                    self.forget_pending_snippet(entry.id, cx);
                 }
                 self.set_error(
-                    "SSH key not found. Reassign it in Settings.".to_string(),
+                    tr("SSH key not found. Reassign it in Settings.").to_string(),
                     cx,
                 );
                 return;
@@ -2004,7 +2193,7 @@ impl AppView {
             Ok(route) => route,
             Err(message) => {
                 tracing::warn!(host = %entry.label, message, "cannot build the left server's route");
-                self.set_error(message, cx);
+                self.set_error(tr_error(message), cx);
                 return;
             }
         };
@@ -2032,7 +2221,7 @@ impl AppView {
     ) {
         let target = format!("{}@{}", entry.username, entry.host);
         let initial_error = matches!(issue, crate::ssh::KeyIssue::WrongPassphrase)
-            .then(|| "The saved passphrase no longer decrypts this key.".to_string());
+            .then(|| tr("The saved passphrase no longer decrypts this key.").to_string());
         let view =
             cx.new(|cx| PassphrasePromptView::new(key_name, target, initial_error, window, cx));
 
@@ -2043,7 +2232,7 @@ impl AppView {
                 PassphrasePromptEvent::Submitted(passphrase) => {
                     if crate::ssh::check_key_passphrase(&pem, Some(passphrase.as_str())).is_some() {
                         view.update(cx, |v, cx| {
-                            v.set_error("Wrong passphrase.".to_string(), cx);
+                            v.set_error(tr("Wrong passphrase.").to_string(), cx);
                         });
                         return;
                     }
@@ -2056,7 +2245,7 @@ impl AppView {
                 }
                 PassphrasePromptEvent::Cancelled => {
                     if matches!(intent, ConnectIntent::OpenTab) {
-                        this.forget_pending_snippet(entry.id);
+                        this.forget_pending_snippet(entry.id, cx);
                     }
                     window.close_dialog(cx);
                 }
@@ -2073,7 +2262,7 @@ impl AppView {
     }
 
     fn go_to_terminal_folder(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = self.tabs.get(self.active_tab) {
+        if let Some(session) = self.session_on_screen() {
             session.update(cx, |session, cx| session.go_to_terminal_folder(cx));
         }
     }
@@ -2105,6 +2294,32 @@ impl AppView {
         });
     }
 
+    fn ask_to_leave_root(
+        &mut self,
+        session: &Entity<ServerSession>,
+        failed: &[String],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let question = Question {
+            title: tr("Go back to the normal user?").into(),
+            message: trf!(
+                "Not saved on the host: {files}. Your version stays on this computer.",
+                files = failed.join(", ")
+            )
+            .into(),
+            preview: None,
+            confirm_label: tr("Go back").into(),
+            is_danger: false,
+        };
+        let browser = session.read(cx).browser.as_ref().map(Entity::downgrade);
+        confirm_dialog::ask(question, window, cx, move |_, cx| {
+            if let Some(browser) = browser.as_ref().and_then(WeakEntity::upgrade) {
+                browser.update(cx, |browser, cx| browser.leave_root(true, cx));
+            }
+        });
+    }
+
     /// The path this session will connect over, with the credential for `entry` already
     /// resolved (and possibly prompted for) by the caller.
     fn build_route(
@@ -2118,7 +2333,7 @@ impl AppView {
         // straight from this network.
         let vault = self.vault_state.read(cx);
         let Some(vm) = vault.manager() else {
-            return Err("The vault is locked.".to_string());
+            return Err(tr("The vault is locked.").to_string());
         };
         route::route_for(vm, entry, credential)
     }
@@ -2134,8 +2349,8 @@ impl AppView {
             Ok(route) => route,
             Err(message) => {
                 tracing::warn!(host = %entry.label, message, "cannot build the connection route");
-                self.forget_pending_snippet(entry.id);
-                self.set_error(message, cx);
+                self.forget_pending_snippet(entry.id, cx);
+                self.set_error(tr_error(message), cx);
                 return;
             }
         };
@@ -2223,7 +2438,7 @@ impl AppView {
                     this.run_startup_snippet(session_entity, cx);
                 }
                 ServerSessionEvent::ConflictDetected => {
-                    let is_active = this.tabs.get(this.active_tab) == Some(session_entity);
+                    let is_active = this.session_on_screen() == Some(session_entity);
                     // A dialog opened behind the lock screen would take focus from
                     // the password field. The conflict stays pending on the session
                     // and `resume_after_unlock` shows it.
@@ -2232,17 +2447,27 @@ impl AppView {
                     }
                 }
                 ServerSessionEvent::TransferConflict => {
-                    let is_active = this.tabs.get(this.active_tab) == Some(session_entity);
+                    let is_active = this.session_on_screen() == Some(session_entity);
                     // Same as above: nothing may open behind the lock screen.
                     if is_active && !this.is_vault_locked(cx) {
                         this.open_transfer_conflict_dialog(session_entity.clone(), cx);
                     }
                 }
                 ServerSessionEvent::SudoPasswordNeeded { error } => {
-                    let is_active = this.tabs.get(this.active_tab) == Some(session_entity);
+                    let is_active = this.session_on_screen() == Some(session_entity);
                     if is_active && !this.is_vault_locked(cx) {
                         this.show_sudo_prompt(session_entity.clone(), error.clone(), window, cx);
+                        return;
                     }
+                    let host = session_entity.read(cx).conn_info.display_name();
+                    let message = trf!(
+                        "The files on {host} are not open as root: sudo asks for a password. Open them as root again.",
+                        host = host
+                    );
+                    this.set_error(message, cx);
+                }
+                ServerSessionEvent::LeaveRootQuestion { failed } => {
+                    this.ask_to_leave_root(session_entity, failed, window, cx);
                 }
                 ServerSessionEvent::PickerRequested { extension, local } => {
                     if this.is_vault_locked(cx) {
@@ -2352,7 +2577,7 @@ impl AppView {
                     if is_key_waiting_on_failed {
                         this.pending_key_for_server = None;
                         this.set_error(
-                            "The key was not added: the host could not be reached.".into(),
+                            tr("The key was not added: the host could not be reached.").into(),
                             cx,
                         );
                     }
@@ -2377,7 +2602,7 @@ impl AppView {
                         });
                         if let Some(Err(e)) = result {
                             tracing::warn!(?e, "failed to save the new password");
-                            this.set_error("Could not save the new password".to_string(), cx);
+                            this.set_error(tr("Could not save the new password").to_string(), cx);
                         }
                     }
                 }
@@ -2385,8 +2610,15 @@ impl AppView {
         )
         .detach();
 
+        // One that replaces a session with tiles in the grid comes back there.
+        let is_in_grid = self.grid.read(cx).is_waiting_for(&session, cx);
         self.tabs.push(session);
-        self.change_active_tab(self.tabs.len() - 1, cx);
+        let idx = self.tabs.len() - 1;
+        if is_in_grid && self.is_grid_shown {
+            self.set_front_tab(idx, cx);
+        } else {
+            self.change_active_tab(idx, cx);
+        }
     }
 
     /// A tab with a shell on this computer.
@@ -2395,7 +2627,13 @@ impl AppView {
             Ok(shell) => shell,
             Err(e) => {
                 tracing::warn!(%e, "could not open a local terminal");
-                self.set_error(format!("Could not open a local terminal: {e}"), cx);
+                self.set_error(
+                    trf!(
+                        "Could not open a local terminal: {error}",
+                        error = tr_error(&e)
+                    ),
+                    cx,
+                );
                 return;
             }
         };
@@ -2437,8 +2675,10 @@ impl AppView {
             forwards: old.forwards.clone(),
             tmux_sessions: old.tmux_numbers(cx).into_iter().flatten().collect(),
         };
+        self.grid
+            .update(cx, |grid, cx| grid.keep_for_reconnect(session, cx));
         if let Some(idx) = self.tabs.iter().position(|s| s == session) {
-            self.close_tab(idx, cx);
+            self.remove_tab(idx, cx);
         }
         if let Ok(id) = Uuid::parse_str(&server_id) {
             self.reconnected.insert(id, replaced);
@@ -2473,21 +2713,34 @@ impl AppView {
             return;
         }
         let live = session.read(cx);
-        let mut message = format!(
-            "{} is still connected. Reconnecting closes {}",
-            live.conn_info.display_name(),
-            plural(live.terminals.len(), "terminal")
+        let host = live.conn_info.display_name();
+        let terminals = trn!(
+            live.terminals.len(),
+            "{count} terminal",
+            "{count} terminals"
         );
-        if !live.transfers.is_empty() {
-            let transfers = plural(live.transfers.len(), "running transfer");
-            message.push_str(&format!(" and stops {transfers}"));
-        }
-        message.push('.');
+        let message = match live.transfers.len() {
+            0 => trf!(
+                "{host} is still connected. Reconnecting closes {terminals}.",
+                host = host,
+                terminals = terminals
+            ),
+            transfers => trf!(
+                "{host} is still connected. Reconnecting closes {terminals} and stops {transfers}.",
+                host = host,
+                terminals = terminals,
+                transfers = trn!(
+                    transfers,
+                    "{count} running transfer",
+                    "{count} running transfers"
+                )
+            ),
+        };
         let question = Question {
-            title: "Reconnect?".into(),
+            title: tr("Reconnect?").into(),
             message: message.into(),
             preview: None,
-            confirm_label: "Reconnect".into(),
+            confirm_label: tr("Reconnect").into(),
             is_danger: true,
         };
         let session = session.downgrade();
@@ -2527,7 +2780,7 @@ impl AppView {
         let is_failed = matches!(outcome, TransferOutcome::Failed(_));
         let title = transfer_notification_title(kind, is_failed);
         let body = match outcome {
-            TransferOutcome::Failed(error) => format!("{name}: {error}"),
+            TransferOutcome::Failed(error) => format!("{name}: {}", tr_error(error)),
             _ => format!(
                 "{name} · {}",
                 route.unwrap_or(session.conn_info.display_name())
@@ -2619,7 +2872,7 @@ impl AppView {
             return;
         };
         if let Some(idx) = self.tab_index_for_host(&active_before, cx) {
-            self.change_active_tab(idx, cx);
+            self.set_front_tab(idx, cx);
         }
     }
 
@@ -2631,11 +2884,13 @@ impl AppView {
         }
     }
 
-    fn running_transfers(&self, cx: &App) -> usize {
-        self.tabs
+    /// How many run, and how many are paused.
+    fn transfer_counts(&self, cx: &App) -> (usize, usize) {
+        let counts = self
+            .tabs
             .iter()
-            .map(|session| session.read(cx).transfers.len())
-            .sum()
+            .map(|session| session.read(cx).transfer_counts());
+        counts.fold((0, 0), |sum, count| (sum.0 + count.0, sum.1 + count.1))
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2663,9 +2918,9 @@ impl AppView {
             .map(|session| session.read(cx).full_screen_count(cx))
             .sum();
         let mut losses = Vec::new();
-        if let Some((work, pronoun)) = running_work(self.running_transfers(cx), programs) {
-            losses.push(format!("{work} still running. Quitting stops {pronoun}."));
-        }
+        let (transfers, paused) = self.transfer_counts(cx);
+        losses.extend(running_work_note(transfers, programs, None, Closing::App));
+        losses.extend(paused_note(paused));
         for session in &self.tabs {
             let session = session.read(cx);
             losses.extend(unsent_note(
@@ -2674,16 +2929,16 @@ impl AppView {
             ));
         }
         if self.servers_view.read(cx).has_unsaved_form(cx) || self.has_unsaved_settings(cx) {
-            losses.push("Unsaved changes in an open form will be lost.".to_string());
+            losses.push(tr("Unsaved changes in an open form will be lost.").to_string());
         }
         if losses.is_empty() {
             return true;
         }
         let question = Question {
-            title: "Quit Flint?".into(),
+            title: tr("Quit Flint?").into(),
             message: losses.join(" ").into(),
             preview: None,
-            confirm_label: "Quit".into(),
+            confirm_label: tr("Quit").into(),
             is_danger: true,
         };
         confirm_dialog::ask(question, window, cx, |_, cx| {
@@ -2706,7 +2961,7 @@ impl AppView {
                 let idx = this.tabs.iter().position(|s| s.downgrade() == weak);
                 if let Some(idx) = idx {
                     this.close_tab_asking(idx, window, cx);
-                    this.set_active_tab(this.active_tab, window, cx);
+                    this.refocus_front(window, cx);
                 }
             },
             window,
@@ -2715,16 +2970,16 @@ impl AppView {
         if !is_settled {
             return;
         }
-        let losses = session_losses(session.read(cx), "Closing the tab", cx);
+        let losses = session_losses(session.read(cx), Closing::Tab, cx);
         if losses.is_empty() {
             self.close_tab_by_user(idx, cx);
             return;
         }
         let question = Question {
-            title: "Close tab?".into(),
+            title: tr("Close tab?").into(),
             message: losses.join(" ").into(),
             preview: None,
-            confirm_label: "Close".into(),
+            confirm_label: tr("Close").into(),
             is_danger: true,
         };
         let session = session.downgrade();
@@ -2734,7 +2989,7 @@ impl AppView {
                 let idx = this.tabs.iter().position(|s| s.downgrade() == session);
                 if let Some(idx) = idx {
                     this.close_tab_by_user(idx, cx);
-                    this.set_active_tab(this.active_tab, window, cx);
+                    this.refocus_front(window, cx);
                 }
             })
             .ok();
@@ -2861,13 +3116,22 @@ impl AppView {
     }
 
     fn close_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
+        if let Some(session) = self.tabs.get(idx) {
+            let server_id = session.read(cx).server_id.clone();
+            self.grid
+                .update(cx, |grid, cx| grid.drop_reconnecting(&server_id, cx));
+        }
+        self.remove_tab(idx, cx);
+    }
+
+    fn remove_tab(&mut self, idx: usize, cx: &mut Context<Self>) {
         if idx >= self.tabs.len() {
             return;
         }
         let new_active = active_tab_after_close(self.active_tab, idx, self.tabs.len());
         let session = self.tabs.remove(idx);
         session.update(cx, |s, cx| s.cleanup_before_close(cx));
-        self.change_active_tab(new_active, cx);
+        self.set_front_tab(new_active, cx);
     }
 
     /// Ask what to do with the transfer the session's browser is holding back
@@ -2909,6 +3173,9 @@ impl AppView {
             self.open_reopened_file_dialog(session.downgrade(), local, reopened, cx);
             return;
         }
+        let browser = session.read(cx).browser.as_ref();
+        // Then the other version is most likely the start of this one.
+        let is_cut = browser.is_some_and(|b| b.read(cx).is_save_unfinished(&local));
         let weak_session = session.downgrade();
         let wh = self.window_handle;
         cx.spawn(async move |_, cx| {
@@ -2916,8 +3183,9 @@ impl AppView {
                 let filename = local
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .unwrap_or("file")
+                    .unwrap_or(tr("file"))
                     .to_string();
+                let (title, message, overwrite_label) = conflict_texts(&filename, is_cut);
                 window.open_dialog(cx, move |dialog, _, cx| {
                     let (lx, ws_x) = (local.clone(), weak_session.clone());
                     let (lc, ws_c) = (local.clone(), weak_session.clone());
@@ -2934,71 +3202,71 @@ impl AppView {
                         .child(
                             v_flex()
                                 .gap(rems_from_px(10.))
-                                .child(controls::dialog_title(format!(
-                                    "{filename} changed on the host"
-                                )))
+                                .child(controls::dialog_title(title.clone()))
                                 .child(
                                     div()
                                         .text_size(rems_from_px(13.))
                                         .text_color(crate::theme::text())
-                                        .child(format!(
-                                            "\"{filename}\" changed on the host while you were editing it here.",
-                                        )),
+                                        .child(message.clone()),
                                 )
-                                .child(div().mt(rems_from_px(4.)).child(controls::dialog_footer(
-                                    DialogAction::new().child(
-                                                    controls::quiet_button("conflict-cancel", "Cancel")
-                                                        .on_click(move |_, window, cx| {
-                                                            answer_conflict(
-                                                                &ws_c,
-                                                                &lc,
-                                                                cx,
-                                                                |b, local, cx| {
-                                                                    b.resolve_conflict_cancel(
-                                                                        &local, cx,
-                                                                    )
-                                                                },
-                                                            );
-                                                            window.close_dialog(cx);
-                                                        }),
-                                    ),
-                                    DialogAction::new().child(
-                                        h_flex()
-                                            .gap(rems_from_px(8.))
-                                            .child(
-                                                    controls::quiet_button("conflict-reload", "Reload from host")
-                                                        .on_click(move |_, window, cx| {
-                                                            answer_conflict(
-                                                                &ws_r,
-                                                                &lr,
-                                                                cx,
-                                                                |b, local, cx| {
-                                                                    b.resolve_conflict_reload(
-                                                                        local, cx,
-                                                                    )
-                                                                },
-                                                            );
-                                                            window.close_dialog(cx);
-                                                        }),
-                                            )
-                                            .child(
-                                                    controls::primary_button("conflict-overwrite", "Overwrite on host")
-                                                        .on_click(move |_, window, cx| {
-                                                            answer_conflict(
-                                                                &ws_o,
-                                                                &lo,
-                                                                cx,
-                                                                |b, local, cx| {
-                                                                    b.resolve_conflict_overwrite(
-                                                                        local, cx,
-                                                                    )
-                                                                },
-                                                            );
-                                                            window.close_dialog(cx);
-                                                        }),
-                                            ),
-                                    ),
-                                ))),
+                                .child(
+                                    div().mt(rems_from_px(4.)).child(controls::dialog_footer(
+                                        DialogAction::new().child(
+                                            controls::quiet_button("conflict-cancel", tr("Cancel"))
+                                                .on_click(move |_, window, cx| {
+                                                    answer_conflict(
+                                                        &ws_c,
+                                                        &lc,
+                                                        cx,
+                                                        |b, local, cx| {
+                                                            b.resolve_conflict_cancel(&local, cx)
+                                                        },
+                                                    );
+                                                    window.close_dialog(cx);
+                                                }),
+                                        ),
+                                        DialogAction::new().child(
+                                            h_flex()
+                                                .gap(rems_from_px(8.))
+                                                .child(
+                                                    controls::quiet_button(
+                                                        "conflict-reload",
+                                                        tr("Reload from host"),
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        answer_conflict(
+                                                            &ws_r,
+                                                            &lr,
+                                                            cx,
+                                                            |b, local, cx| {
+                                                                b.resolve_conflict_reload(local, cx)
+                                                            },
+                                                        );
+                                                        window.close_dialog(cx);
+                                                    }),
+                                                )
+                                                .child(
+                                                    controls::primary_button(
+                                                        "conflict-overwrite",
+                                                        overwrite_label,
+                                                    )
+                                                    .on_click(move |_, window, cx| {
+                                                        answer_conflict(
+                                                            &ws_o,
+                                                            &lo,
+                                                            cx,
+                                                            |b, local, cx| {
+                                                                b.resolve_conflict_overwrite(
+                                                                    local, cx,
+                                                                )
+                                                            },
+                                                        );
+                                                        window.close_dialog(cx);
+                                                    }),
+                                                ),
+                                        ),
+                                    )),
+                                ),
                         )
                 });
             })
@@ -3034,13 +3302,13 @@ impl AppView {
                     let (on_escape, on_cancel) = (answer.clone(), answer.clone());
                     let (on_reload, on_keep) = (answer.clone(), answer);
                     let (reload_file, kept_file) = (reopened.clone(), reopened.clone());
-                    let cancel = controls::quiet_button("reopen-cancel", "Cancel").on_click(
+                    let cancel = controls::quiet_button("reopen-cancel", tr("Cancel")).on_click(
                         move |_, window, cx| {
                             on_cancel(cx, Box::new(|_, _, _| {}));
                             window.close_dialog(cx);
                         },
                     );
-                    let reload = controls::quiet_button("reopen-reload", "Reload from host")
+                    let reload = controls::quiet_button("reopen-reload", tr("Reload from host"))
                         .on_click(move |_, window, cx| {
                             let file = reload_file.clone();
                             on_reload(
@@ -3049,7 +3317,7 @@ impl AppView {
                             );
                             window.close_dialog(cx);
                         });
-                    let keep = controls::primary_button("reopen-keep", "Open my copy").on_click(
+                    let keep = controls::primary_button("reopen-keep", tr("Open my copy")).on_click(
                         move |_, window, cx| {
                             let file = kept_file.clone();
                             on_keep(cx, Box::new(|b, local, cx| b.open_my_copy(local, file, cx)));
@@ -3063,15 +3331,16 @@ impl AppView {
                         .child(
                             v_flex()
                                 .gap(rems_from_px(10.))
-                                .child(controls::dialog_title(format!(
-                                    "{filename} differs from the host"
+                                .child(controls::dialog_title(trf!(
+                                    "{filename} differs from the host",
+                                    filename = filename
                                 )))
                                 .child(
                                     div()
                                         .text_size(rems_from_px(13.))
                                         .text_color(crate::theme::text())
                                         .child(
-                                            "This computer has a copy with changes that may not have been uploaded.",
+                                            tr("This computer has a copy with changes that may not have been uploaded."),
                                         ),
                                 )
                                 .child(div().mt(rems_from_px(4.)).child(controls::dialog_footer(
@@ -3127,15 +3396,15 @@ impl AppView {
     /// Delete the hosts, after a question when their open tabs would lose work.
     fn delete_hosts(&mut self, ids: Vec<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         let hosts: Vec<String> = ids.iter().map(Uuid::to_string).collect();
-        let action = match ids.len() {
-            1 => "Deleting the host",
-            _ => "Deleting the hosts",
+        let closing = match ids.len() {
+            1 => Closing::Host,
+            _ => Closing::Hosts,
         };
         let mut losses = Vec::new();
         for session in &self.tabs {
             let session = session.read(cx);
             if hosts.contains(&session.server_id) {
-                losses.extend(session_losses(session, action, cx));
+                losses.extend(session_losses(session, closing, cx));
                 continue;
             }
             // The host may also be the left server of another tab.
@@ -3145,12 +3414,8 @@ impl AppView {
                 .is_some_and(|peer| hosts.contains(&peer.info.id));
             let browser = session.browser.as_ref().filter(|_| is_left_server);
             let transfers = browser.map_or(0, |browser| browser.read(cx).left_transfers());
-            if let Some((work, pronoun)) = running_work(transfers, 0) {
-                losses.push(format!(
-                    "{work} still running in {}. {action} stops {pronoun}.",
-                    session.conn_info.display_name()
-                ));
-            }
+            let place = session.conn_info.display_name();
+            losses.extend(running_work_note(transfers, 0, Some(place), closing));
         }
         if losses.is_empty() {
             self.hide_deleted_hosts(ids, window, cx);
@@ -3158,12 +3423,12 @@ impl AppView {
         }
         let question = Question {
             title: match ids.len() {
-                1 => "Delete host?".into(),
-                _ => "Delete hosts?".into(),
+                1 => tr("Delete host?").into(),
+                _ => tr("Delete hosts?").into(),
             },
             message: losses.join(" ").into(),
             preview: None,
-            confirm_label: "Delete".into(),
+            confirm_label: tr("Delete").into(),
             is_danger: true,
         };
         let this = cx.weak_entity();
@@ -3196,11 +3461,12 @@ impl AppView {
             .filter(|name| !names.contains(name))
             .collect();
         let mut message = match names.as_slice() {
-            [name] => format!("Deleted \u{201C}{name}\u{201D}"),
-            _ => format!("Deleted {}", plural(names.len(), "host")),
+            [name] => trf!("Deleted \u{201C}{name}\u{201D}", name = name),
+            _ => trn!(names.len(), "Deleted {count} host", "Deleted {count} hosts"),
         };
         if !behind.is_empty() {
-            message.push_str(&format!(". {} will connect directly", behind.join(", ")));
+            let direct = trf!("{hosts} will connect directly", hosts = behind.join(", "));
+            message.push_str(&format!(". {direct}"));
         }
         hidden_hosts::hide(&ids, cx);
         self.sync_session_states(cx);
@@ -3218,7 +3484,7 @@ impl AppView {
                 Button::new("undo-delete")
                     .small()
                     .ghost()
-                    .child("Undo")
+                    .child(tr("Undo"))
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| this.undo_delete_hosts(&ids, cx))
                             .ok();
@@ -3256,8 +3522,7 @@ impl AppView {
     /// its own. With no server session in front it just opens.
     fn open_in_split(&mut self, id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
         let front = self
-            .tabs
-            .get(self.active_tab)
+            .session_on_screen()
             .filter(|session| !session.read(cx).is_local)
             .cloned();
         match front {
@@ -3287,14 +3552,20 @@ impl AppView {
     fn move_hosts_to_group(&mut self, hosts: &[Uuid], group: Option<Uuid>, cx: &mut Context<Self>) {
         let result = self.edit_vault(cx, |vault| host_labels::move_to_group(vault, hosts, group));
         if let Err(e) = result {
-            self.set_error(format!("Could not move the hosts: {e}"), cx);
+            self.set_error(
+                trf!("Could not move the hosts: {error}", error = tr_error(&e)),
+                cx,
+            );
         }
     }
 
     fn add_tag_to_hosts(&mut self, hosts: &[Uuid], tag: &str, cx: &mut Context<Self>) {
         let result = self.edit_vault(cx, |vault| host_labels::add_tag(vault, hosts, tag));
         if let Err(e) = result {
-            self.set_error(format!("Could not add the tag: {e}"), cx);
+            self.set_error(
+                trf!("Could not add the tag: {error}", error = tr_error(&e)),
+                cx,
+            );
         }
     }
 
@@ -3317,10 +3588,10 @@ impl AppView {
 
     fn ask_new_group(&mut self, hosts: Vec<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         let request = NameRequest {
-            title: "New group",
+            title: tr("New group"),
             initial: String::new(),
-            placeholder: "Type a name, a/b nests",
-            confirm_label: "Move",
+            placeholder: tr("Type a name, a/b nests"),
+            confirm_label: tr("Move"),
         };
         let this = cx.entity();
         name_dialog::ask(request, window, cx, move |path, _, cx| {
@@ -3328,7 +3599,7 @@ impl AppView {
                 this.edit_vault(cx, |vault| {
                     host_labels::move_to_new_group(vault, &hosts, path)
                 })
-                .map_err(|e| format!("Could not move the hosts: {e}"))?;
+                .map_err(|e| trf!("Could not move the hosts: {error}", error = tr_error(&e)))?;
                 this.servers_view
                     .update(cx, |view, cx| view.deselect(&hosts, cx));
                 Ok(())
@@ -3338,16 +3609,16 @@ impl AppView {
 
     fn ask_new_tag(&mut self, hosts: Vec<Uuid>, window: &mut Window, cx: &mut Context<Self>) {
         let request = NameRequest {
-            title: "New tag",
+            title: tr("New tag"),
             initial: String::new(),
-            placeholder: "Tag name",
-            confirm_label: "Add",
+            placeholder: tr("Tag name"),
+            confirm_label: tr("Add"),
         };
         let this = cx.entity();
         name_dialog::ask(request, window, cx, move |tag, _, cx| {
             this.update(cx, |this, cx| {
                 this.edit_vault(cx, |vault| host_labels::add_tag(vault, &hosts, tag))
-                    .map_err(|e| format!("Could not add the tag: {e}"))?;
+                    .map_err(|e| trf!("Could not add the tag: {error}", error = tr_error(&e)))?;
                 this.servers_view
                     .update(cx, |view, cx| view.deselect(&hosts, cx));
                 Ok(())
@@ -3361,16 +3632,16 @@ impl AppView {
             return;
         };
         let request = NameRequest {
-            title: "Rename group",
+            title: tr("Rename group"),
             initial: name,
-            placeholder: "Group name",
-            confirm_label: "Save",
+            placeholder: tr("Group name"),
+            confirm_label: tr("Save"),
         };
         let this = cx.entity();
         name_dialog::ask(request, window, cx, move |name, _, cx| {
             this.update(cx, |this, cx| {
                 this.rename_group(group, name, cx)
-                    .map_err(|e| format!("Could not rename the group: {e}"))
+                    .map_err(|e| trf!("Could not rename the group: {error}", error = tr_error(&e)))
             })
         });
     }
@@ -3467,7 +3738,10 @@ impl AppView {
         }
         if let Some(e) = errors.first() {
             tracing::error!(%e, "failed to delete hosts");
-            self.set_error(format!("Could not delete the host: {e}"), cx);
+            self.set_error(
+                trf!("Could not delete the host: {error}", error = tr_error(e)),
+                cx,
+            );
             return unsent;
         }
         tracing::info!(count = ids.len(), "hosts deleted");
@@ -3656,18 +3930,56 @@ impl AppView {
             return false;
         }
         self.key_share_asked = Some((entry.id, key_id));
-        let message = format!(
+        let message = trf!(
             "This host is shared with {team}. Saving also shares the key \"{key_name}\" there: \
-             every member who sees the host will be able to use it. Press Save again to confirm."
+             every member who sees the host will be able to use it. Press Save again to confirm.",
+            team = team,
+            key_name = key_name
         );
         form.update(cx, |form, cx| form.set_warning(message, cx));
         true
     }
 
+    /// The dialog behind the title bar's chip.
+    fn open_update_mark(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let service = UpdateService::global(cx);
+        match service.read(cx).unskipped_release(cx) {
+            Some(_) => self.show_update_dialog(window, cx),
+            None => self.show_whats_new_dialog(window, cx),
+        }
+    }
+
+    /// Everything since the update of this run the first time, then this version's notes.
+    fn show_whats_new_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let updated_from = UpdateService::global(cx).update(cx, |service, cx| {
+            cx.notify();
+            service.updated_from.take()
+        });
+        let view = cx.new(|cx| WhatsNewView::new(updated_from, window, cx));
+        cx.subscribe_in(
+            &view,
+            window,
+            |_, _, event: &WhatsNewEvent, window, cx| match event {
+                // close_dialog puts focus back where it was, often a terminal
+                WhatsNewEvent::Closed => window.close_dialog(cx),
+            },
+        )
+        .detach();
+        window.open_dialog(&mut *cx, move |dialog, _, cx| {
+            // The picture and the footer's line reach the edges, so the view has the padding.
+            dialog_chrome(dialog)
+                .bg(crate::theme::modal_surface())
+                .p_0()
+                .close_button(false)
+                .w(scaled_px(view.read(cx).width(), cx))
+                .child(view.clone())
+        });
+    }
+
     /// The dialog with the newer build's notes and its download.
     fn show_update_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let open_sessions = self.tabs.len();
-        let view = cx.new(|cx| UpdateView::new(open_sessions, cx));
+        let view = cx.new(|cx| UpdateView::new(open_sessions, window, cx));
         cx.subscribe_in(
             &view,
             window,
@@ -3681,7 +3993,10 @@ impl AppView {
         .detach();
         window.open_dialog(&mut *cx, move |dialog, _, cx| {
             dialog_chrome(dialog)
-                .w(scaled_px(DIALOG_WIDE, cx))
+                .bg(crate::theme::modal_surface())
+                .p_0()
+                .close_button(false)
+                .w(scaled_px(UpdateView::width(cx), cx))
                 .child(view.clone())
         });
     }
@@ -3719,7 +4034,7 @@ impl AppView {
         confirm_dialog::ask_to_discard(
             self,
             has_changes,
-            "The host form has changes that are not saved. They will be lost.",
+            tr("The host form has changes that are not saved. They will be lost."),
             window,
             cx,
             action,
@@ -3791,7 +4106,7 @@ impl AppView {
                         // A rejected jump-host link lands here; the form stays
                         // open, so the reason has to be shown in it.
                         tracing::error!(?e, "failed to save vault entry");
-                        let message = e.to_string();
+                        let message = tr_error(&e);
                         form.update(cx, |form, cx| form.set_error(message, cx));
                         return;
                     }
@@ -3862,6 +4177,11 @@ impl AppView {
         if self.is_overlay_open(window, cx) {
             return;
         }
+        // In the grid it takes away the tile, never a whole session.
+        if self.is_grid_shown {
+            self.grid.update(cx, |grid, cx| grid.close_active_tile(cx));
+            return;
+        }
         let idx = self.active_tab;
         self.close_tab_asking(idx, window, cx);
     }
@@ -3870,7 +4190,7 @@ impl AppView {
         if self.is_overlay_open(window, cx) {
             return;
         }
-        let Some(session) = self.tabs.get(self.active_tab) else {
+        let Some(session) = self.session_on_screen() else {
             return;
         };
         session.update(cx, |session, cx| session.toggle_files_focus(window, cx));
@@ -3888,6 +4208,13 @@ impl AppView {
         self.open_extra_terminal(cx);
     }
 
+    /// The session drawn now: none while the grid or the host list is.
+    fn session_on_screen(&self) -> Option<&Entity<ServerSession>> {
+        self.tabs
+            .get(self.active_tab)
+            .filter(|_| !self.is_grid_shown)
+    }
+
     /// A shortcut for the terminals of the tab in front.
     fn shortcut_in_session(
         &mut self,
@@ -3898,7 +4225,7 @@ impl AppView {
         if self.is_overlay_open(window, cx) {
             return;
         }
-        if let Some(session) = self.tabs.get(self.active_tab).cloned() {
+        if let Some(session) = self.session_on_screen().cloned() {
             session.update(cx, |session, cx| run(session, window, cx));
         }
     }
@@ -3915,12 +4242,19 @@ impl AppView {
         let Some(session) = self.tabs.get(self.active_tab) else {
             return;
         };
+        if self.is_grid_shown && self.grid.read(cx).is_full() {
+            self.set_error(tr("The grid is full. Remove a terminal first.").into(), cx);
+            return;
+        }
         session.update(cx, |session, cx| session.open_extra_terminal(cx));
     }
 
     /// A shell on this computer beside the server's in the tab in front, or
     /// a local tab of its own when no tab is open.
     fn open_local_beside(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_grid_shown {
+            return;
+        }
         let Some(session) = self.tabs.get(self.active_tab) else {
             self.open_local_terminal(window, cx);
             return;
@@ -3929,14 +4263,14 @@ impl AppView {
     }
 
     fn toggle_split(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.tabs.get(self.active_tab) else {
+        let Some(session) = self.session_on_screen() else {
             return;
         };
         session.update(cx, |session, cx| session.toggle_split(cx));
     }
 
     fn toggle_sftp_pane(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.tabs.get(self.active_tab) else {
+        let Some(session) = self.session_on_screen() else {
             return;
         };
         session.update(cx, |session, cx| session.toggle_sftp_pane(cx));
@@ -3950,7 +4284,7 @@ impl AppView {
     }
 
     fn toggle_server_panel(&mut self, cx: &mut Context<Self>) {
-        let Some(session) = self.tabs.get(self.active_tab) else {
+        let Some(session) = self.session_on_screen() else {
             return;
         };
         session.update(cx, |session, cx| session.toggle_server_panel(cx));
@@ -4051,7 +4385,7 @@ impl AppView {
         });
         let update_mark = window_chrome::update_mark(
             cx,
-            Box::new(cx.listener(|this, _, window, cx| this.show_update_dialog(window, cx))),
+            Box::new(cx.listener(|this, _, window, cx| this.open_update_mark(window, cx))),
         );
         let palette_trigger = window_chrome::palette_trigger(
             cx,
@@ -4153,7 +4487,79 @@ impl AppView {
         )
     }
 
+    /// The grid's row in the sidebar, its shortcut and its command.
+    fn toggle_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_overlay_open(window, cx) {
+            return;
+        }
+        if self.is_grid_shown {
+            self.change_active_tab(self.active_tab, cx);
+            self.set_active_tab(self.active_tab, window, cx);
+            return;
+        }
+        if self.grid.read(cx).terminal_count() < 2 {
+            return;
+        }
+        let front = self.tabs.get(self.active_tab).cloned();
+        self.is_grid_shown = true;
+        self.grid
+            .update(cx, |grid, cx| grid.show(front.as_ref(), cx));
+        self.follow_grid(cx);
+        self.focus_front_tab(window, cx);
+    }
+
+    /// `None` also while that tile waits for its session.
+    fn tab_of_active_tile(&self, cx: &App) -> Option<usize> {
+        if !self.is_grid_shown {
+            return None;
+        }
+        let session = self.grid.read(cx).active_session(cx)?;
+        self.tabs.iter().position(|tab| *tab == session)
+    }
+
+    /// The tab of the grid's active tile is the one commands go to.
+    fn follow_grid(&mut self, cx: &mut Context<Self>) {
+        if self.is_grid_shown && self.grid.read(cx).is_empty() {
+            self.change_active_tab(self.active_tab, cx);
+            return;
+        }
+        match self.tab_of_active_tile(cx) {
+            Some(idx) if idx != self.active_tab => self.set_front_tab(idx, cx),
+            _ => self.sync_session_states(cx),
+        }
+        cx.notify();
+    }
+
+    fn on_grid_event(
+        &mut self,
+        _: &Entity<TerminalGrid>,
+        event: &GridEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            GridEvent::Changed => self.follow_grid(cx),
+            GridEvent::CloseRequested => self.toggle_grid(window, cx),
+            GridEvent::ReconnectRequested(session) => {
+                if let Some(session) = session.upgrade() {
+                    self.reconnect_session_asking(&session, window, cx);
+                }
+            }
+            GridEvent::GoToSession(session, tile) => {
+                let idx = self.tabs.iter().position(|tab| tab.downgrade() == *session);
+                let Some(idx) = idx else { return };
+                // The session gets its own panes back first, then this terminal in front.
+                self.change_active_tab(idx, cx);
+                self.tabs[idx].update(cx, |session, cx| session.show_tile(*tile, cx));
+                self.set_active_tab(idx, window, cx);
+            }
+        }
+    }
+
     fn render_active_tab(&self) -> AnyElement {
+        if self.is_grid_shown {
+            return self.grid.clone().into_any_element();
+        }
         match self.tabs.get(self.active_tab) {
             Some(session) => session.clone().into_any_element(),
             None => self
@@ -4173,7 +4579,8 @@ impl Render for AppView {
         }
         // The keys came back here (a closed palette, a start with no tabs)
         // while the host list shows: they belong to the list.
-        if self.active_tab >= self.tabs.len() && self.focus_handle.is_focused(window) {
+        let is_hosts_screen = self.active_tab >= self.tabs.len() && !self.is_grid_shown;
+        if is_hosts_screen && self.focus_handle.is_focused(window) {
             self.servers_view.focus_handle(cx).focus(window, cx);
         }
         // Settings navigate from the sidebar, so it shows even if hidden.
@@ -4190,7 +4597,6 @@ impl Render for AppView {
         };
         let min_card_width = MIN_CARD_WIDTH.min((window_width - beside_card).max(0.));
 
-        let is_hosts_screen = self.active_tab >= self.tabs.len();
         let sidebar_column = is_sidebar_shown.then(|| {
             div()
                 .relative()
@@ -4274,7 +4680,9 @@ impl Render for AppView {
                 this.toggle_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &NewConnection, window, cx| {
-                this.show_server_form(FormMode::Add, window, cx);
+                this.leave_settings_for(window, cx, |this, window, cx| {
+                    this.show_server_form(FormMode::Add, window, cx)
+                });
             }))
             .on_action(cx.listener(|this, _: &ToggleCommandPalette, window, cx| {
                 this.toggle_command_palette(window, cx);
@@ -4295,6 +4703,7 @@ impl Render for AppView {
             .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
                 this.shortcut_new_terminal(window, cx)
             }))
+            .on_action(cx.listener(|this, _: &ToggleGrid, window, cx| this.toggle_grid(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSftpPane, window, cx| {
                 this.shortcut_toggle_sftp_pane(window, cx)
             }))
@@ -4346,9 +4755,12 @@ impl Render for AppView {
                 this.shortcut_in_session(window, cx, |session, _, cx| session.step_terminal(-1, cx))
             }))
             .on_action(cx.listener(|this, _: &CloseTerminalTab, window, cx| {
-                this.shortcut_in_session(window, cx, |session, window, cx| {
-                    session.close_active_terminal(window, cx)
-                })
+                if this.is_overlay_open(window, cx) {
+                    return;
+                }
+                if let Some(session) = this.tabs.get(this.active_tab).cloned() {
+                    session.update(cx, |session, cx| session.close_active_terminal(window, cx));
+                }
             }))
             .on_action(cx.listener(|this, _: &FocusOtherPane, window, cx| {
                 this.shortcut_in_session(window, cx, |session, _, cx| session.focus_other_pane(cx))
@@ -4394,6 +4806,7 @@ impl Render for AppView {
             .children(sidebar_column)
             .child(main_column)
             .child(self.auto_lock.mouse_watch())
+            .child(self.agent_question.clone())
             .when_some(self.command_palette.as_ref(), |el, sl| el.child(sl.clone()))
     }
 }
@@ -4464,6 +4877,7 @@ fn quick_connect_entry(
         color: None,
         totp: None,
         is_tmux: false,
+        had_extras: false,
         created_at: now,
         updated_at: now,
     }
@@ -4527,12 +4941,12 @@ fn forward_runtimes(entry: &ServerEntry, is_team_host: bool) -> Vec<ForwardRunti
 
 fn transfer_notification_title(kind: TransferKind, is_failed: bool) -> &'static str {
     match (kind, is_failed) {
-        (TransferKind::Upload, true) => "Upload failed",
-        (TransferKind::Download, true) => "Download failed",
-        (TransferKind::Copy, true) => "Copy failed",
-        (TransferKind::Upload, false) => "Upload finished",
-        (TransferKind::Download, false) => "Download finished",
-        (TransferKind::Copy, false) => "Copy finished",
+        (TransferKind::Upload, true) => tr("Upload failed"),
+        (TransferKind::Download, true) => tr("Download failed"),
+        (TransferKind::Copy, true) => tr("Copy failed"),
+        (TransferKind::Upload, false) => tr("Upload finished"),
+        (TransferKind::Download, false) => tr("Download finished"),
+        (TransferKind::Copy, false) => tr("Copy finished"),
     }
 }
 
@@ -4606,31 +5020,51 @@ fn answer_conflict(
     }
 }
 
+/// Title, message and main button for a file whose version on the host is another one.
+/// `is_cut`: the last save from here did not finish.
+fn conflict_texts(filename: &str, is_cut: bool) -> (String, String, &'static str) {
+    if is_cut {
+        return (
+            trf!("{filename} was not saved completely", filename = filename),
+            trf!(
+                "The last save of \"{filename}\" did not finish, so the file on the host may be cut off. Your version is on this computer.",
+                filename = filename
+            ),
+            tr("Upload again"),
+        );
+    }
+    (
+        trf!("{filename} changed on the host", filename = filename),
+        trf!(
+            "\"{filename}\" changed on the host while you were editing it here.",
+            filename = filename
+        ),
+        tr("Overwrite on host"),
+    )
+}
+
 type ReopenAnswer = Box<dyn FnOnce(&mut SftpBrowser, PathBuf, &mut Context<SftpBrowser>)>;
 
 /// What is lost or left behind when `session` closes, one sentence each.
-/// `action` is what closes it, as in "Closing the tab".
-fn session_losses(session: &ServerSession, action: &str, cx: &App) -> Vec<String> {
+fn session_losses(session: &ServerSession, closing: Closing, cx: &App) -> Vec<String> {
     let name = session.conn_info.display_name();
-    let work = running_work(session.transfers.len(), session.full_screen_count(cx));
-    let mut losses: Vec<String> = work
-        .map(|(work, pronoun)| format!("{work} still running in {name}. {action} stops {pronoun}."))
-        .into_iter()
-        .collect();
+    let programs = session.full_screen_count(cx);
+    let (transfers, paused) = session.transfer_counts();
+    let work = running_work_note(transfers, programs, Some(name), closing);
+    let mut losses: Vec<String> = work.into_iter().chain(paused_note(paused)).collect();
     losses.extend(unsent_note(session.unsent_edits(cx), name));
     losses
 }
 
 fn unsent_note(count: usize, host: &str) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some(format!(
-            "1 edited file was not uploaded to {host}. It stays on this computer."
-        )),
-        _ => Some(format!(
-            "{count} edited files were not uploaded to {host}. They stay on this computer."
-        )),
-    }
+    (count > 0).then(|| {
+        trn!(
+            count,
+            "{count} edited file was not uploaded to {host}. It stays on this computer.",
+            "{count} edited files were not uploaded to {host}. They stay on this computer.",
+            host = host
+        )
+    })
 }
 
 /// Stays until closed: with the host gone, nothing else leads to these files.
@@ -4651,16 +5085,17 @@ fn show_unsent_toast(files: UnsentFiles, window: &mut Window, cx: &mut App) {
 
 /// The message and the button of the toast.
 fn unsent_toast_text(count: usize, host: &str) -> (String, &'static str) {
-    match count {
-        1 => (
-            format!("1 edited file from {host} was not uploaded"),
-            "Show file",
-        ),
-        _ => (
-            format!("{count} edited files from {host} were not uploaded"),
-            "Show files",
-        ),
-    }
+    let message = trn!(
+        count,
+        "{count} edited file from {host} was not uploaded",
+        "{count} edited files from {host} were not uploaded",
+        host = host
+    );
+    let label = match count {
+        1 => tr("Show file"),
+        _ => tr("Show files"),
+    };
+    (message, label)
 }
 
 fn apply_synced_settings(remote: &SettingsState, window: &mut Window, cx: &mut App) {
@@ -4690,7 +5125,7 @@ fn show_synced_settings_toast(
                     Button::new("synced-settings-apply")
                         .small()
                         .primary()
-                        .child("Apply")
+                        .child(tr("Apply"))
                         .on_click(cx.listener(move |note, _, window, cx| {
                             apply_synced_settings(&remote, window, cx);
                             note.dismiss(window, cx);
@@ -4700,7 +5135,7 @@ fn show_synced_settings_toast(
                     Button::new("synced-settings-skip")
                         .small()
                         .ghost()
-                        .child("Not now")
+                        .child(tr("Not now"))
                         .on_click(cx.listener(|note, _, window, cx| note.dismiss(window, cx))),
                 )
                 .into_any_element()

@@ -1,6 +1,8 @@
 //! The TCP ports something listens on, and the local port a forward to one
 //! of them gets.
 
+use crate::i18n::tr;
+use crate::trf;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream};
 use std::time::Duration;
 
@@ -39,51 +41,74 @@ impl OpenPort {
     /// Who can reach it, in a word or two.
     pub fn scope(&self) -> String {
         if self.addresses.iter().any(|a| a.ip.is_unspecified()) {
-            return "all interfaces".to_string();
+            return tr("all interfaces").to_string();
         }
         let mut specific = self.addresses.iter().filter(|a| !a.ip.is_loopback());
         let Some(first) = specific.next() else {
-            return "localhost only".to_string();
+            return tr("localhost only").to_string();
         };
         match specific.count() {
             0 => first.ip.to_string(),
-            more => format!("{} and {more} more", first.ip),
+            more => trf!("{address} and {more} more", address = first.ip, more = more),
         }
     }
 
-    /// Where a forward connects to on the host: 127.0.0.1 when that works,
+    /// Where a forward connects to on the host: 127.0.0.1 or ::1 when that works,
     /// otherwise an address the program does listen on.
     pub fn target_host(&self) -> String {
-        let localhost = IpAddr::V4(Ipv4Addr::LOCALHOST);
-        let is_on_localhost = self
-            .addresses
-            .iter()
-            .any(|a| a.ip.is_unspecified() || a.ip == localhost);
+        let listens = |ip: IpAddr| self.addresses.iter().any(|a| a.ip == ip);
+        let localhost = Ipv4Addr::LOCALHOST;
+        if listens(Ipv4Addr::UNSPECIFIED.into()) || listens(localhost.into()) {
+            return localhost.to_string();
+        }
+        // It may take IPv4 as well, but not on every host.
+        if listens(Ipv6Addr::UNSPECIFIED.into()) {
+            return Ipv6Addr::LOCALHOST.to_string();
+        }
         match self.addresses.first() {
-            Some(address) if !is_on_localhost => match &address.zone {
-                Some(zone) => format!("{}%{zone}", address.ip),
-                None => address.ip.to_string(),
-            },
-            _ => localhost.to_string(),
+            Some(ListenAddress {
+                ip,
+                zone: Some(zone),
+            }) => format!("{ip}%{zone}"),
+            Some(ListenAddress { ip, zone: None }) => ip.to_string(),
+            None => localhost.to_string(),
         }
     }
 
-    /// The name of a service that should not face the network but does.
-    pub fn exposed_service(&self) -> Option<&'static str> {
-        let service = match self.port {
+    /// Whether a forward to `host` ends here. One to 127.0.0.1 often reaches `[::]` too.
+    pub fn is_reached_at(&self, host: &str) -> bool {
+        let is_everywhere = self.addresses.iter().any(|a| a.ip.is_unspecified());
+        host == self.target_host() || (is_everywhere && host == "127.0.0.1")
+    }
+
+    /// What usually listens on this port.
+    pub fn usual_service(&self) -> Option<&'static str> {
+        Some(match self.port {
+            21 => "FTP",
+            22 => "SSH",
+            25 | 465 | 587 => "SMTP",
+            53 => "DNS",
+            80 | 8080 => "HTTP",
+            110 | 995 => "POP3",
+            143 | 993 => "IMAP",
+            443 | 8443 => "HTTPS",
             2375 => "Docker API",
             3306 => "MySQL",
+            3389 => "RDP",
             5432 => "PostgreSQL",
             6379 => "Redis",
             9200 => "Elasticsearch",
             11211 => "Memcached",
             27017 => "MongoDB",
             _ => return None,
-        };
-        self.addresses
-            .iter()
-            .any(|a| is_public(a.ip))
-            .then_some(service)
+        })
+    }
+
+    /// The name of a service that should not face the network but does.
+    pub fn exposed_service(&self) -> Option<&'static str> {
+        let is_private = matches!(self.port, 2375 | 3306 | 5432 | 6379 | 9200 | 11211 | 27017);
+        let is_exposed = is_private && self.addresses.iter().any(|a| is_public(a.ip));
+        self.usual_service().filter(|_| is_exposed)
     }
 
     /// The page behind a forward from `local_port`.
@@ -114,7 +139,7 @@ fn is_public(ip: IpAddr) -> bool {
 pub fn read_ports(output: &CommandOutput) -> Result<Vec<OpenPort>, ToolError> {
     if !output.is_success() && !output.is_truncated {
         return Err(ToolError::new(
-            "The open ports could not be read.",
+            tr("The open ports could not be read."),
             Some(host_message(output)),
         ));
     }
@@ -375,10 +400,12 @@ tcp6       0      0 :::443                  :::*                    LISTEN      
             rows(&ports),
             [
                 row(22, "", "all interfaces", "127.0.0.1"),
-                row(443, "nginx", "all interfaces", "127.0.0.1"),
+                row(443, "nginx", "all interfaces", "::1"),
                 row(3000, "node", "localhost only", "127.0.0.1"),
             ]
         );
+        assert!(ports[1].is_reached_at("127.0.0.1") && ports[1].is_reached_at("::1"));
+        assert!(!ports[2].is_reached_at("::1"));
         assert_eq!(ports[1].local_url(8443), "https://127.0.0.1:8443");
     }
 
@@ -451,6 +478,16 @@ tcp        0      0 0.0.0.0:6379            0.0.0.0:*               LISTEN      
             "@table\nLISTEN 0 1 0.0.0.0:99 0.0.0.0:* users:((\"\u{1b}[2J$(id)\",\"\",pid=1,fd=3))\n",
         );
         assert_eq!(ports[0].processes, ["[2J$(id)\",\""]);
+    }
+
+    #[test]
+    fn a_known_port_has_a_usual_service() {
+        let service = |port: u16| {
+            read(&format!("@table\nLISTEN 0 1 127.0.0.1:{port} 0.0.0.0:*\n"))[0].usual_service()
+        };
+        assert_eq!(service(22), Some("SSH"));
+        assert_eq!(service(6379), Some("Redis"));
+        assert_eq!(service(4711), None);
     }
 
     #[test]

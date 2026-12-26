@@ -1,0 +1,166 @@
+{
+  "\"{name}\"": "„{name}“",
+  "A few basics": "Ein paar Grundlagen",
+  "All your computers": "Alle Ihre Computer",
+  "Already use flint? Continue with GitHub and your hosts come back.": "Sie nutzen flint schon? Fahren Sie mit GitHub fort, und Ihre Hosts sind wieder da.",
+  "Backup password": "Backup-Passwort",
+  "Check for updates": "Nach Updates suchen",
+  "Continue with GitHub": "Weiter mit GitHub",
+  "Could not find Termius data on this computer. Is Termius installed and signed in?": "Keine Termius-Daten auf diesem Computer gefunden. Ist Termius installiert und angemeldet?",
+  "Could not open the backup: {error}.": "Backup konnte nicht geöffnet werden: {error}.",
+  "Could not read it: {error}": "Konnte nicht gelesen werden: {error}",
+  "Could not read the Termius database: {error}": "Termius-Datenbank konnte nicht gelesen werden: {error}",
+  "Could not read the Termius encryption key: {error}": "Termius-Verschlüsselungsschlüssel konnte nicht gelesen werden: {error}",
+  "Encrypted here, so our server can't read them": "Hier verschlüsselt, unser Server kann sie nicht lesen",
+  "Every feature except sync and teams": "Alle Funktionen außer Synchronisierung und Teams",
+  "Found the Termius database but could not read any hosts or snippets from it. This Termius version may store its data in a way flint cannot read yet.": "Die Termius-Datenbank wurde gefunden, aber es ließen sich keine Hosts oder Snippets daraus lesen. Diese Termius-Version speichert ihre Daten womöglich so, dass flint sie noch nicht lesen kann.",
+  "Found {count} hosts. Hosts already in the vault are unchecked.": [
+    "{count} Host gefunden. Bereits im Tresor vorhandene Hosts sind abgewählt.",
+    "{count} Hosts gefunden. Bereits im Tresor vorhandene Hosts sind abgewählt."
+  ],
+  "Found {hosts} and {snippets}. The ones already in the vault are unchecked.": "Gefunden: {hosts} und {snippets}. Bereits im Tresor vorhandene sind abgewählt.",
+  "Free, and lets you join teams": "Kostenlos, und Sie können Teams beitreten",
+  "From a file: flint backup, termius-export JSON, MobaXterm, Xshell, SecureCRT or CSV. From a folder: Xshell, SecureCRT or MobaXterm.": "Aus einer Datei: flint-Backup, termius-export-JSON, MobaXterm, Xshell, SecureCRT oder CSV. Aus einem Ordner: Xshell, SecureCRT oder MobaXterm.",
+  "From a file…": "Aus Datei…",
+  "From a folder…": "Aus Ordner…",
+  "How much of the desktop shows through.": "Wie stark der Schreibtisch durchscheint.",
+  "Import": "Importieren",
+  "Import from Termius on this computer": "Aus Termius auf diesem Computer importieren",
+  "Import {count}": "{count} importieren",
+  "Imported {count} hosts, but the vault could not be saved ({error}). They will be gone on restart.": [
+    "{count} Host importiert, aber der Tresor konnte nicht gespeichert werden ({error}). Er ist nach einem Neustart verloren.",
+    "{count} Hosts importiert, aber der Tresor konnte nicht gespeichert werden ({error}). Sie sind nach einem Neustart verloren."
+  ],
+  "Imported {count} hosts.": [
+    "{count} Host importiert.",
+    "{count} Hosts importiert."
+  ],
+  "Keep it local": "Lokal behalten",
+  "Looking for hosts in ~/.ssh/config and PuTTY sessions…": "Hosts in ~/.ssh/config und PuTTY-Sitzungen werden gesucht…",
+  "No account": "Kein Konto",
+  "Not used by a host": "Von keinem Host verwendet",
+  "Nothing in ~/.ssh/config or PuTTY. You can still import from a file or a folder.": "Nichts in ~/.ssh/config oder PuTTY. Sie können trotzdem aus einer Datei oder einem Ordner importieren.",
+  "One encrypted file on your disk": "Eine verschlüsselte Datei auf Ihrer Festplatte",
+  "Only this computer": "Nur dieser Computer",
+  "Other keys and proxies": "Weitere Schlüssel und Proxys",
+  "Pick a look. You can change it any time in Settings. No account needed.": "Wählen Sie ein Aussehen. Sie können es jederzeit in den Einstellungen ändern. Kein Konto nötig.",
+  "RDP, not SSH": "RDP, nicht SSH",
+  "Read the Termius installed here directly. Needs access to its data and the system keychain.": "Liest das hier installierte Termius direkt aus. Braucht Zugriff auf dessen Daten und den Schlüsselbund des Systems.",
+  "SOCKS on the server": "SOCKS auf dem Server",
+  "SSH agent forwarding is now off for {count} hosts. Turn it on in the settings of a host you trust.": [
+    "Die SSH-Agent-Weiterleitung ist jetzt für {count} Host aus. Aktivieren Sie sie in den Einstellungen eines Hosts, dem Sie vertrauen.",
+    "Die SSH-Agent-Weiterleitung ist jetzt für {count} Hosts aus. Aktivieren Sie sie in den Einstellungen eines Hosts, dem Sie vertrauen."
+  ],
+  "Same hosts, keys and snippets": "Dieselben Hosts, Schlüssel und Snippets",
+  "Saved passwords are not imported.": "Gespeicherte Passwörter werden nicht importiert.",
+  "Set up your terminal": "Richten Sie Ihr Terminal ein",
+  "Skipped {count} records: {names}.": [
+    "{count} Datensatz übersprungen: {names}.",
+    "{count} Datensätze übersprungen: {names}."
+  ],
+  "Telnet, not SSH": "Telnet, nicht SSH",
+  "Termius is running, so recent changes may be missing. Quit Termius and import again for a complete read.": "Termius läuft, daher fehlen möglicherweise neuere Änderungen. Beenden Sie Termius und importieren Sie erneut, um alles zu lesen.",
+  "The Sessions folder of Xshell or SecureCRT.": "Der Ordner „Sessions“ von Xshell oder SecureCRT.",
+  "The Termius key in the system keychain does not match its database ({count} encrypted fields could not be opened). Open Termius and sign in again, then retry.": [
+    "Der Termius-Schlüssel im Schlüsselbund des Systems passt nicht zur Datenbank ({count} verschlüsseltes Feld ließ sich nicht öffnen). Öffnen Sie Termius, melden Sie sich erneut an und versuchen Sie es noch einmal.",
+    "Der Termius-Schlüssel im Schlüsselbund des Systems passt nicht zur Datenbank ({count} verschlüsselte Felder ließen sich nicht öffnen). Öffnen Sie Termius, melden Sie sich erneut an und versuchen Sie es noch einmal."
+  ],
+  "The backup holds nothing that is not here yet.": "Das Backup enthält nichts, was hier nicht schon vorhanden ist.",
+  "The folder is too big, so only a part of it was read.": "Der Ordner ist zu groß, daher wurde nur ein Teil gelesen.",
+  "The password column is not imported.": "Die Passwortspalte wird nicht importiert.",
+  "The vault is locked. Unlock it and try again.": "Der Tresor ist gesperrt. Entsperren Sie ihn und versuchen Sie es erneut.",
+  "There are no hosts or snippets in it that can be imported.": "Sie enthält keine Hosts oder Snippets, die importiert werden können.",
+  "There are no hosts or snippets in it.": "Sie enthält keine Hosts oder Snippets.",
+  "There are {count} hosts. Only the first {limit} are listed.": [
+    "Es gibt {count} Host. Nur die ersten {limit} werden angezeigt.",
+    "Es gibt {count} Hosts. Nur die ersten {limit} werden angezeigt."
+  ],
+  "Unix socket": "Unix-Socket",
+  "Use defaults": "Standard nutzen",
+  "VNC, not SSH": "VNC, nicht SSH",
+  "Welcome to flint": "Willkommen bei flint",
+  "Where should your hosts live?": "Wo sollen Ihre Hosts liegen?",
+  "You can change these any time in Settings.": "Sie können diese jederzeit in den Einstellungen ändern.",
+  "You can turn sync on or off later in Settings.": "Sie können die Synchronisierung später in den Einstellungen ein- oder ausschalten.",
+  "address not understood": "Adresse nicht verstanden",
+  "agent|import": "Agent",
+  "bad port, now 22": "ungültiger Port, jetzt 22",
+  "exists": "vorhanden",
+  "file \"{name}\" ({error})": "Datei „{name}“ ({error})",
+  "firewall {firewall} not imported": "Firewall {firewall} nicht importiert",
+  "flint does not know this format. The first line of a CSV file must name its columns, and one of them host or address.": "flint kennt dieses Format nicht. Die erste Zeile einer CSV-Datei muss die Spalten benennen, eine davon host oder address.",
+  "folder \"{name}\" ({error})": "Ordner „{name}“ ({error})",
+  "forward skipped ({reason}): {value}": "Weiterleitung übersprungen ({reason}): {value}",
+  "forwards not imported": "Weiterleitungen nicht importiert",
+  "gateway {gateway} not imported": "Gateway {gateway} nicht importiert",
+  "group {name} ({error})": "Gruppe {name} ({error})",
+  "host \"{label}\" (listed twice)": "Host „{label}“ (doppelt aufgeführt)",
+  "host \"{label}\" (no address)": "Host „{label}“ (keine Adresse)",
+  "host \"{label}\" ({reason})": "Host „{label}“ ({reason})",
+  "host without a label (no address)": "Host ohne Bezeichnung (keine Adresse)",
+  "host {name} ({error})": "Host {name} ({error})",
+  "jump hosts too deep or in a loop": "Jump-Hosts zu tief oder in einer Schleife",
+  "jump not understood": "Jump nicht verstanden",
+  "key passphrase": "Passphrase des Schlüssels",
+  "key {name} ({error}; hosts that use it are imported without a key)": "Schlüssel {name} ({error}; Hosts, die ihn nutzen, werden ohne Schlüssel importiert)",
+  "key {name} not imported": "Schlüssel {name} nicht importiert",
+  "key|import": "Schlüssel",
+  "larger than {size} MB": "größer als {size} MB",
+  "no Termius key in Credential Manager": "kein Termius-Schlüssel in der Anmeldeinformationsverwaltung",
+  "no address": "keine Adresse",
+  "no user name for {login}": "kein Benutzername für {login}",
+  "not SSH": "nicht SSH",
+  "not a file": "keine Datei",
+  "not a termius-export file ({error})": "keine termius-export-Datei ({error})",
+  "not understood": "nicht verstanden",
+  "not valid JSON ({error})": "kein gültiges JSON ({error})",
+  "proxy {proxy} not imported": "Proxy {proxy} nicht importiert",
+  "runs on this computer: {command}": "läuft auf diesem Computer: {command}",
+  "snippet \"{name}\" (no name or no script)": "Snippet „{name}“ (kein Name oder kein Skript)",
+  "snippet {name} ({error})": "Snippet {name} ({error})",
+  "ssh config": "SSH-Konfiguration",
+  "startup command not imported": "Startbefehl nicht importiert",
+  "startup: {command}": "Start: {command}",
+  "tag {name} ({error})": "Tag {name} ({error})",
+  "the default proxy setting": "die Standard-Proxy-Einstellung",
+  "too many jump hosts": "zu viele Jump-Hosts",
+  "unexpected format \"{format}\", expected a termius-export file": "unerwartetes Format „{format}“, erwartet wurde eine termius-export-Datei",
+  "unsupported termius-export version {version}": "nicht unterstützte termius-export-Version {version}",
+  "{count} ProxyJumps could not be linked. Those hosts connect directly.": "{count} ProxyJumps konnten nicht verknüpft werden. Diese Hosts verbinden direkt.",
+  "{count} encrypted fields could not be decrypted and were left empty.": [
+    "{count} verschlüsseltes Feld konnte nicht entschlüsselt werden und blieb leer.",
+    "{count} verschlüsselte Felder konnten nicht entschlüsselt werden und blieben leer."
+  ],
+  "{count} forwards set to be started by hand.": [
+    "{count} Weiterleitung wird manuell gestartet.",
+    "{count} Weiterleitungen werden manuell gestartet."
+  ],
+  "{count} hosts came without their startup snippets, which were not selected.": [
+    "{count} Host kam ohne Start-Snippet, da es nicht ausgewählt war.",
+    "{count} Hosts kamen ohne ihre Start-Snippets, da diese nicht ausgewählt waren."
+  ],
+  "{count} hosts had a key that is not in the backup. Set the credentials by hand.": [
+    "{count} Host hatte einen Schlüssel, der nicht im Backup ist. Legen Sie die Zugangsdaten manuell fest.",
+    "{count} Hosts hatten einen Schlüssel, der nicht im Backup ist. Legen Sie die Zugangsdaten manuell fest."
+  ],
+  "{count} key files could not be read. Set the credentials by hand.": [
+    "{count} Schlüsseldatei konnte nicht gelesen werden. Legen Sie die Zugangsdaten manuell fest.",
+    "{count} Schlüsseldateien konnten nicht gelesen werden. Legen Sie die Zugangsdaten manuell fest."
+  ],
+  "{count} keys added.": [
+    "{count} Schlüssel hinzugefügt.",
+    "{count} Schlüssel hinzugefügt."
+  ],
+  "{count} proxies added.": "{count} Proxys hinzugefügt.",
+  "{count} snippets": [
+    "{count} Snippet",
+    "{count} Snippets"
+  ],
+  "{count} snippets added.": [
+    "{count} Snippet hinzugefügt.",
+    "{count} Snippets hinzugefügt."
+  ],
+  "{names}, and {rest} more": "{names} und {rest} weitere",
+  "{name} is saved with another route": "{name} ist mit einer anderen Route gespeichert",
+  "{protocol}, not SSH": "{protocol}, nicht SSH"
+}

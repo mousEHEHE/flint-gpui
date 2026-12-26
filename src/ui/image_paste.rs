@@ -51,7 +51,10 @@ pub async fn upload(
     home: String,
     image: Image,
 ) -> anyhow::Result<String> {
-    anyhow::ensure!(image.bytes.len() <= MAX_BYTES, "it is larger than 20 MB");
+    anyhow::ensure!(
+        image.bytes.len() <= MAX_BYTES,
+        crate::key!("it is larger than 20 MB")
+    );
     let name = file_name(
         unix_now(),
         uuid::Uuid::new_v4().as_fields().0,

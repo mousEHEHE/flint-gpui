@@ -3,6 +3,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use crate::file_associations::FileAssociations;
+use crate::key;
 
 #[derive(Debug)]
 pub enum OpenError {
@@ -17,7 +18,9 @@ pub enum OpenError {
 impl std::fmt::Display for OpenError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            OpenError::NoHandler => write!(f, "no application registered for this file type"),
+            OpenError::NoHandler => {
+                f.write_str(key!("no application registered for this file type"))
+            }
             OpenError::Io(e) => write!(f, "{e}"),
         }
     }

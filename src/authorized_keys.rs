@@ -80,7 +80,7 @@ pub fn outcome(output: Option<&str>) -> Result<Outcome, String> {
     }
     let said = lines.iter().rev().find(|line| !line.is_empty());
     Err(said.map_or(
-        "the host could not run the script (is it a Unix shell?)".to_string(),
+        crate::key!("the host could not run the script (is it a Unix shell?)").to_string(),
         |line| line.to_string(),
     ))
 }

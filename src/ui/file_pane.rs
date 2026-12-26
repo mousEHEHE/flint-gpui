@@ -1,5 +1,8 @@
+use crate::core_errors::tr_error;
+use crate::i18n::{tr, tr_in};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem, PopoverMenu};
 use crate::ui::rems_from_px;
+use crate::{key, trf, trn};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, px, uniform_list, App, Bounds, ClickEvent, ClipboardItem, Context, Entity,
@@ -25,7 +28,7 @@ use crate::file_open;
 use crate::preferences::{FolderOwner, Preferences, MAX_FOLDER_BOOKMARKS};
 use crate::shell;
 use crate::ssh::{EntryKind, FileEntry};
-use crate::ui::controls::TabStop as _;
+use crate::ui::controls::{TabStop as _, TrPlaceholder as _};
 use crate::ui::file_pane_keys::{
     self, command_for, hint, type_ahead_match, typed_text, PaneCommand, RowMove, SwitchPane,
     TypeAhead,
@@ -312,65 +315,56 @@ enum PaneDialog {
     },
 }
 
-const GO_TO_TERMINAL_FOLDER: &str = "Go to the terminal's folder";
-const LEAVE_ROOT: &str = "Go back to the normal user";
+const GO_TO_TERMINAL_FOLDER: &str = key!("Go to the terminal's folder");
+const LEAVE_ROOT: &str = key!("Go back to the normal user");
 
-const TRASH_NAME: &str = if cfg!(windows) {
-    "Recycle Bin"
-} else {
-    "Trash"
-};
 const MOVE_TO_TRASH: &str = if cfg!(windows) {
-    "Move to Recycle Bin"
+    key!("Move to Recycle Bin")
 } else {
-    "Move to Trash"
+    key!("Move to Trash")
 };
 
-/// Title and body text of the delete dialog for entries on this computer.
-fn trash_prompt(entries: &[MenuEntry]) -> (String, String) {
+fn delete_title(entries: &[MenuEntry]) -> String {
     match entries {
-        [entry] => {
-            let what = if entry.is_dir {
-                "It and everything inside it"
-            } else {
-                "It"
-            };
-            (
-                format!("Delete \u{201c}{}\u{201d}?", entry.name),
-                format!("{what} will be moved to the {TRASH_NAME}."),
-            )
-        }
-        _ => (
-            format!("Delete {} items?", entries.len()),
-            format!("They will be moved to the {TRASH_NAME}."),
+        [entry] => trf!("Delete \u{201c}{name}\u{201d}?", name = entry.name),
+        _ => trn!(
+            entries.len(),
+            "Delete {count} item?",
+            "Delete {count} items?"
         ),
     }
 }
 
+/// Title and body text of the delete dialog for entries on this computer.
+fn trash_prompt(entries: &[MenuEntry]) -> (String, String) {
+    let question = match (entries, cfg!(windows)) {
+        ([entry], true) if entry.is_dir => {
+            tr("It and everything inside it will be moved to the Recycle Bin.")
+        }
+        ([entry], false) if entry.is_dir => {
+            tr("It and everything inside it will be moved to the Trash.")
+        }
+        ([_], true) => tr("It will be moved to the Recycle Bin."),
+        ([_], false) => tr("It will be moved to the Trash."),
+        (_, true) => tr("They will be moved to the Recycle Bin."),
+        (_, false) => tr("They will be moved to the Trash."),
+    };
+    (delete_title(entries), question.to_string())
+}
+
 /// Title and body text of the delete dialog for entries on a server.
 fn delete_prompt(entries: &[MenuEntry]) -> (String, String) {
-    let folder_count = entries.iter().filter(|e| e.is_dir).count();
-    if let [entry] = entries {
-        let inside = if entry.is_dir {
-            "It and everything inside it will be deleted. "
-        } else {
-            ""
-        };
-        return (
-            format!("Delete \u{201c}{}\u{201d}?", entry.name),
-            format!("{inside}This cannot be undone."),
-        );
-    }
-    let count = entries.len();
-    let inside = if folder_count > 0 {
-        "The folders and everything inside them will be deleted. "
-    } else {
-        ""
+    let question = match entries {
+        [entry] if entry.is_dir => {
+            tr("It and everything inside it will be deleted. This cannot be undone.")
+        }
+        [_] => tr("This cannot be undone."),
+        _ if entries.iter().any(|e| e.is_dir) => {
+            tr("The folders and everything inside them will be deleted. This cannot be undone.")
+        }
+        _ => tr("This cannot be undone."),
     };
-    (
-        format!("Delete {count} items?"),
-        format!("{inside}This cannot be undone."),
-    )
+    (delete_title(entries), question.to_string())
 }
 
 /// What exactly a delete will remove, shown under the question: the full path
@@ -390,7 +384,11 @@ fn delete_detail(entries: &[MenuEntry]) -> String {
     if rest == 0 {
         names.join(", ")
     } else {
-        format!("{} and {rest} more", names.join(", "))
+        trf!(
+            "{names} and {rest} more",
+            names = names.join(", "),
+            rest = rest
+        )
     }
 }
 
@@ -415,7 +413,7 @@ fn shared_mode_text(entries: &[MenuEntry]) -> String {
 fn items_label(items: &[EntryRef]) -> String {
     match items {
         [item] => item.path.rsplit('/').next().unwrap_or("").to_owned(),
-        _ => format!("{} items", items.len()),
+        _ => trn!(items.len(), "{count} item", "{count} items"),
     }
 }
 
@@ -700,8 +698,8 @@ impl Focusable for FilePane {
 impl FilePane {
     pub fn new(kind: PaneKind, path: String, cx: &mut Context<Self>) -> Self {
         let (source_label, transfer_label) = match kind {
-            PaneKind::Local => ("Local", "Upload"),
-            PaneKind::Session | PaneKind::Peer => ("", "Download"),
+            PaneKind::Local => (tr_in("files", "Local"), key!("Upload")),
+            PaneKind::Session | PaneKind::Peer => ("", key!("Download")),
         };
         let (sort_key, sort_dir) = Preferences::file_sort(cx);
         Self {
@@ -1345,7 +1343,9 @@ impl FilePane {
         }
 
         if self.filter_input.is_none() {
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder("Filter\u{2026}"));
+            let input = cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(key!("Filter\u{2026}"), window, cx)
+            });
             cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.filter = input.read(cx).value().to_string();
@@ -1728,8 +1728,12 @@ impl FilePane {
     ) {
         let input = self.dialog_input(&shared_mode_text(entries), window, cx);
         let title = match entries {
-            [entry] => format!("Permissions: {}", entry.name),
-            _ => format!("Permissions: {} items", entries.len()),
+            [entry] => trf!("Permissions: {name}", name = entry.name),
+            _ => trn!(
+                entries.len(),
+                "Permissions: {count} item",
+                "Permissions: {count} items"
+            ),
         };
         let is_dir = entries.iter().all(|e| e.is_dir);
         let paths = entries.iter().map(|e| e.path.clone()).collect();
@@ -1866,14 +1870,20 @@ pub(crate) fn unix_mode_string(mode: u32, is_dir: bool) -> String {
 
 /// Menu text of a transfer, e.g. "Upload 3 items" or "Copy to web-01".
 fn transfer_menu_label(verb: &str, target: Option<&str>, count: usize) -> String {
-    let what = if count == 1 {
-        verb.to_string()
-    } else {
-        format!("{verb} {count} items")
-    };
-    match target {
-        Some(target) => format!("{what} to {target}"),
-        None => what,
+    match (verb, target) {
+        ("Upload", _) if count == 1 => tr("Upload").to_string(),
+        ("Upload", _) => trn!(count, "Upload {count} item", "Upload {count} items"),
+        ("Download", _) if count == 1 => tr("Download").to_string(),
+        ("Download", _) => trn!(count, "Download {count} item", "Download {count} items"),
+        (_, None) if count == 1 => tr("Copy").to_string(),
+        (_, None) => trn!(count, "Copy {count} item", "Copy {count} items"),
+        (_, Some(target)) if count == 1 => trf!("Copy to {target}", target = target),
+        (_, Some(target)) => trn!(
+            count,
+            "Copy {count} item to {target}",
+            "Copy {count} items to {target}",
+            target = target
+        ),
     }
 }
 
@@ -1898,7 +1908,7 @@ fn can_edit_in_flint(kind: PaneKind, entry: &MenuEntry) -> bool {
 fn cd_terminal_menu_item(path: String, cx: &mut Context<FilePane>) -> ContextMenuItem {
     ContextMenuItem::new(
         "ctx-cd-terminal",
-        "cd Terminal Here",
+        tr("cd Terminal Here"),
         cx.listener(move |this, _, _, cx| {
             this.context_menu = None;
             cx.emit(FilePaneEvent::CdTerminalHere(path.clone()));
@@ -1929,7 +1939,7 @@ impl FilePane {
                 items.push(
                     ContextMenuItem::new(
                         "ctx-rename",
-                        "Rename\u{2026}",
+                        tr("Rename\u{2026}"),
                         cx.listener({
                             let entry = entry.clone();
                             move |this, _, window, cx| {
@@ -1946,7 +1956,7 @@ impl FilePane {
                     items.push(
                         ContextMenuItem::new(
                             "ctx-duplicate",
-                            "Duplicate",
+                            tr("Duplicate"),
                             cx.listener({
                                 let entry = entry.clone();
                                 move |this, _, _, cx| {
@@ -1964,9 +1974,9 @@ impl FilePane {
                         ContextMenuItem::new(
                             "ctx-reveal",
                             if cfg!(target_os = "macos") {
-                                "Reveal in Finder"
+                                tr("Reveal in Finder")
                             } else {
-                                "Show in File Manager"
+                                tr("Show in File Manager")
                             },
                             cx.listener(move |this, _, _, cx| {
                                 this.context_menu = None;
@@ -1986,7 +1996,7 @@ impl FilePane {
             items.push(
                 ContextMenuItem::new(
                     "ctx-chmod",
-                    "Permissions\u{2026}",
+                    tr("Permissions\u{2026}"),
                     cx.listener({
                         let entries = entries.to_vec();
                         move |this, _, window, cx| {
@@ -2003,7 +2013,7 @@ impl FilePane {
             items.push(
                 ContextMenuItem::new(
                     "ctx-copy-path",
-                    "Copy Path",
+                    tr("Copy Path"),
                     cx.listener({
                         let path = entry.path.clone();
                         move |this, _, _, cx| {
@@ -2018,8 +2028,12 @@ impl FilePane {
         }
 
         let delete_label = match entries {
-            [_] => "Delete\u{2026}".to_string(),
-            _ => format!("Delete {} items\u{2026}", entries.len()),
+            [_] => tr("Delete\u{2026}").to_string(),
+            _ => trn!(
+                entries.len(),
+                "Delete {count} item\u{2026}",
+                "Delete {count} items\u{2026}"
+            ),
         };
         items.push(
             ContextMenuItem::new(
@@ -2046,7 +2060,7 @@ impl FilePane {
         if entry.opens_as_folder {
             return vec![ContextMenuItem::new(
                 "ctx-open",
-                "Open",
+                tr("Open"),
                 cx.listener(move |this, _, _, cx| {
                     this.context_menu = None;
                     this.begin_load(cx);
@@ -2058,7 +2072,7 @@ impl FilePane {
         }
         let preview = ContextMenuItem::new(
             "ctx-preview",
-            "Preview",
+            tr_in("file", "Preview"),
             cx.listener({
                 let name = entry.name.clone();
                 move |this, _, _, cx| {
@@ -2075,7 +2089,7 @@ impl FilePane {
         }
         let open = ContextMenuItem::new(
             "ctx-open",
-            "Open",
+            tr("Open"),
             cx.listener({
                 let path = path.clone();
                 move |this, _, _, cx| {
@@ -2088,7 +2102,7 @@ impl FilePane {
         .icon("icons/file.svg");
         let open_with = ContextMenuItem::new(
             "ctx-open-with",
-            "Open With\u{2026}",
+            tr("Open With\u{2026}"),
             cx.listener({
                 let path = path.clone();
                 move |this, _, _, cx| {
@@ -2105,7 +2119,7 @@ impl FilePane {
 
         let edit_here = ContextMenuItem::new(
             "ctx-edit-in-flint",
-            "Edit in flint",
+            tr("Edit in flint"),
             cx.listener({
                 let path = path.clone();
                 move |this, _, _, cx| {
@@ -2119,10 +2133,10 @@ impl FilePane {
         .bound_shortcut(keymap::label("files.edit", cx));
 
         let command = Preferences::editor_command(cx);
-        let editor = shell::editor_name(&command).unwrap_or("Terminal");
+        let editor = shell::editor_name(&command).unwrap_or(tr("Terminal"));
         let edit = ContextMenuItem::new(
             "ctx-edit-in-terminal",
-            format!("Edit in {editor}"),
+            trf!("Edit in {editor}", editor = editor),
             cx.listener(move |this, _, _, cx| {
                 this.context_menu = None;
                 cx.emit(FilePaneEvent::EditInTerminal(path.clone()));
@@ -2187,7 +2201,7 @@ impl FilePane {
         let mut items = vec![
             ContextMenuItem::new(
                 "ctx-new-folder",
-                "New Folder\u{2026}",
+                tr("New Folder\u{2026}"),
                 cx.listener(|this, _, window, cx| {
                     this.context_menu = None;
                     this.open_new_folder_dialog(window, cx);
@@ -2197,7 +2211,7 @@ impl FilePane {
             .bound_shortcut(keymap::label("files.new_folder", cx)),
             ContextMenuItem::new(
                 "ctx-new-file",
-                "New File\u{2026}",
+                tr("New File\u{2026}"),
                 cx.listener(|this, _, window, cx| {
                     this.context_menu = None;
                     this.open_new_file_dialog(window, cx);
@@ -2206,7 +2220,7 @@ impl FilePane {
             .icon("icons/file-plus.svg"),
             ContextMenuItem::new(
                 "ctx-paste",
-                "Paste",
+                tr("Paste"),
                 cx.listener(|this, _, _, cx| {
                     this.context_menu = None;
                     cx.emit(FilePaneEvent::PasteRequested);
@@ -2217,7 +2231,7 @@ impl FilePane {
             .bound_shortcut(keymap::label("files.paste", cx)),
             ContextMenuItem::new(
                 "ctx-refresh",
-                "Refresh",
+                tr("Refresh"),
                 cx.listener(|this, _, _, cx| {
                     this.context_menu = None;
                     this.refresh(cx);
@@ -2227,7 +2241,7 @@ impl FilePane {
             .bound_shortcut(keymap::label("files.refresh", cx)),
             ContextMenuItem::new(
                 "ctx-copy-path",
-                "Copy Path",
+                tr("Copy Path"),
                 cx.listener(|this, _, _, cx| {
                     this.context_menu = None;
                     cx.write_to_clipboard(ClipboardItem::new_string(this.path.clone()));
@@ -2241,7 +2255,7 @@ impl FilePane {
             items.push(
                 ContextMenuItem::new(
                     "ctx-terminal-folder",
-                    GO_TO_TERMINAL_FOLDER,
+                    tr(GO_TO_TERMINAL_FOLDER),
                     cx.listener(|this, _, _, cx| {
                         this.context_menu = None;
                         cx.emit(FilePaneEvent::TerminalFolderRequested);
@@ -2259,8 +2273,8 @@ impl FilePane {
     fn root_menu_item(&self, cx: &mut Context<Self>) -> Option<ContextMenuItem> {
         let (label, is_on) = match self.root_mode {
             RootMode::Unavailable => return None,
-            RootMode::Off => ("Open as root", false),
-            RootMode::On => (LEAVE_ROOT, true),
+            RootMode::Off => (tr("Open as root"), false),
+            RootMode::On => (tr(LEAVE_ROOT), true),
         };
         let item = ContextMenuItem::new(
             "ctx-root",
@@ -2294,7 +2308,7 @@ impl FilePane {
             .text_color(crate::theme::warning())
             .cursor_pointer()
             .hover(|s| s.bg(crate::theme::element_hover()))
-            .tooltip(|window, cx| Tooltip::new(LEAVE_ROOT).build(window, cx))
+            .tooltip(|window, cx| Tooltip::new(tr(LEAVE_ROOT)).build(window, cx))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(FilePaneEvent::LeaveRootRequested)))
             .child("root");
         Some(badge.into_any_element())
@@ -2323,7 +2337,7 @@ impl FilePane {
                                 .ghost()
                                 .icon(Icon::empty().path("icons/x.svg"))
                                 .small()
-                                .tooltip("Close preview (Space)")
+                                .tooltip(tr("Close preview (Space)"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_preview(window, cx)
                                 })),
@@ -2343,7 +2357,7 @@ impl FilePane {
                 // Edited in its row, see `render_entry`.
                 PaneDialog::Rename { .. } => return None,
                 PaneDialog::NewFile { input } => (
-                    "New file".to_string(),
+                    tr("New file").to_string(),
                     v_flex()
                         .gap_2()
                         .child(
@@ -2351,15 +2365,15 @@ impl FilePane {
                                 .text_size(rems_from_px(12.))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
-                                .child(format!("in {}", self.path)),
+                                .child(trf!("in {path}", path = self.path)),
                         )
                         .child(Input::new(input).small())
                         .into_any_element(),
-                    "Create",
+                    tr("Create"),
                     false,
                 ),
                 PaneDialog::NewFolder { input } => (
-                    "New folder".to_string(),
+                    tr("New folder").to_string(),
                     v_flex()
                         .gap_2()
                         .child(
@@ -2367,11 +2381,11 @@ impl FilePane {
                                 .text_size(rems_from_px(12.))
                                 .text_color(theme.muted_foreground)
                                 .truncate()
-                                .child(format!("in {}", self.path)),
+                                .child(trf!("in {path}", path = self.path)),
                         )
                         .child(Input::new(input).small())
                         .into_any_element(),
-                    "Create",
+                    tr("Create"),
                     false,
                 ),
                 PaneDialog::DeleteConfirm {
@@ -2398,9 +2412,9 @@ impl FilePane {
                         )
                         .into_any_element(),
                     if self.kind.is_remote() {
-                        "Delete"
+                        tr("Delete")
                     } else {
-                        MOVE_TO_TRASH
+                        tr(MOVE_TO_TRASH)
                     },
                     true,
                 ),
@@ -2413,7 +2427,7 @@ impl FilePane {
                     let value = input.read(cx).value().trim().to_string();
                     let preview = parse_octal_mode(&value)
                         .map(|m| unix_mode_string(m, *is_dir))
-                        .unwrap_or_else(|| "invalid mode".to_string());
+                        .unwrap_or_else(|| tr("invalid mode").to_string());
                     (
                         title.clone(),
                         v_flex()
@@ -2422,7 +2436,7 @@ impl FilePane {
                                 div()
                                     .text_size(rems_from_px(12.))
                                     .text_color(theme.muted_foreground)
-                                    .child("Octal mode (e.g. 644, 755):"),
+                                    .child(tr("Octal mode (e.g. 644, 755):")),
                             )
                             .child(Input::new(input).small())
                             .child(
@@ -2433,7 +2447,7 @@ impl FilePane {
                                     .child(preview),
                             )
                             .into_any_element(),
-                        "Apply",
+                        tr("Apply"),
                         false,
                     )
                 }
@@ -2470,11 +2484,10 @@ impl FilePane {
                         .child(crate::ui::controls::dialog_title(title))
                         .child(body)
                         .child(crate::ui::controls::dialog_footer(
-                            crate::ui::controls::quiet_button("dialog-cancel", "Cancel").on_click(
-                                cx.listener(|this, _, window, cx| {
+                            crate::ui::controls::quiet_button("dialog-cancel", tr("Cancel"))
+                                .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel_dialog(window, cx);
-                                }),
-                            ),
+                                })),
                             confirm.small().on_click(cx.listener(|this, _, window, cx| {
                                 this.commit_dialog(window, cx);
                             })),
@@ -2542,14 +2555,17 @@ impl FilePane {
             }))
             .disabled(!self.is_listed)
             .tooltip(if is_marked {
-                "Remove bookmark"
+                tr("Remove bookmark")
             } else {
-                "Bookmark this folder"
+                tr("Bookmark this folder")
             })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if !Preferences::toggle_folder_bookmark(owner, &this.path, cx) {
                     window.push_notification(
-                        format!("Only {MAX_FOLDER_BOOKMARKS} folders can be bookmarked per host"),
+                        trf!(
+                            "Only {count} folders can be bookmarked per host",
+                            count = MAX_FOLDER_BOOKMARKS
+                        ),
                         cx,
                     );
                 }
@@ -2563,7 +2579,7 @@ impl FilePane {
             .ghost()
             .small()
             .icon(IconName::ChevronDown)
-            .tooltip("Bookmarks")
+            .tooltip(tr("Bookmarks"))
             .on_click(cx.listener(|this, _, _, cx| {
                 let was_open = this
                     .bookmark_menu_dismissed_at
@@ -2625,7 +2641,7 @@ impl FilePane {
             .collect();
         items.push(ContextMenuItem::separator("bookmark-line"));
         items.push(
-            ContextMenuItem::new("bookmark-remove-menu", "Remove bookmark", |_, _, _| {})
+            ContextMenuItem::new("bookmark-remove-menu", tr("Remove bookmark"), |_, _, _| {})
                 .icon("icons/trash.svg")
                 .submenu(removals),
         );
@@ -2908,7 +2924,7 @@ impl Render for FilePane {
                             .icon(Icon::empty().path("icons/arrow-left.svg"))
                             .small()
                             .disabled(!self.history.can_go_back())
-                            .tooltip(keymap::with_label("Back", "files.back", cx))
+                            .tooltip(keymap::with_label(tr("Back"), "files.back", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
                     }))
                     .children(cols.history_buttons.then(|| {
@@ -2917,7 +2933,7 @@ impl Render for FilePane {
                             .icon(Icon::empty().path("icons/arrow-right.svg"))
                             .small()
                             .disabled(!self.history.can_go_forward())
-                            .tooltip(keymap::with_label("Forward", "files.forward", cx))
+                            .tooltip(keymap::with_label(tr("Forward"), "files.forward", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
                     }))
                     .children((!is_path_alone).then(|| {
@@ -2926,7 +2942,7 @@ impl Render for FilePane {
                             .icon(IconName::Search)
                             .small()
                             .selected(self.is_filtering)
-                            .tooltip("Filter files")
+                            .tooltip(tr("Filter files"))
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.toggle_filter(window, cx)),
                             )
@@ -2938,9 +2954,9 @@ impl Render for FilePane {
                             .small()
                             .selected(self.show_hidden)
                             .tooltip(if self.show_hidden {
-                                "Hide hidden files"
+                                tr("Hide hidden files")
                             } else {
-                                "Show hidden files"
+                                tr("Show hidden files")
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx)))
                     }))
@@ -2949,7 +2965,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(Icon::empty().path("icons/folder-plus.svg"))
                             .small()
-                            .tooltip("New folder")
+                            .tooltip(tr("New folder"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_folder_dialog(window, cx)
                             }))
@@ -2960,7 +2976,7 @@ impl Render for FilePane {
                             .icon(Icon::empty().path("icons/folder-symlink.svg"))
                             .small()
                             .tooltip(keymap::with_label(
-                                GO_TO_TERMINAL_FOLDER,
+                                tr(GO_TO_TERMINAL_FOLDER),
                                 "tabs.terminal_folder",
                                 cx,
                             ))
@@ -2973,7 +2989,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(Icon::empty().path("icons/arrow-up.svg"))
                             .small()
-                            .tooltip("Parent folder")
+                            .tooltip(tr("Parent folder"))
                             .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
                     }))
                     .children((!is_path_alone).then(|| {
@@ -2983,7 +2999,7 @@ impl Render for FilePane {
                             .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
                             .loading(self.is_animating)
                             .small()
-                            .tooltip("Refresh")
+                            .tooltip(tr("Refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
                     })),
             )
@@ -2998,20 +3014,26 @@ impl Render for FilePane {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     // The icon's column, so "Name" sits over the names.
                     .child(div().w(rems_from_px(ICON_SIZE)).flex_shrink_0())
-                    .child(self.sort_header("hdr-name", "Name", SortKey::Name, None, cx))
+                    .child(self.sort_header(
+                        "hdr-name",
+                        tr_in("file", "Name"),
+                        SortKey::Name,
+                        None,
+                        cx,
+                    ))
                     .when(cols.perms, |el| {
                         el.child(
                             div()
                                 .w(rems_from_px(PERMS_WIDTH))
                                 .flex_shrink_0()
                                 .text_color(crate::theme::text_dim())
-                                .child("Perms"),
+                                .child(tr("Perms")),
                         )
                     })
                     .when(cols.size, |el| {
                         el.child(self.sort_header(
                             "hdr-size",
-                            "Size",
+                            tr("Size"),
                             SortKey::Size,
                             Some(SIZE_WIDTH),
                             cx,
@@ -3020,7 +3042,7 @@ impl Render for FilePane {
                     .when(cols.modified, |el| {
                         el.child(self.sort_header(
                             "hdr-modified",
-                            "Modified",
+                            tr("Modified"),
                             SortKey::Modified,
                             Some(MODIFIED_WIDTH),
                             cx,
@@ -3040,7 +3062,7 @@ impl Render for FilePane {
                             .max_w_full()
                             .text_size(rems_from_px(12.5))
                             .text_color(fg)
-                            .child(error.message.clone()),
+                            .child(tr_error(&error.message)),
                     )
                     .child(
                         div()
@@ -3052,7 +3074,7 @@ impl Render for FilePane {
                     .child(
                         Button::new("retry-list")
                             .small()
-                            .child("Retry")
+                            .child(tr("Retry"))
                             .on_click(cx.listener(|this, _, _, cx| this.retry_failed_list(cx))),
                     )
                     .into_any_element()
@@ -3331,18 +3353,18 @@ fn with_row_gap(row: gpui::AnyElement) -> gpui::AnyElement {
 /// about bandwidth spent on files that are never dragged out, not disk space.
 pub const DRAGOUT_MAX_BYTES: u64 = 64 * 1024 * 1024;
 
-const PEER_DRAGOUT_REFUSAL: &str = "download it to this computer first";
-const MANY_DRAGOUT_REFUSAL: &str = "drop them on the other pane instead";
+const PEER_DRAGOUT_REFUSAL: &str = key!("download it to this computer first");
+const MANY_DRAGOUT_REFUSAL: &str = key!("drop them on the other pane instead");
 
 /// Why a remote entry will never be draggable into another app, if it won't be.
 /// Waiting will not change these, so a drag says so instead of looking stalled.
 pub fn dragout_refusal(entry: &FileEntry) -> Option<String> {
     if entry.opens_as_folder() {
-        Some("drag folders to the other pane instead".to_string())
+        Some(tr("drag folders to the other pane instead").to_string())
     } else if entry.size > DRAGOUT_MAX_BYTES {
-        Some(format!(
-            "over the {} drag-out limit, download it instead",
-            fmt_size(DRAGOUT_MAX_BYTES)
+        Some(trf!(
+            "over the {size} drag-out limit, download it instead",
+            size = fmt_size(DRAGOUT_MAX_BYTES)
         ))
     } else {
         None
@@ -3374,7 +3396,7 @@ fn external_drag_payload(
         // folder would be shared with that server's own tab.
         PaneKind::Peer => {
             let name = items_label(&entry.items);
-            let reason = Some(PEER_DRAGOUT_REFUSAL.to_string());
+            let reason = Some(tr(PEER_DRAGOUT_REFUSAL).to_string());
             pane_entity.update(cx, |_, cx| {
                 cx.emit(FilePaneEvent::ExternalDragUnavailable { name, reason })
             });
@@ -3387,7 +3409,7 @@ fn external_drag_payload(
     // the other pane.
     let [entry] = &*entry.items else {
         let name = items_label(&entry.items);
-        let reason = Some(MANY_DRAGOUT_REFUSAL.to_string());
+        let reason = Some(tr(MANY_DRAGOUT_REFUSAL).to_string());
         pane_entity.update(cx, |_, cx| {
             cx.emit(FilePaneEvent::ExternalDragUnavailable { name, reason })
         });
@@ -3458,10 +3480,10 @@ fn entry_row(
 
     let sync_elem: Option<gpui::AnyElement> = sync.map(|state| {
         let (label, color) = match state {
-            SyncIndicator::Uploading => ("syncing".to_string(), None),
-            SyncIndicator::Synced { at } => (format!("synced {}", fmt_sync_time(at)), None),
-            SyncIndicator::Conflict => ("conflict".to_string(), Some(crate::theme::conflict())),
-            SyncIndicator::Error => ("sync failed".to_string(), Some(danger)),
+            SyncIndicator::Uploading => (tr("syncing").to_string(), None),
+            SyncIndicator::Synced { at } => (trf!("synced {time}", time = fmt_sync_time(at)), None),
+            SyncIndicator::Conflict => (tr("conflict").to_string(), Some(crate::theme::conflict())),
+            SyncIndicator::Error => (tr("sync failed").to_string(), Some(danger)),
         };
         div()
             .text_size(rems_from_px(12.))
@@ -3670,10 +3692,12 @@ fn render_entry(
 /// Local wall-clock time of a sync, "HH:MM".
 fn fmt_sync_time(at: SystemTime) -> String {
     use std::time::UNIX_EPOCH;
-    let secs = at
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0) as i64;
+    fmt_local_clock(at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()))
+}
+
+/// Local wall-clock time, "HH:MM". `at` is in Unix seconds.
+pub(crate) fn fmt_local_clock(at: u64) -> String {
+    let secs = at as i64;
     fmt_clock(secs + local_offset_secs(secs))
 }
 
@@ -3742,20 +3766,20 @@ fn fmt_mtime_at(mtime: u32, now: u64, offset_secs: i64) -> String {
     }
     let ts = mtime as u64;
     if now < ts {
-        return "just now".into();
+        return tr("just now").into();
     }
     let diff = now - ts;
     if diff < 60 {
-        return "just now".into();
+        return tr("just now").into();
     }
     if diff < 3600 {
-        return format!("{}m ago", diff / 60);
+        return trf!("{minutes}m ago", minutes = diff / 60);
     }
     if diff < 86_400 {
-        return format!("{}h ago", diff / 3600);
+        return trf!("{hours}h ago", hours = diff / 3600);
     }
     if diff < 86_400 * 30 {
-        return format!("{}d ago", diff / 86_400);
+        return trf!("{days}d ago", days = diff / 86_400);
     }
     let (year, month, day) = unix_to_ymd(ts as i64 + offset_secs);
     let month_name = [
@@ -3763,11 +3787,16 @@ fn fmt_mtime_at(mtime: u32, now: u64, offset_secs: i64) -> String {
     ]
     .get((month - 1) as usize)
     .copied()
-    .unwrap_or("?");
+    .map_or("?", tr);
     if diff < YEAR_SHOWN_AFTER_SECS {
-        format!("{month_name} {day}")
+        trf!("{month} {day}", month = month_name, day = day)
     } else {
-        format!("{month_name} {day} {year}")
+        trf!(
+            "{month} {day} {year}",
+            month = month_name,
+            day = day,
+            year = year
+        )
     }
 }
 
@@ -3792,19 +3821,25 @@ pub(crate) fn fmt_size(bytes: u64) -> String {
     const MB: u64 = KB * 1024;
     const GB: u64 = MB * 1024;
     if bytes >= GB {
-        format!("{:.1} GB", bytes as f64 / GB as f64)
+        format!("{:.1} {}", bytes as f64 / GB as f64, tr("GB"))
     } else if bytes >= MB {
-        format!("{:.1} MB", bytes as f64 / MB as f64)
+        format!("{:.1} {}", bytes as f64 / MB as f64, tr("MB"))
     } else if bytes >= KB {
-        format!("{} KB", bytes / KB)
+        format!("{} {}", bytes / KB, tr("KB"))
     } else {
-        format!("{} B", bytes)
+        format!("{} {}", bytes, tr("B"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const TRASH_NAME: &str = if cfg!(windows) {
+        "Recycle Bin"
+    } else {
+        "Trash"
+    };
 
     #[test]
     fn columns_leave_room_for_the_name() {

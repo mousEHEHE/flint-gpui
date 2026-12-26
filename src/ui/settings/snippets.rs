@@ -9,6 +9,9 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::dialog_chrome;
 use crate::ui::snippet_prompt::script_block;
 use crate::ui::{rems_from_px, scaled_px};
@@ -83,10 +86,10 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let head = controls::title_row(list_title("Snippets", total))
+        let head = controls::title_row(list_title(tr("Snippets"), total))
             .child(controls::filter_field(&self.snippet_search, window, cx))
             .child(
-                controls::primary_button("add-snippet-btn", "New snippet")
+                controls::primary_button("add-snippet-btn", tr("New snippet"))
                     .icon(IconName::Plus)
                     .on_click(
                         cx.listener(|this, _, window, cx| this.enter_add_snippet(window, cx)),
@@ -94,22 +97,16 @@ impl SettingsView {
             );
 
         let rows: gpui::AnyElement = if snippets.is_empty() {
-            controls::list_empty(if total == 0 {
-                "No snippets yet"
+            let text = if total == 0 {
+                tr("No snippets yet")
             } else {
-                "No snippets match the filter"
-            })
-            .mt(rems_from_px(20.))
-            .into_any_element()
+                tr("No snippets match the filter")
+            };
+            group("", vec![controls::list_empty(text).into_any_element()]).into_any_element()
         } else {
-            let count = snippets.len();
             let rows = snippets
                 .iter()
-                .enumerate()
-                .map(|(ix, snippet)| {
-                    self.render_snip_row(snippet, ix, count, cx)
-                        .into_any_element()
-                })
+                .map(|snippet| self.render_snip_row(snippet, cx).into_any_element())
                 .collect();
             group("", rows).into_any_element()
         };
@@ -117,20 +114,14 @@ impl SettingsView {
         controls::page("snippets-page", head, rows)
     }
 
-    fn render_snip_row(
-        &self,
-        snippet: &Snippet,
-        ix: usize,
-        count: usize,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    fn render_snip_row(&self, snippet: &Snippet, cx: &mut Context<Self>) -> impl IntoElement {
         let row_id: SharedString = format!("snip-row-{}", snippet.id).into();
         let id = snippet.id;
         let SnippetBody::Script { content } = &snippet.body;
         let preview = content.lines().next().unwrap_or("").to_string();
         let updated_label = fmt_relative(snippet.updated_at.max(0) as u64);
 
-        controls::list_row(row_id, ix == 0, ix + 1 == count, false)
+        controls::list_row(row_id, false)
             .tab_stop_ring()
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -159,8 +150,13 @@ impl SettingsView {
             None => controls::page(
                 "snippet-detail",
                 controls::title_row(self.snippet_back_button(false, cx)),
-                controls::list_empty("This snippet is no longer in the vault")
-                    .mt(rems_from_px(20.)),
+                group(
+                    "",
+                    vec![
+                        controls::list_empty(tr("This snippet is no longer in the vault"))
+                            .into_any_element(),
+                    ],
+                ),
             )
             .into_any_element(),
         }
@@ -256,15 +252,15 @@ impl SettingsView {
         let fields = v_flex()
             .gap(rems_from_px(8.))
             .child(field(
-                "Name",
+                tr("Name"),
                 controls::text_field(&self.edit_name).into_any_element(),
             ))
             .child(field(
-                "Description",
+                tr("Description"),
                 controls::text_field(&self.edit_description).into_any_element(),
             ))
             .child(field(
-                "Content",
+                tr("Content"),
                 Textarea::new(&self.edit_content)
                     .h(rems_from_px(220.))
                     .into_any_element(),
@@ -281,19 +277,19 @@ impl SettingsView {
         let sid = snippet.id;
         let in_view = !creating && self.snippet_view_mode == SnippetEditMode::View;
         let title = if creating {
-            SharedString::from("New snippet")
+            SharedString::from(tr("New snippet"))
         } else {
             snippet.name.clone().into()
         };
 
         let updated = in_view.then(|| {
-            controls::list_meta(format!(
-                "updated {}",
-                fmt_relative(snippet.updated_at.max(0) as u64)
+            controls::list_meta(trf!(
+                "updated {when}",
+                when = fmt_relative(snippet.updated_at.max(0) as u64)
             ))
         });
         let edit_button = in_view.then(|| {
-            controls::quiet_button("snip-edit", "Edit")
+            controls::quiet_button("snip-edit", tr("Edit"))
                 .icon(Icon::empty().path("icons/pen-line.svg"))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.enter_edit_snippet(sid, window, cx);
@@ -325,7 +321,7 @@ impl SettingsView {
 
         if creating {
             return controls::dialog_footer(
-                controls::quiet_button("foot-cancel-create", "Cancel").on_click(cx.listener(
+                controls::quiet_button("foot-cancel-create", tr("Cancel")).on_click(cx.listener(
                     |this, _, window, cx| {
                         this.leave_editor_for(window, cx, |this, _, cx| {
                             this.cancel_create_snippet();
@@ -333,18 +329,18 @@ impl SettingsView {
                         });
                     },
                 )),
-                controls::primary_button("foot-create", "Create snippet")
+                controls::primary_button("foot-create", tr("Create snippet"))
                     .on_click(cx.listener(|this, _, _, cx| this.save_snippet(cx))),
             );
         }
         if in_view {
             return controls::dialog_footer(
-                controls::quiet_button("foot-duplicate", "Duplicate").on_click(cx.listener(
+                controls::quiet_button("foot-duplicate", tr("Duplicate")).on_click(cx.listener(
                     move |this, _, _, cx| {
                         this.duplicate_snippet(snippet_id, cx);
                     },
                 )),
-                controls::primary_button("foot-run", "Run").on_click(cx.listener(
+                controls::primary_button("foot-run", tr("Run")).on_click(cx.listener(
                     move |_, _, _, cx| {
                         cx.emit(SettingsViewEvent::RunSnippet(snippet_id));
                     },
@@ -352,7 +348,7 @@ impl SettingsView {
             );
         }
         controls::dialog_footer(
-            controls::danger_button("foot-delete", "Delete", true, cx).on_click(cx.listener(
+            controls::danger_button("foot-delete", tr("Delete"), true, cx).on_click(cx.listener(
                 move |this, _, window, cx| {
                     this.confirm_delete_snippet(snippet_id, window, cx);
                 },
@@ -360,7 +356,7 @@ impl SettingsView {
             h_flex()
                 .gap(rems_from_px(8.))
                 .child(
-                    controls::quiet_button("foot-discard", "Discard").on_click(cx.listener(
+                    controls::quiet_button("foot-discard", tr("Discard")).on_click(cx.listener(
                         |this, _, _, cx| {
                             this.snippet_view_mode = SnippetEditMode::View;
                             this.editing_snippet_id = None;
@@ -370,7 +366,7 @@ impl SettingsView {
                     )),
                 )
                 .child(
-                    controls::primary_button("foot-save", "Save changes")
+                    controls::primary_button("foot-save", tr("Save changes"))
                         .on_click(cx.listener(|this, _, _, cx| this.save_snippet(cx))),
                 ),
         )
@@ -434,7 +430,7 @@ impl SettingsView {
         let name = self.edit_name.read(cx).value().to_string();
         let name_trimmed = name.trim().to_string();
         if name_trimmed.is_empty() {
-            self.edit_error = Some("Name is required.".into());
+            self.edit_error = Some(tr("Name is required.").into());
             cx.notify();
             return;
         }
@@ -451,7 +447,7 @@ impl SettingsView {
 
         let content = self.edit_content.read(cx).value().to_string();
         if content.trim().is_empty() {
-            self.edit_error = Some("Content is required.".into());
+            self.edit_error = Some(tr("Content is required.").into());
             cx.notify();
             return;
         }
@@ -482,11 +478,11 @@ impl SettingsView {
                 cx.notify();
             }
             Some(Err(e)) => {
-                self.edit_error = Some(format!("Failed to save: {}", e));
+                self.edit_error = Some(trf!("Failed to save: {e}", e = tr_error(&e)));
                 cx.notify();
             }
             None => {
-                self.edit_error = Some("Vault is locked.".into());
+                self.edit_error = Some(tr("Vault is locked.").into());
                 cx.notify();
             }
         }
@@ -515,7 +511,8 @@ impl SettingsView {
             .map(|s| s.name.clone())
             .unwrap_or_default();
 
-        let msg = format!("Delete snippet \"{snippet_name}\"? {KEPT_NOTE}");
+        let question = trf!("Delete snippet \"{name}\"?", name = snippet_name);
+        let msg = format!("{question} {}", tr(KEPT_NOTE));
         let weak = cx.weak_entity();
         window.open_dialog(cx, move |dialog, _, cx| {
             let (w2, m2) = (weak.clone(), msg.clone());
@@ -523,7 +520,9 @@ impl SettingsView {
                 v_flex()
                     .p(rems_from_px(12.))
                     .gap(rems_from_px(8.))
-                    .child(DialogHeader::new().child(DialogTitle::new().child("Delete snippet")))
+                    .child(
+                        DialogHeader::new().child(DialogTitle::new().child(tr("Delete snippet"))),
+                    )
                     .child(div().text_sm().child(m2))
                     .child(
                         DialogFooter::new().child(
@@ -533,13 +532,13 @@ impl SettingsView {
                                     .child(
                                         Button::new("snip-del-cancel")
                                             .ghost()
-                                            .child("Cancel")
+                                            .child(tr("Cancel"))
                                             .on_click(|_, window, cx| window.close_dialog(cx)),
                                     )
                                     .child(
                                         Button::new("snip-del-confirm")
                                             .danger()
-                                            .child("Delete")
+                                            .child(tr("Delete"))
                                             .on_click(move |_, window, cx| {
                                                 w2.update(cx, |this, cx| {
                                                     let result =
@@ -576,7 +575,7 @@ fn render_snippet_view(snippet: &Snippet, cx: &App) -> gpui::Div {
         .filter(|desc| !desc.is_empty())
         .map(|desc| {
             group(
-                "Description",
+                tr("Description"),
                 vec![controls::block(
                     div()
                         .text_size(rems_from_px(13.))
@@ -587,7 +586,7 @@ fn render_snippet_view(snippet: &Snippet, cx: &App) -> gpui::Div {
             )
         });
     v_flex().children(description).child(group(
-        "Content",
+        tr("Content"),
         vec![controls::block(code_block(content, cx)).into_any_element()],
     ))
 }

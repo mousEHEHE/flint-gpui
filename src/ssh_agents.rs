@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use flint_core::ssh_agent::AgentSocket;
 
 use crate::import::expand_path;
+use crate::key;
 
 /// Where these agents listen, by their own documentation.
 const KNOWN: &[(&str, &str)] = &[
@@ -38,6 +39,9 @@ const KNOWN: &[(&str, &str)] = &[
     ("Bitwarden", "~/.bitwarden-ssh-agent.sock"),
 ];
 
+/// Stands for the name of any other agent. `tr_error` translates it.
+pub const CHOSEN_AGENT: &str = key!("The chosen agent");
+
 /// Name and path of every known agent that has its socket on this computer.
 pub fn installed() -> Vec<(&'static str, &'static str)> {
     KNOWN
@@ -60,7 +64,7 @@ pub fn known_name(path: &str) -> Option<&'static str> {
 pub fn socket(choice: Option<&str>) -> Option<AgentSocket> {
     let path = choice?.trim();
     Some(AgentSocket {
-        name: known_name(path).unwrap_or("The chosen agent").to_string(),
+        name: known_name(path).unwrap_or(CHOSEN_AGENT).to_string(),
         path: match path {
             "" => PathBuf::new(),
             path => expand_path(path),

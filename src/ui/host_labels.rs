@@ -4,6 +4,8 @@
 use gpui::{App, ClickEvent, Entity, Window};
 use uuid::Uuid;
 
+use crate::i18n::tr;
+use crate::key;
 use crate::ui::context_menu::ContextMenuItem;
 use crate::ui::VaultState;
 use crate::vault::{ServerEntry, VaultError, VaultManager};
@@ -28,7 +30,12 @@ pub fn group_menu(
 ) -> ContextMenuItem {
     let vault = vault_state.read(cx).manager();
     let groups = vault.map(|vm| vm.list_group_paths()).unwrap_or_default();
-    submenu(id, "Move to group\u{2026}", group_choices(groups), on_pick)
+    submenu(
+        id,
+        tr("Move to group\u{2026}"),
+        group_choices(groups),
+        on_pick,
+    )
 }
 
 /// "Add tag…": every tag, and a new one.
@@ -44,19 +51,20 @@ pub fn tag_menu(
     let choices = tags
         .into_iter()
         .map(|tag| (tag.name.clone(), LabelChange::Tag(tag.name)))
-        .chain([("New tag\u{2026}".to_string(), LabelChange::NewTag)])
+        .chain([(tr("New tag\u{2026}").to_string(), LabelChange::NewTag)])
         .collect();
-    submenu(id, "Add tag\u{2026}", choices, on_pick)
+    submenu(id, tr("Add tag\u{2026}"), choices, on_pick)
 }
 
 /// "No group" only when there are groups to leave.
 fn group_choices(groups: Vec<(Uuid, String)>) -> Vec<(String, LabelChange)> {
-    let no_group = (!groups.is_empty()).then(|| ("No group".to_string(), LabelChange::Group(None)));
+    let no_group =
+        (!groups.is_empty()).then(|| (tr("No group").to_string(), LabelChange::Group(None)));
     groups
         .into_iter()
         .map(|(group, path)| (path, LabelChange::Group(Some(group))))
         .chain(no_group)
-        .chain([("New group\u{2026}".to_string(), LabelChange::NewGroup)])
+        .chain([(tr("New group\u{2026}").to_string(), LabelChange::NewGroup)])
         .collect()
 }
 
@@ -95,7 +103,7 @@ pub fn move_to_new_group(
         }
         if group.is_none() {
             return Err(VaultError::InvalidGroupName(
-                "the group needs a name".to_string(),
+                key!("the group needs a name").to_string(),
             ));
         }
         set_group(vault, hosts, group)
@@ -195,6 +203,7 @@ mod tests {
             color: None,
             totp: None,
             is_tmux: false,
+            had_extras: false,
             created_at: 1,
             updated_at: 1,
         }

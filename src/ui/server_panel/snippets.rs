@@ -15,9 +15,13 @@ use gpui_component::{
 use uuid::Uuid;
 
 use super::{note, row_button, section_title, ServerPanel, ServerPanelEvent};
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::theme;
+use crate::ui::controls::TrPlaceholder as _;
 use crate::ui::rems_from_px;
 use crate::vault::{HostSnippet, Snippet, SnippetBody, VaultError};
+use crate::{key, trf};
 
 /// The form that adds or edits one of the host's own snippets, in place of
 /// its row.
@@ -53,13 +57,13 @@ impl ServerPanel {
         let mut children = vec![h_flex()
             .justify_between()
             .items_center()
-            .child(section_title("This host"))
+            .child(section_title(tr("This host")))
             .child(
                 Button::new("server-snippet-add")
                     .small()
                     .ghost()
                     .icon(IconName::Plus)
-                    .child("Add")
+                    .child(tr("Add"))
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.open_snippet_editor(None, window, cx)
                     })),
@@ -84,18 +88,20 @@ impl ServerPanel {
             }
         }
         if entry.snippets.is_empty() && editing.is_none() {
-            children
-                .push(note("Commands only this host needs, like cd /srv/app.").into_any_element());
+            children.push(
+                note(tr("Commands only this host needs, like cd /srv/app.")).into_any_element(),
+            );
         }
 
         children.push(
             super::section()
-                .child(section_title("Shared"))
+                .child(section_title(tr("Shared")))
                 .into_any_element(),
         );
         let mut shared = vault.list_snippets().unwrap_or_default();
         if shared.is_empty() {
-            children.push(note("No shared snippets yet. Add them in Settings.").into_any_element());
+            children
+                .push(note(tr("No shared snippets yet. Add them in Settings.")).into_any_element());
             return children;
         }
         // What ran on this host last comes first.
@@ -132,7 +138,7 @@ impl ServerPanel {
         };
         let name = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("Name (optional)")
+                .tr_placeholder(key!("Name (optional)"), window, cx)
                 .default_value(SharedString::from(name))
         });
         let script = cx.new(|cx| {
@@ -166,7 +172,7 @@ impl ServerPanel {
         };
         let script = editor.script.read(cx).value().trim().to_string();
         if script.is_empty() {
-            self.set_editor_error("Type the command first.".to_string(), cx);
+            self.set_editor_error(tr("Type the command first.").to_string(), cx);
             return;
         }
         let name = match editor.name.read(cx).value().trim() {
@@ -192,7 +198,7 @@ impl ServerPanel {
         match saved {
             Some(Err(e)) => {
                 tracing::error!(?e, "failed to save the host's snippet");
-                self.set_editor_error(format!("Not saved: {e}"), cx);
+                self.set_editor_error(trf!("Not saved: {error}", error = tr_error(&e)), cx);
             }
             _ => self.close_snippet_editor(cx),
         }
@@ -216,7 +222,7 @@ impl ServerPanel {
         match deleted {
             Some(Err(e)) => {
                 tracing::error!(?e, "failed to delete the host's snippet");
-                self.set_editor_error(format!("Not deleted: {e}"), cx);
+                self.set_editor_error(trf!("Not deleted: {error}", error = tr_error(&e)), cx);
             }
             _ => self.close_snippet_editor(cx),
         }
@@ -246,7 +252,7 @@ impl ServerPanel {
             .child(
                 Checkbox::new("server-snippet-on-connect")
                     .checked(editor.runs_on_connect)
-                    .label("Run on connect")
+                    .label(tr("Run on connect"))
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         if let Some(editor) = &mut this.snippet_editor {
                             editor.runs_on_connect = *checked;
@@ -266,14 +272,14 @@ impl ServerPanel {
                     .child(
                         Button::new("server-snippet-save")
                             .small()
-                            .child("Save")
+                            .child(tr("Save"))
                             .on_click(cx.listener(|this, _, _, cx| this.save_snippet_editor(cx))),
                     )
                     .child(
                         Button::new("server-snippet-cancel")
                             .small()
                             .ghost()
-                            .child("Cancel")
+                            .child(tr("Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.close_snippet_editor(cx))),
                     )
                     .child(div().flex_1())
@@ -283,7 +289,7 @@ impl ServerPanel {
                                 .small()
                                 .ghost()
                                 .text_color(cx.theme().danger)
-                                .child("Delete")
+                                .child(tr("Delete"))
                                 .on_click(
                                     cx.listener(|this, _, _, cx| this.delete_edited_snippet(cx)),
                                 ),
@@ -406,7 +412,7 @@ fn snippet_row(
                 row_button(
                     ("server-own-snippet-edit", ix),
                     "icons/pen-line.svg",
-                    "Edit",
+                    tr("Edit"),
                     cx,
                 )
                 .opacity(0.)
@@ -418,11 +424,11 @@ fn snippet_row(
             )
         })
         .child(
-            row_button(run_id, "icons/play.svg", "Run in the terminal", cx).on_click(cx.listener(
-                move |_, _, _, cx| {
+            row_button(run_id, "icons/play.svg", tr("Run in the terminal"), cx).on_click(
+                cx.listener(move |_, _, _, cx| {
                     cx.emit(ServerPanelEvent::RunSnippet(snippet_id));
-                },
-            )),
+                }),
+            ),
         )
 }
 
@@ -434,7 +440,7 @@ fn on_connect_tag(cx: &Context<ServerPanel>) -> Div {
         .bg(theme::field())
         .text_size(rems_from_px(10.5))
         .text_color(cx.theme().muted_foreground)
-        .child("on connect")
+        .child(tr("on connect"))
 }
 
 #[cfg(test)]

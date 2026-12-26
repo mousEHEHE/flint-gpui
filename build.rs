@@ -8,6 +8,8 @@ use std::process::Command;
 
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    // The highlight's pictures are embedded, and only a watched folder shows a new file.
+    println!("cargo:rerun-if-changed=assets/whats-new");
     emit_git_commit();
 
     #[cfg(windows)]

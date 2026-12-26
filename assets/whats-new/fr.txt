@@ -1,0 +1,47 @@
+# 0.3.0
+
+Serveur
+- Docker et Podman: état, journaux, shell, redémarrage depuis le panneau du serveur
+- Services: unités systemd, celles en échec en haut, leur journal dans un onglet
+- Processus: CPU et mémoire en direct, recherche, arrêt d’un processus
+- Ports ouverts: ce qui écoute, ce que le réseau atteint, redirection en un clic
+- tmux: vos sessions, et des hôtes qui s’ouvrent toujours dedans
+
+Terminal
+- Grille: jusqu’à 16 terminaux à l’écran, saisie dans plusieurs à la fois
+- Repères de commandes: passez de l’une à l’autre, copiez la sortie d’une seule
+- Snippets à valeurs: flint montre la commande finale avant de l’exécuter
+- Images collées: l’image va sur le serveur, son chemin dans le terminal
+
+Fichiers
+- Éditeur: modifiez un fichier du serveur sans le télécharger
+- En root: ouvrez et enregistrez des fichiers système via sudo
+- Pause et reprise: les transferts reprennent après une coupure
+
+Sécurité
+- Codes à usage unique: flint saisit le code TOTP quand un hôte le demande
+- Couleurs d’hôte: marquez la production en rouge, visible sur chaque terminal
+- Corbeille: les hôtes supprimés sont récupérables pendant 30 jours
+- Verrouillage auto: en votre absence ou à la mise en veille
+
+Aussi
+- Agents IA: Claude Code utilise les hôtes autorisés, via `flint mcp`
+- Importation: MobaXterm, Xshell, SecureCRT et CSV
+- Interface en dix langues
+
+Corrections
+- Les téléchargements de plus de 1 Go ne coupent plus la connexion
+- Coller un long texte dans un terminal local ne le fige plus
+- Les lettres comme й et ё et les emojis composés restent entiers
+
+# 0.2.8
+
+Nouveautés
+- Les réglages ont une nouvelle disposition
+- Les dossiers se déplient dans la barre latérale
+- Les menus s’utilisent au clavier
+- Les thèmes peuvent être importés et partagés
+
+Corrections
+- Les sessions se reconnectent après une mise en veille
+- Les fichiers locaux supprimés vont dans la corbeille

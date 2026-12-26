@@ -7,6 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
+use crate::i18n::Language;
+use crate::i18n::{tr, tr_in};
+use crate::key;
 use crate::window_placement::WindowPlacement;
 use flint_core::vault::SidebarLayout;
 use serde::{Deserialize, Serialize};
@@ -53,9 +56,9 @@ pub enum ThemePreference {
 impl ThemePreference {
     pub fn label(self) -> &'static str {
         match self {
-            ThemePreference::Dark => "Dark",
-            ThemePreference::Light => "Light",
-            ThemePreference::System => "System",
+            ThemePreference::Dark => tr("Dark"),
+            ThemePreference::Light => tr("Light"),
+            ThemePreference::System => tr("Match system"),
         }
     }
 }
@@ -74,10 +77,10 @@ pub enum AppIcon {
 impl AppIcon {
     pub fn label(self) -> &'static str {
         match self {
-            AppIcon::Auto => "Auto",
-            AppIcon::Graphite => "Graphite",
-            AppIcon::Night => "Night",
-            AppIcon::Light => "Light",
+            AppIcon::Auto => tr("Auto"),
+            AppIcon::Graphite => tr("Graphite"),
+            AppIcon::Night => tr("Night"),
+            AppIcon::Light => tr("Light"),
         }
     }
 }
@@ -97,9 +100,9 @@ impl RememberUnlock {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Never => "Never",
-            Self::Day => "For 1 day",
-            Self::Week => "For 7 days",
+            Self::Never => tr_in("unlock", "Off"),
+            Self::Day => tr("For 1 day"),
+            Self::Week => tr("For 7 days"),
         }
     }
 
@@ -133,10 +136,10 @@ impl LockAfter {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Never => "Never",
-            Self::FiveMinutes => "5 min",
-            Self::FifteenMinutes => "15 min",
-            Self::OneHour => "60 min",
+            Self::Never => tr("Never"),
+            Self::FiveMinutes => tr("5 min"),
+            Self::FifteenMinutes => tr("15 min"),
+            Self::OneHour => tr("60 min"),
         }
     }
 
@@ -205,9 +208,9 @@ impl TerminalCursorShape {
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Block => "Block",
-            Self::Bar => "Bar",
-            Self::Underline => "Underline",
+            Self::Block => tr("Block"),
+            Self::Bar => tr("Bar"),
+            Self::Underline => tr("Underline"),
         }
     }
 }
@@ -261,7 +264,7 @@ impl TerminalScheme {
 
     pub fn label(self) -> &'static str {
         match self {
-            TerminalScheme::FollowTheme => "Match app theme",
+            TerminalScheme::FollowTheme => tr("Match app theme"),
             TerminalScheme::Andromeda => "Andromeda",
             TerminalScheme::GithubLight => "GitHub Light",
             TerminalScheme::Dracula => "Dracula",
@@ -338,10 +341,10 @@ impl HostSubtitle {
 
     pub fn label(self) -> &'static str {
         match self {
-            HostSubtitle::LastOpened => "Last opened",
-            HostSubtitle::Address => "Address",
+            HostSubtitle::LastOpened => tr("Last opened"),
+            HostSubtitle::Address => tr("Address"),
             HostSubtitle::UserAtHost => "user@host",
-            HostSubtitle::None => "Nothing",
+            HostSubtitle::None => tr("Nothing"),
         }
     }
 }
@@ -374,14 +377,14 @@ impl PanelSection {
 
     pub fn label(self) -> &'static str {
         match self {
-            PanelSection::Cpu => "CPU",
-            PanelSection::Memory => "Memory",
-            PanelSection::Network => "Network",
-            PanelSection::Disks => "Disks",
-            PanelSection::System => "System info",
-            PanelSection::Addresses => "IP addresses",
-            PanelSection::Connection => "Connection",
-            PanelSection::Snippets => "Snippets tab",
+            PanelSection::Cpu => tr("CPU"),
+            PanelSection::Memory => tr("Memory"),
+            PanelSection::Network => tr("Network"),
+            PanelSection::Disks => tr("Disks"),
+            PanelSection::System => tr("System info"),
+            PanelSection::Addresses => tr("IP addresses"),
+            PanelSection::Connection => tr("Connection"),
+            PanelSection::Snippets => tr("Snippets tab"),
         }
     }
 }
@@ -449,6 +452,8 @@ pub struct Preferences {
     pub folder_bookmarks: FolderBookmarks,
     #[serde(default, deserialize_with = "or_default")]
     pub window_placement: Option<WindowPlacement>,
+    #[serde(default, deserialize_with = "or_default")]
+    pub language: Language,
     #[serde(default, deserialize_with = "or_default")]
     pub theme: ThemePreference,
     /// Theme ids: a built-in or a file stem in the themes folder.
@@ -624,7 +629,16 @@ pub struct Preferences {
     /// Apply settings from other devices without asking.
     #[serde(default)]
     pub is_settings_auto_applied: bool,
+    /// The version that ran last, see `take_updated_from`. `None` without a file that loads.
+    #[serde(default, deserialize_with = "or_default")]
+    pub seen_version: Option<String>,
+    /// The offered version that the title bar no longer shows.
+    #[serde(default, deserialize_with = "or_default")]
+    pub skipped_version: Option<String>,
 }
+
+/// The last version that did not write `seen_version`.
+const LAST_UNMARKED_VERSION: &str = "0.2.8";
 
 /// The strongest see-through a pane can be set to, in percent.
 pub const MAX_PANE_TRANSPARENCY: u8 = 60;
@@ -699,7 +713,7 @@ fn is_flag_set_in(data: &[u8], name: &str) -> bool {
 
 /// A value this build does not know, such as a scheme added later, falls
 /// back to the default for that field only.
-fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn or_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de> + Default,
@@ -868,6 +882,7 @@ impl Default for Preferences {
         Self {
             folder_bookmarks: FolderBookmarks::default(),
             window_placement: None,
+            language: Language::default(),
             theme: ThemePreference::default(),
             dark_theme: default_dark_theme(),
             light_theme: default_light_theme(),
@@ -924,6 +939,8 @@ impl Default for Preferences {
             device_id: None,
             applied_settings_version: None,
             is_settings_auto_applied: false,
+            seen_version: None,
+            skipped_version: None,
         }
     }
 }
@@ -1427,6 +1444,23 @@ impl Preferences {
         }
     }
 
+    /// The version this one replaced, once after an update.
+    pub fn take_updated_from(cx: &mut gpui::App) -> Option<String> {
+        let prefs = cx.default_global::<Self>();
+        let updated_from = prefs.mark_version_seen()?;
+        // Right away, so that "What's new" is offered in one run only.
+        if let Err(e) = prefs.save() {
+            tracing::warn!(?e, "failed to save preferences");
+        }
+        Some(updated_from)
+    }
+
+    fn mark_version_seen(&mut self) -> Option<String> {
+        let current = crate::version::CURRENT;
+        let seen = self.seen_version.replace(current.into())?;
+        crate::version::is_newer(current, &seen).then_some(seen)
+    }
+
     /// A corrupt preferences file must never stop the app from starting, so
     /// every failure here falls back to the defaults instead of propagating.
     fn load_from(path: &Path) -> Self {
@@ -1441,10 +1475,19 @@ impl Preferences {
                 return Self::default();
             }
         };
-        let prefs = serde_json::from_slice::<Self>(&data).unwrap_or_else(|e| {
-            tracing::warn!(?e, "invalid preferences.json, using defaults");
-            Self::default()
-        });
+        let prefs = match serde_json::from_slice::<Self>(&data) {
+            Ok(prefs) => Self {
+                seen_version: prefs
+                    .seen_version
+                    .or_else(|| Some(LAST_UNMARKED_VERSION.into())),
+                ..prefs
+            },
+            // No `seen_version` here: it would save over the file the user may still repair.
+            Err(e) => {
+                tracing::warn!(?e, "invalid preferences.json, using defaults");
+                Self::default()
+            }
+        };
         Self {
             update_checks: update_checks_in(&data),
             is_touch_id_enabled: is_flag_set_in(&data, "is_touch_id_enabled"),
@@ -1500,7 +1543,7 @@ impl Preferences {
                 .keys()
                 .any(|key| known.get(key).is_some() && !LOCAL_ONLY.contains(&key.as_str()))
         });
-        anyhow::ensure!(is_settings, "this is not a flint settings file");
+        anyhow::ensure!(is_settings, key!("this is not a flint settings file"));
         let imported: Self = serde_json::from_value(file)?;
         Ok(Self {
             update_checks: current.update_checks,
@@ -1515,13 +1558,16 @@ impl Preferences {
             device_id: current.device_id,
             applied_settings_version: current.applied_settings_version,
             is_settings_auto_applied: current.is_settings_auto_applied,
+            ssh_agent: current.ssh_agent.clone(),
+            seen_version: current.seen_version.clone(),
+            skipped_version: current.skipped_version.clone(),
             ..imported
         })
     }
 }
 
 /// Fields that belong to this computer and its vault, never exported or imported.
-const LOCAL_ONLY: [&str; 12] = [
+const LOCAL_ONLY: [&str; 15] = [
     "folder_bookmarks",
     "window_placement",
     "update_checks",
@@ -1534,6 +1580,9 @@ const LOCAL_ONLY: [&str; 12] = [
     "device_id",
     "applied_settings_version",
     "is_settings_auto_applied",
+    "ssh_agent",
+    "seen_version",
+    "skipped_version",
 ];
 
 /// `id` takes the place of `onto`: dragged down it lands after `onto`, up before it.
@@ -2181,6 +2230,41 @@ mod tests {
     }
 
     #[test]
+    fn an_update_is_told_once_and_only_after_a_file_that_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        let seen = |text: &str| {
+            std::fs::write(&path, text).unwrap();
+            Preferences::load_from(&path).seen_version
+        };
+        assert_eq!(seen("{}").as_deref(), Some("0.2.8"));
+        assert_eq!(
+            seen(r#"{"seen_version":"0.1.0"}"#).as_deref(),
+            Some("0.1.0")
+        );
+        assert_eq!(seen("not json"), None);
+        assert_eq!(seen(r#"{"terminal_font_size":"big"}"#), None);
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(Preferences::load_from(&path).seen_version, None);
+
+        let mark = |seen: Option<&str>| {
+            let mut prefs = Preferences {
+                seen_version: seen.map(Into::into),
+                ..Preferences::default()
+            };
+            let updated_from = prefs.mark_version_seen();
+            assert_eq!(prefs.seen_version.as_deref(), Some(crate::version::CURRENT));
+            assert_eq!(prefs.mark_version_seen(), None);
+            updated_from
+        };
+        assert_eq!(mark(Some("0.0.1")).as_deref(), Some("0.0.1"));
+        // An older version was started again, a new user, a value that is no version.
+        assert_eq!(mark(Some("9999.0.0")), None);
+        assert_eq!(mark(None), None);
+        assert_eq!(mark(Some("x")), None);
+    }
+
+    #[test]
     fn export_leaves_out_account_and_vault_state() {
         let prefs = Preferences {
             is_touch_id_enabled: true,
@@ -2208,9 +2292,14 @@ mod tests {
             update_checks: Some(UpdateChecks::Manual),
             pinned_hosts: vec![uuid::Uuid::nil()],
             device_id: Some(uuid::Uuid::nil()),
+            ssh_agent: Some("mine".to_string()),
+            seen_version: Some("0.3.0".to_string()),
+            skipped_version: Some("0.4.0".to_string()),
             ..Preferences::default()
         };
         let file = br#"{
+            "ssh_agent": "theirs",
+            "seen_version": "0.1.0",
             "theme": "light",
             "translucency": 250,
             "terminal_scheme": "no-such-scheme",
@@ -2233,6 +2322,9 @@ mod tests {
         assert_eq!(imported.update_checks, Some(UpdateChecks::Manual));
         assert_eq!(imported.pinned_hosts, vec![uuid::Uuid::nil()]);
         assert_eq!(imported.device_id, Some(uuid::Uuid::nil()));
+        assert_eq!(imported.ssh_agent.as_deref(), Some("mine"));
+        assert_eq!(imported.seen_version, current.seen_version);
+        assert_eq!(imported.skipped_version, current.skipped_version);
     }
 
     #[test]

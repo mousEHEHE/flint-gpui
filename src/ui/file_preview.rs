@@ -14,7 +14,10 @@ use gpui_component::{
     v_flex, ActiveTheme as _,
 };
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::ssh::{EntryKind, FileEntry, FileHead};
+use crate::trf;
 use crate::ui::file_pane::{fmt_mtime, fmt_size};
 use crate::ui::file_text::colour_language;
 use crate::ui::rems_from_px;
@@ -61,7 +64,7 @@ pub fn preview_plan(entry: &FileEntry) -> PreviewPlan {
         return PreviewPlan::Ready(PreviewContent::Folder);
     }
     if entry.is_link_broken {
-        return PreviewPlan::Ready(PreviewContent::Failed("The link points nowhere".into()));
+        return PreviewPlan::Ready(PreviewContent::Failed(tr("The link points nowhere").into()));
     }
     if entry.kind == EntryKind::Other {
         return PreviewPlan::Ready(PreviewContent::NotAFile);
@@ -105,7 +108,7 @@ pub fn classify(name: &str, head: FileHead) -> PreviewContent {
             return PreviewContent::TooLarge(head.size);
         }
         if matches!(format, ImageFormat::Gif) && !is_gif_small_enough(&head.bytes) {
-            return PreviewContent::Failed("This animation is too big to preview".into());
+            return PreviewContent::Failed(tr("This animation is too big to preview").into());
         }
         return PreviewContent::Image(Arc::new(Image::from_bytes(format, head.bytes)));
     }
@@ -226,7 +229,10 @@ impl FilePreview {
             Ok(head) => classify(&self.entry.name, head),
             Err(e) => {
                 tracing::warn!(path = %self.path, ?e, "preview read failed");
-                PreviewContent::Failed(format!("Couldn't read the file: {e}"))
+                PreviewContent::Failed(trf!(
+                    "Couldn't read the file: {error}",
+                    error = tr_error(&e)
+                ))
             }
         };
         cx.notify();
@@ -265,7 +271,7 @@ impl FilePreview {
                 .into_any_element()
         };
         match &self.content {
-            PreviewContent::Loading => message("Loading\u{2026}".into()),
+            PreviewContent::Loading => message(tr("Loading\u{2026}").into()),
             PreviewContent::Text { .. } => match &self.editor {
                 Some(editor) => div()
                     .size_full()
@@ -278,7 +284,7 @@ impl FilePreview {
                             .text_size(rems_from_px(12.)),
                     )
                     .into_any_element(),
-                None => message("Loading\u{2026}".into()),
+                None => message(tr("Loading\u{2026}").into()),
             },
             // Out of the flow, the box takes the body's final size, so the
             // image has a limit to fit into.
@@ -305,30 +311,30 @@ impl FilePreview {
                             div()
                                 .text_size(rems_from_px(12.5))
                                 .text_color(muted_fg)
-                                .child("Loading\u{2026}")
+                                .child(tr("Loading\u{2026}"))
                                 .into_any_element()
                         })
                         .with_fallback(move || {
                             div()
                                 .text_size(rems_from_px(12.5))
                                 .text_color(muted_fg)
-                                .child("Couldn't decode the image")
+                                .child(tr("Couldn't decode the image"))
                                 .into_any_element()
                         }),
                 )
                 .into_any_element(),
-            PreviewContent::Folder => message("Folder. Enter opens it.".into()),
-            PreviewContent::Empty => message("Empty file".into()),
-            PreviewContent::Binary => message("Binary file, no preview".into()),
+            PreviewContent::Folder => message(tr("Folder. Enter opens it.").into()),
+            PreviewContent::Empty => message(tr("Empty file").into()),
+            PreviewContent::Binary => message(tr("Binary file, no preview").into()),
             PreviewContent::TooLarge(size) => message(
-                format!(
-                    "Too large to preview ({}, the limit is {})",
-                    fmt_size(*size),
-                    fmt_size(IMAGE_PREVIEW_MAX_BYTES)
+                trf!(
+                    "Too large to preview ({size}, the limit is {limit})",
+                    size = fmt_size(*size),
+                    limit = fmt_size(IMAGE_PREVIEW_MAX_BYTES)
                 )
                 .into(),
             ),
-            PreviewContent::NotAFile => message("No preview for this kind of file".into()),
+            PreviewContent::NotAFile => message(tr("No preview for this kind of file").into()),
             PreviewContent::Failed(error) => message(error.clone().into()),
         }
     }
@@ -353,13 +359,13 @@ impl FilePreview {
         } = self.content
         {
             if is_head_only {
-                parts.push(format!(
-                    "first {} shown",
-                    fmt_size(TEXT_PREVIEW_BYTES as u64)
+                parts.push(trf!(
+                    "first {size} shown",
+                    size = fmt_size(TEXT_PREVIEW_BYTES as u64)
                 ));
             }
             if has_long_lines_cut {
-                parts.push("long lines cut".into());
+                parts.push(tr("long lines cut").into());
             }
         }
         parts.join(" \u{00B7} ")

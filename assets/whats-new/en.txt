@@ -1,0 +1,47 @@
+# 0.3.0
+
+Server
+- Docker and Podman: Status, logs, a shell inside, restart from the server panel
+- Services: Systemd units with the failed ones on top, their journals in a tab
+- Processes: Live CPU and memory, search, end a process
+- Open ports: What listens, what the network can reach, forward in one click
+- tmux: Your sessions, and hosts that always open in one
+
+Terminal
+- Grid: Up to 16 terminals on one screen, type into several at once
+- Command marks: Jump from command to command, copy the output of just one
+- Snippets ask for values: flint shows the finished command before it runs
+- Pasted images: An image goes to the server and its path into the terminal
+
+Files
+- Editor: Change a file on the server without downloading it
+- Work as root: Open and save system files through sudo
+- Pause and resume: Transfers go on after a lost connection
+
+Security
+- One-time codes: flint fills in the TOTP code when a host asks for it
+- Host colors: Mark production red and see it over every terminal
+- Trash: Deleted hosts can be restored for 30 days
+- Auto-lock: The vault can lock when you are away or the computer sleeps
+
+Also new
+- AI agents: Claude Code can use the hosts you allow, through `flint mcp`
+- Import: MobaXterm, Xshell, SecureCRT and CSV
+- Russian interface
+
+Fixed
+- Downloads over 1 GB no longer drop the connection
+- Pasting long text into a local terminal no longer freezes it
+- Letters such as й and ё and combined emoji stay whole
+
+# 0.2.8
+
+New
+- Settings have a new layout
+- Folders unfold in the sidebar
+- Menus work from the keyboard
+- Themes can be imported and shared
+
+Fixed
+- Sessions reconnect after sleep
+- Deleted local files go to the Trash

@@ -14,10 +14,13 @@ use gpui_component::{
     Icon, IconName, Sizable as _,
 };
 
+use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
+use crate::ui::controls::TrPlaceholder as _;
 use crate::ui::rems_from_px;
 use crate::ui::terminal_view::TerminalView;
+use crate::{key, trf};
 
 actions!(
     terminal_search,
@@ -103,7 +106,8 @@ impl TerminalView {
             return input.clone();
         }
 
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find\u{2026}"));
+        let input = cx
+            .new(|cx| InputState::new(window, cx).tr_placeholder(key!("Find\u{2026}"), window, cx));
         cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 this.set_search_query(input.read(cx).value().to_string(), cx);
@@ -205,8 +209,8 @@ impl TerminalView {
         }
         match (self.search.position, self.search.total) {
             (_, None) => String::new(),
-            (_, Some(0)) => "no matches".to_string(),
-            (0, Some(total)) => format!("{total} found"),
+            (_, Some(0)) => tr("no matches").to_string(),
+            (0, Some(total)) => trf!("{total} found", total = total),
             (position, Some(total)) => format!("{position}/{total}"),
         }
     }
@@ -272,7 +276,7 @@ impl TerminalView {
                         .ghost()
                         .icon(IconName::ChevronUp)
                         .small()
-                        .tooltip("Previous match")
+                        .tooltip(tr("Previous match"))
                         .on_click(cx.listener(|this, _, _window, cx| this.step_search(false, cx))),
                 )
                 .child(
@@ -280,7 +284,7 @@ impl TerminalView {
                         .ghost()
                         .icon(IconName::ChevronDown)
                         .small()
-                        .tooltip("Next match")
+                        .tooltip(tr("Next match"))
                         .on_click(cx.listener(|this, _, _window, cx| this.step_search(true, cx))),
                 )
                 .child(
@@ -288,7 +292,7 @@ impl TerminalView {
                         .ghost()
                         .icon(IconName::Close)
                         .small()
-                        .tooltip("Close")
+                        .tooltip(tr("Close"))
                         .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
                 )
                 .into_any_element(),

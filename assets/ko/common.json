@@ -1,0 +1,19 @@
+{
+  "Bell": "벨",
+  "Copy on select": "선택 시 복사",
+  "Cursor shape": "커서 모양",
+  "Font": "글꼴",
+  "Interface size": "인터페이스 크기",
+  "Keepalive": "연결 유지",
+  "Language": "언어",
+  "Line height": "줄 높이",
+  "Padding": "여백",
+  "Reset all terminal settings": "터미널 설정 모두 초기화",
+  "Scales the whole window. Auto follows the display.": "창 전체의 배율을 조절합니다. 자동은 디스플레이에 맞춥니다.",
+  "Scrollback": "스크롤백",
+  "Size": "크기",
+  "Suggest commands from history": "기록에서 명령 제안",
+  "System": "시스템",
+  "Text size": "글자 크기",
+  "Use Option as Meta": "Option을 Meta로 사용"
+}

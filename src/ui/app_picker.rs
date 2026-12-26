@@ -9,8 +9,11 @@ use gpui_component::{
 use std::path::PathBuf;
 
 use crate::app_discovery::{discover_apps, DiscoveredApp};
+use crate::core_errors::tr_error;
 use crate::file_associations::SharedFileAssociations;
 use crate::file_open::open_in_specific_app;
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::{
     controls::{self, TabStop as _},
     rems_from_px,
@@ -69,7 +72,7 @@ impl AppPicker {
         if let Some(fi) = &self.filter_input {
             return fi.clone();
         }
-        let fi = cx.new(|cx| InputState::new(window, cx).placeholder("Search apps\u{2026}"));
+        let fi = cx.new(|cx| InputState::new(window, cx).placeholder(tr("Search apps\u{2026}")));
         cx.subscribe(&fi, |_, _, _: &InputEvent, cx| cx.notify())
             .detach();
         self.filter_input = Some(fi.clone());
@@ -102,8 +105,9 @@ impl AppPicker {
         }
         if let Err(e) = open_in_specific_app(&app_path, &self.file_to_open) {
             tracing::warn!(?e, app = %app_path.display(), "failed to open file with selected app");
-            cx.emit(AppPickerEvent::OpenFailed(format!(
-                "Could not open the file in the chosen app: {e}"
+            cx.emit(AppPickerEvent::OpenFailed(trf!(
+                "Could not open the file in the chosen app: {e}",
+                e = tr_error(&e)
             )));
             return;
         }
@@ -120,8 +124,8 @@ impl AppPicker {
             let extensions: &[&str] = &[];
 
             let picked = rfd::AsyncFileDialog::new()
-                .set_title("Choose application")
-                .add_filter("Application", extensions)
+                .set_title(tr("Choose application"))
+                .add_filter(tr("Application"), extensions)
                 .pick_file()
                 .await;
             let Some(handle) = picked else { return };
@@ -142,23 +146,23 @@ impl Render for AppPicker {
         let filter_input = self.ensure_filter_input(window, cx);
         let filtered = self.filtered_apps(cx);
         let empty_text = if self.apps.is_some() {
-            "No apps found"
+            tr("No apps found")
         } else {
-            "Looking for apps\u{2026}"
+            tr("Looking for apps\u{2026}")
         };
         let fg = cx.theme().foreground;
         // Title from the file itself: ".yml" for extensioned files, otherwise
         // the bare name (Dockerfile, Makefile) since `extension` would just be
         // the lowercased file name.
         let title = match self.file_to_open.extension().and_then(|s| s.to_str()) {
-            Some(ext) if !ext.is_empty() => format!("Open .{ext} files with"),
+            Some(ext) if !ext.is_empty() => trf!("Open .{ext} files with", ext = ext),
             _ => {
                 let name = self
                     .file_to_open
                     .file_name()
                     .and_then(|s| s.to_str())
-                    .unwrap_or("file");
-                format!("Open {name} with")
+                    .unwrap_or(tr("file"));
+                trf!("Open {name} with", name = name)
             }
         };
 
@@ -216,12 +220,15 @@ impl Render for AppPicker {
             .child(
                 div().mt(rems_from_px(4.)).child(controls::dialog_footer(
                     DialogAction::new().child(
-                        controls::quiet_button("picker-cancel", "Cancel")
+                        controls::quiet_button("picker-cancel", tr("Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
                     ),
                     DialogAction::new().child(
-                        controls::quiet_button("picker-choose-another", "Choose another\u{2026}")
-                            .on_click(cx.listener(|this, _, _, cx| this.choose_another(cx))),
+                        controls::quiet_button(
+                            "picker-choose-another",
+                            tr("Choose another\u{2026}"),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_another(cx))),
                     ),
                 )),
             )

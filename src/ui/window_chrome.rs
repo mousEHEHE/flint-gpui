@@ -1,8 +1,10 @@
 use gpui::prelude::*;
-use gpui::{div, px, App, ClickEvent, Div, ElementId, Stateful, Window, WindowControlArea};
+use gpui::{div, px, App, ClickEvent, Div, ElementId, Hsla, Stateful, Window, WindowControlArea};
 use gpui_component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, IconName};
 
+use crate::i18n::tr;
 use crate::preferences::Preferences;
+use crate::trf;
 use crate::ui::controls::TabStop as _;
 use crate::ui::update_service::{Download, UpdateService};
 use crate::ui::{keymap, rems_from_px, shortcut_hints};
@@ -163,9 +165,9 @@ pub fn title_leading(window: &Window, cx: &App, on_toggle_sidebar: ClickHandler)
 
 fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
     let tooltip = if Preferences::is_sidebar_shown(cx) {
-        keymap::with_label("Hide sidebar", "app.toggle_sidebar", cx)
+        keymap::with_label(tr("Hide sidebar"), "app.toggle_sidebar", cx)
     } else {
-        keymap::with_label("Show sidebar", "app.toggle_sidebar", cx)
+        keymap::with_label(tr("Show sidebar"), "app.toggle_sidebar", cx)
     };
     let hint =
         shortcut_hints::key("app.toggle_sidebar", cx).filter(|_| shortcut_hints::is_shown(cx));
@@ -244,17 +246,16 @@ pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
                 .flex_1()
                 .min_w_0()
                 .truncate()
-                .child("Search hosts, snippets and commands"),
+                .child(tr("Search hosts, snippets and commands")),
         )
         .children(chip)
         .on_click(on_click)
 }
 
-/// A chip that offers the update, or tells how its download goes. `None`
-/// when there is nothing newer.
+/// A chip that offers the update, or tells how its download goes. Without one
+/// it offers the notes of the update that was just made. `None` with neither.
 pub fn update_mark(cx: &App, on_click: ClickHandler) -> Option<Stateful<Div>> {
     let service = UpdateService::global(cx).read(cx);
-    let version = &service.release.as_ref()?.version;
     let theme = cx.theme();
     let danger = theme.danger;
     let soft = (
@@ -262,66 +263,88 @@ pub fn update_mark(cx: &App, on_click: ClickHandler) -> Option<Stateful<Div>> {
         theme.primary,
         crate::theme::accent_soft_press(),
     );
+    let Some(release) = service.unskipped_release(cx) else {
+        let is_updated = service.updated_from.is_some();
+        return is_updated.then(|| mark_chip(tr("What's new").into(), None, soft, None, on_click));
+    };
     // (label, icon, (fill, text, hover fill))
     let (text, icon, (bg, fg, hover_bg)) = match service.download {
         Download::Running { percent } => (
-            format!("Downloading {percent}%"),
+            trf!("Downloading {percent}%", percent = percent),
             "icons/download.svg",
             soft,
         ),
-        Download::Installing => ("Installing\u{2026}".into(), "icons/download.svg", soft),
+        Download::Installing => (tr("Installing\u{2026}").into(), "icons/download.svg", soft),
         // The one state that waits for the user, so it is the loud one.
         Download::Installed { .. } => (
-            "Restart to update".into(),
+            tr("Restart to update").into(),
             "icons/rotate-cw.svg",
             (theme.primary, theme.primary_foreground, theme.primary_hover),
         ),
         Download::Failed(_) | Download::Done { .. } => (
-            "Update failed".into(),
+            tr("Update failed").into(),
             "icons/download.svg",
             (danger.opacity(0.16), danger, danger.opacity(0.24)),
         ),
-        Download::Idle => (format!("Update {version}"), "icons/download.svg", soft),
+        Download::Idle => (
+            trf!("Update {version}", version = release.version),
+            "icons/download.svg",
+            soft,
+        ),
     };
     let progress = match service.download {
         Download::Running { percent } => Some(f32::from(percent) / 100.),
         _ => None,
     };
+    Some(mark_chip(
+        text,
+        Some(icon),
+        (bg, fg, hover_bg),
+        progress,
+        on_click,
+    ))
+}
 
-    Some(
-        h_flex()
-            .id("titlebar-update")
-            .tab_button()
-            .flex_none()
-            .relative()
-            .overflow_hidden()
-            .h(rems_from_px(22.))
-            .px(rems_from_px(8.))
-            .gap(rems_from_px(4.))
-            .items_center()
-            .rounded(rems_from_px(4.))
-            .bg(bg)
-            .text_size(rems_from_px(11.))
-            .text_color(fg)
-            .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
-            // The chip fills up as the download goes.
-            .children(progress.map(|done| {
-                div()
-                    .absolute()
-                    .top_0()
-                    .bottom_0()
-                    .left_0()
-                    .w(gpui::relative(done))
-                    .bg(crate::theme::accent_soft_press())
-            }))
-            .child(
-                Icon::empty()
-                    .path(icon)
-                    .size(rems_from_px(11.))
-                    .text_color(fg),
-            )
-            .child(text)
-            .on_click(on_click),
-    )
+/// The three colours are the fill, the text and the fill under the mouse.
+fn mark_chip(
+    text: String,
+    icon: Option<&'static str>,
+    (bg, fg, hover_bg): (Hsla, Hsla, Hsla),
+    progress: Option<f32>,
+    on_click: ClickHandler,
+) -> Stateful<Div> {
+    h_flex()
+        .id("titlebar-update")
+        .tab_button()
+        .flex_none()
+        .relative()
+        .overflow_hidden()
+        .h(rems_from_px(22.))
+        .px(rems_from_px(8.))
+        .gap(rems_from_px(4.))
+        .items_center()
+        .rounded(rems_from_px(4.))
+        .bg(bg)
+        .text_size(rems_from_px(11.))
+        .text_color(fg)
+        .cursor_pointer()
+        .hover(move |s| s.bg(hover_bg))
+        // The chip fills up as the download goes.
+        .children(progress.map(|done| {
+            div()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(gpui::relative(done))
+                .bg(crate::theme::accent_soft_press())
+        }))
+        .children(icon.map(|icon| {
+            Icon::empty()
+                .path(icon)
+                .size(rems_from_px(11.))
+                .text_color(fg)
+        }))
+        .child(text)
+        .on_click(on_click)
 }

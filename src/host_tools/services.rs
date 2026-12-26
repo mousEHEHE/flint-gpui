@@ -4,7 +4,8 @@ use std::collections::HashMap;
 
 use flint_core::remote_command::CommandOutput;
 
-use super::{clean_text, host_message, next_word, ToolError};
+use super::{carries_the_connection, clean_text, host_message, next_word, ToolError};
+use crate::i18n::{tr, tr_in};
 use crate::shell::shell_quote;
 
 const FILES_MARKER: &str = "@unit-files";
@@ -48,23 +49,7 @@ impl UnitName {
     /// Without it the user may not get back in.
     pub fn carries_the_connection(&self) -> bool {
         let program = self.label().split('@').next().unwrap_or_default();
-        [
-            "ssh",
-            "sshd",
-            "systemd-networkd",
-            "NetworkManager",
-            "networking",
-            "systemd-resolved",
-            "firewalld",
-            "ufw",
-            "tailscaled",
-            "wg-quick",
-            "dbus",
-            "dbus-broker",
-            "systemd-logind",
-            "user",
-        ]
-        .contains(&program)
+        program == "user" || carries_the_connection(program)
     }
 
     /// systemd lists these like any other stopped unit.
@@ -103,9 +88,9 @@ pub enum ServiceGroup {
 impl ServiceGroup {
     pub fn label(self) -> &'static str {
         match self {
-            Self::Failed => "Failed",
-            Self::Running => "Running",
-            Self::Stopped => "Stopped",
+            Self::Failed => tr_in("services", "Failed"),
+            Self::Running => tr_in("services", "Running"),
+            Self::Stopped => tr_in("services", "Stopped"),
         }
     }
 }
@@ -127,12 +112,10 @@ pub struct Service {
 impl Service {
     pub fn details(&self) -> String {
         if self.description.is_empty() {
-            let state = if self.is_masked {
-                "masked"
-            } else {
-                &self.state
+            return match self.is_masked {
+                true => tr("Cannot start until it is unmasked (systemctl unmask)").to_string(),
+                false => self.state.clone(),
             };
-            return state.to_string();
         }
         if self.group == ServiceGroup::Running && self.state != "running" {
             return format!("{} \u{b7} {}", self.state, self.description);
@@ -171,10 +154,10 @@ impl ServiceAction {
 
     pub fn progress(self) -> &'static str {
         match self {
-            Self::Start => "Starting\u{2026}",
-            Self::Restart => "Restarting\u{2026}",
-            Self::Stop => "Stopping\u{2026}",
-            Self::Enable | Self::Disable => "Changing\u{2026}",
+            Self::Start => tr("Starting\u{2026}"),
+            Self::Restart => tr("Restarting\u{2026}"),
+            Self::Stop => tr("Stopping\u{2026}"),
+            Self::Enable | Self::Disable => tr_in("service", "Changing\u{2026}"),
         }
     }
 
@@ -203,9 +186,15 @@ impl ServiceAction {
 pub fn is_refused(output: &CommandOutput) -> bool {
     let said = output.stderr.to_lowercase();
     !output.is_success()
-        && ["access denied", "authentication required", "must be root"]
-            .iter()
-            .any(|part| said.contains(part))
+        && [
+            "access denied",
+            "authentication required",
+            "must be root",
+            // An older systemd on a host without polkit.
+            "policykit1 was not provided",
+        ]
+        .iter()
+        .any(|part| said.contains(part))
 }
 
 pub fn read_services(output: &CommandOutput) -> Result<Vec<Service>, ToolError> {
@@ -214,7 +203,7 @@ pub fn read_services(output: &CommandOutput) -> Result<Vec<Service>, ToolError> 
         return Ok(parse_services(&output.stdout));
     }
     Err(ToolError::new(
-        "systemd reported an error.",
+        tr("systemd reported an error."),
         Some(host_message(output)),
     ))
 }
@@ -385,7 +374,10 @@ user@.service                                static          -
             named(&services, "ssh").details(),
             "OpenBSD Secure Shell server"
         );
-        assert_eq!(named(&services, "auditd").details(), "masked");
+        assert_eq!(
+            named(&services, "auditd").details(),
+            "Cannot start until it is unmasked (systemctl unmask)"
+        );
         assert_eq!(named(&services, "console-getty").details(), "inactive");
     }
 
@@ -497,6 +489,9 @@ user@.service                                static          -
             ("sshd.service", true),
             ("wg-quick@wg0.service", true),
             ("NetworkManager.service", true),
+            ("openvpn-client@office.service", true),
+            ("netplan-wpa-wlan0.service", true),
+            ("user@501.service", true),
             ("nginx.service", false),
             ("ssh-agent.service", false),
         ] {
@@ -522,6 +517,10 @@ user@.service                                static          -
              See system logs and 'systemctl status nginx.service' for details."
         ));
         assert!(refused("Failed to stop nginx.service: Access denied"));
+        assert!(refused(
+            "Failed to restart nginx.service: The name org.freedesktop.PolicyKit1 was not \
+             provided by any .service files"
+        ));
         assert!(!refused(
             "Job for nginx.service failed because the control process exited with error code.\n\
              See \"systemctl status nginx.service\" and \"journalctl -xeu nginx.service\"."

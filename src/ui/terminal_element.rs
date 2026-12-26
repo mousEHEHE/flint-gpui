@@ -120,6 +120,8 @@ pub struct GridLayout {
     pub bg_rects: Vec<LayoutRect>,
     pub text_runs: Vec<BatchedTextRun>,
     pub cursor: Option<CursorLayout>,
+    /// Rows with the prompt of a command that failed.
+    pub failed_lines: Vec<i32>,
 }
 
 /// Shaped lines by their text. The same text in another style is a separate
@@ -174,6 +176,7 @@ pub struct CachedGrid {
     bg_rects: Vec<LayoutRect>,
     shaped_runs: Vec<ShapedRun>,
     cursor: Option<CursorLayout>,
+    failed_lines: Vec<i32>,
 }
 
 pub struct LayoutState {
@@ -498,6 +501,7 @@ fn layout_grid(
     let mut bg_rects: Vec<LayoutRect> = Vec::new();
     let mut text_runs: Vec<BatchedTextRun> = Vec::new();
     let mut cursor: Option<CursorLayout> = None;
+    let mut failed_lines: Vec<i32> = Vec::new();
 
     // BG batch state
     let mut bg_active = false;
@@ -526,6 +530,9 @@ fn layout_grid(
 
     for (row_idx, row) in snapshot.cells.iter().enumerate() {
         let line = row_idx as i32;
+        if row.iter().any(|cell| cell.is_failed_prompt) {
+            failed_lines.push(line);
+        }
 
         // Flush batches at row boundary.
         if bg_active {
@@ -820,7 +827,20 @@ fn layout_grid(
         bg_rects,
         text_runs,
         cursor,
+        failed_lines,
     }
+}
+
+/// Beside the text while there is padding for it, else over the edge of the first cell.
+fn failed_mark_bounds(
+    line: i32,
+    origin: Point<Pixels>,
+    line_height: Pixels,
+    padding: Pixels,
+) -> Bounds<Pixels> {
+    let x = origin.x - padding.min(px(6.));
+    let y = origin.y + line_height * line as f32;
+    Bounds::new(Point::new(x, y), size(px(2.), line_height))
 }
 
 impl IntoElement for TerminalElement {
@@ -888,7 +908,10 @@ impl Element for TerminalElement {
                 view.last_cell_size = Some((cell_width, line_height));
 
                 let new_size = (rows, cols);
-                if view.last_size != Some(new_size) {
+                // Dragging a border of the grid changes many sizes per frame: the shells
+                // hear of the last one, when gpui draws again after the drag.
+                let is_dragging = view.is_in_grid && cx.has_active_drag();
+                if view.last_size != Some(new_size) && !is_dragging {
                     view.last_size = Some(new_size);
                     let shell = view.shell.clone();
                     cx.spawn(async move |_, _| {
@@ -959,6 +982,7 @@ impl Element for TerminalElement {
                     bg_rects: vec![],
                     shaped_runs: vec![],
                     cursor: None,
+                    failed_lines: vec![],
                 }),
                 selection_range: None,
                 search_matches: Vec::new(),
@@ -1036,6 +1060,7 @@ impl Element for TerminalElement {
                     bg_rects,
                     shaped_runs,
                     cursor: grid.cursor,
+                    failed_lines: grid.failed_lines,
                 });
                 self.view.update(cx, |view, _cx| {
                     view.cached_grid = Some((version, generation, cached.clone()));
@@ -1262,6 +1287,12 @@ impl Element for TerminalElement {
                 window,
                 cx,
             );
+        }
+
+        let padding = px(Preferences::terminal_padding(cx));
+        for line in &layout.cached.failed_lines {
+            let mark = failed_mark_bounds(*line, origin, line_height, padding);
+            window.paint_quad(fill(mark, cx.theme().danger));
         }
 
         if let Some(link) = &hovered_link {
@@ -1609,6 +1640,35 @@ mod tests {
         let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
         let grid = layout_grid(&emulator.snapshot(), &gpui::font("Menlo"), px(13.), &colors);
         assert_eq!(grid.cursor.unwrap().text_under.as_ref(), "и\u{306}");
+    }
+
+    #[test]
+    fn a_failed_command_is_marked_beside_its_prompt_and_moves_no_text() {
+        let grid_of = |code: &str| {
+            let mut emulator = flint_core::term_emulator::TermEmulator::new(4, 20);
+            let prompt = "\x1b]133;A\x07$ \x1b]133;B\x07";
+            let output = format!("{prompt}ls\r\n\x1b]133;C\x07x\r\n\x1b]133;D;{code}\x07{prompt}");
+            emulator.advance(output.as_bytes());
+            let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
+            layout_grid(&emulator.snapshot(), &gpui::font("Menlo"), px(13.), &colors)
+        };
+        let (failed, fine) = (grid_of("1"), grid_of("0"));
+        assert_eq!(failed.failed_lines, [0]);
+        assert!(fine.failed_lines.is_empty());
+        let places = |grid: &GridLayout| {
+            grid.text_runs
+                .iter()
+                .map(|run| (run.line, run.start_col, run.text.clone()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(places(&failed), places(&fine));
+
+        let origin = Point::new(px(100.), px(50.));
+        for (padding, x) in [(0., 100.), (4., 96.), (24., 94.)] {
+            let mark = failed_mark_bounds(2, origin, px(10.), px(padding));
+            assert_eq!(mark.origin, Point::new(px(x), px(70.)));
+            assert_eq!(mark.size, size(px(2.), px(10.)));
+        }
     }
 
     /// bash and zsh show pasted text in reverse video. With default colours

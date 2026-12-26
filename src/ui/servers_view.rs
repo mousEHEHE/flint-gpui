@@ -1,11 +1,14 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem, PopoverMenu};
-use crate::ui::controls::TabStop as _;
+use crate::ui::controls::{self, TabStop as _, TrPlaceholder as _};
 use crate::ui::{rems_from_px, scaled_px};
+use crate::{key, trf, trn};
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, Anchor, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
@@ -70,8 +73,11 @@ const ROW_INSET: f32 = 12.;
 fn ssh_config_offer(host_count: usize) -> Option<String> {
     match host_count {
         0 => None,
-        1 => Some("Found 1 host in your SSH config".to_string()),
-        count => Some(format!("Found {count} hosts in your SSH config")),
+        count => Some(trn!(
+            count,
+            "Found {count} host in your SSH config",
+            "Found {count} hosts in your SSH config"
+        )),
     }
 }
 
@@ -255,7 +261,9 @@ impl ServersView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search hosts…"));
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).tr_placeholder(key!("Search hosts…"), window, cx)
+        });
 
         cx.subscribe(
             &search_input,
@@ -682,16 +690,16 @@ impl ServersView {
                 div()
                     .text_size(rems_from_px(12.5))
                     .text_color(cx.theme().muted_foreground)
-                    .child(format!("{} selected", self.selected.len())),
+                    .child(trf!("{count} selected", count = self.selected.len())),
             )
             .children(menus)
             .child(
-                button("selection-delete", "Delete".into())
+                button("selection-delete", tr("Delete").into())
                     .text_color(cx.theme().danger)
                     .on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))),
             )
             .child(
-                button("selection-clear", "Clear".into()).on_click(cx.listener(
+                button("selection-clear", tr("Clear").into()).on_click(cx.listener(
                     |this, _, _, cx| {
                         this.selected.clear();
                         cx.notify();
@@ -817,7 +825,7 @@ impl ServersView {
             .anchor(Anchor::TopRight)
             .item(ContextMenuItem::new(
                 "row-menu-new-tab",
-                "Connect in new tab",
+                tr("Connect in new tab"),
                 cx.listener(move |this, _, _, cx| {
                     this.close_menus();
                     cx.emit(ServersViewEvent::ConnectInNewTab(id));
@@ -826,7 +834,7 @@ impl ServersView {
             ))
             .item(ContextMenuItem::new(
                 "row-menu-split",
-                "Open in split",
+                tr("Open in split"),
                 cx.listener(move |this, _, _, cx| {
                     this.close_menus();
                     cx.emit(ServersViewEvent::OpenInSplit(id));
@@ -835,7 +843,7 @@ impl ServersView {
             ))
             .item(ContextMenuItem::new(
                 "row-menu-edit",
-                "Edit",
+                tr("Edit"),
                 cx.listener(move |this, _, _, cx| {
                     this.close_menus();
                     cx.emit(ServersViewEvent::EditServerRequested(id));
@@ -844,7 +852,7 @@ impl ServersView {
             ))
             .item(ContextMenuItem::new(
                 "row-menu-pin",
-                if is_pinned { "Unpin" } else { "Pin" },
+                if is_pinned { tr("Unpin") } else { tr("Pin") },
                 cx.listener(move |this, _, _, cx| {
                     this.close_menus();
                     Preferences::set_pinned(id, !is_pinned, cx);
@@ -853,7 +861,7 @@ impl ServersView {
             ))
             .item(ContextMenuItem::new(
                 "row-menu-duplicate",
-                "Duplicate",
+                tr("Duplicate"),
                 cx.listener(move |this, _, _, cx| {
                     this.close_menus();
                     cx.emit(ServersViewEvent::DuplicateServerRequested(id));
@@ -862,7 +870,7 @@ impl ServersView {
             ))
             .item(ContextMenuItem::new(
                 "row-menu-copy-ssh",
-                "Copy SSH command",
+                tr("Copy SSH command"),
                 cx.listener(move |this, _, _, cx| {
                     this.close_menus();
                     this.copy_ssh_command(id, cx);
@@ -877,9 +885,9 @@ impl ServersView {
                 ContextMenuItem::new(
                     "row-menu-delete",
                     if delete_hosts.len() > 1 {
-                        "Delete selected"
+                        tr("Delete selected")
                     } else {
-                        "Delete"
+                        tr("Delete")
                     },
                     cx.listener(move |this, _, _, cx| {
                         this.close_menus();
@@ -920,9 +928,9 @@ impl ServersView {
         let service = SyncService::global(cx).read(cx);
         let is_spinning = self.is_refreshing && service.is_syncing;
         let tooltip: gpui::SharedString = match &service.sync_error {
-            _ if is_spinning => "Syncing…".into(),
-            Some(error) => format!("Last sync failed: {error}").into(),
-            None => "Sync now".into(),
+            _ if is_spinning => tr("Syncing…").into(),
+            Some(error) => trf!("Last sync failed: {error}", error = tr_error(error)).into(),
+            None => tr("Sync now").into(),
         };
         let icon = Icon::empty().path("icons/rotate-cw.svg");
         let icon = if is_spinning {
@@ -960,7 +968,7 @@ impl ServersView {
                         cx.notify();
                     }))
             })
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(controls::long_tooltip(tooltip))
             .child(icon);
         Some(button.into_any_element())
     }
@@ -990,7 +998,7 @@ impl ServersView {
                     }),
                     vec![ContextMenuItem::new(
                         "group-menu-rename",
-                        "Rename group\u{2026}",
+                        tr("Rename group\u{2026}"),
                         cx.listener(move |this, _, _, cx| {
                             this.close_menus();
                             cx.emit(ServersViewEvent::RenameGroupRequested(id));
@@ -1096,7 +1104,7 @@ impl ServersView {
         let dragged = DraggedHosts(self.hosts_for_row(id));
         let drag_label: SharedString = match dragged.0.len() {
             1 => name.clone().into(),
-            count => format!("{count} hosts").into(),
+            count => trn!(count, "{count} host", "{count} hosts").into(),
         };
         let group_id: SharedString = format!("{SERVER_ROW_GROUP}-{ix}").into();
         let (fill, hover_fill) = if is_selected {
@@ -1183,14 +1191,20 @@ impl ServersView {
                                     .group_hover(group_id.clone(), |s| s.visible())
                             })
                             .child(
-                                row_action(("row-open", ix), "icons/terminal.svg", "Open terminal")
-                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                row_action(
+                                    ("row-open", ix),
+                                    "icons/terminal.svg",
+                                    tr("Open terminal"),
+                                )
+                                .on_click(cx.listener(
+                                    move |_, _, _, cx| {
                                         cx.stop_propagation();
                                         cx.emit(ServersViewEvent::OpenServer(open_entry.clone()));
-                                    })),
+                                    },
+                                )),
                             )
                             .child(
-                                row_action(("row-files", ix), "icons/folder.svg", "Open files")
+                                row_action(("row-files", ix), "icons/folder.svg", tr("Open files"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.stop_propagation();
                                         cx.emit(ServersViewEvent::OpenInSplit(id));
@@ -1220,9 +1234,12 @@ impl ServersView {
             Box::new(cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::ShowUpdate))),
         );
         let show_inspector = (!is_inspector_shown).then(|| {
-            quiet_icon_button("show-inspector", "icons/panel-right.svg", "Show details").on_click(
-                |_, _, cx| Preferences::update(cx, |prefs| prefs.is_inspector_shown = true),
+            quiet_icon_button(
+                "show-inspector",
+                "icons/panel-right.svg",
+                tr("Show details"),
             )
+            .on_click(|_, _, cx| Preferences::update(cx, |prefs| prefs.is_inspector_shown = true))
         });
         #[cfg(not(target_os = "macos"))]
         let window_controls = (!is_inspector_shown).then(|| window_chrome::window_controls(window));
@@ -1370,7 +1387,7 @@ fn row_name(ix: usize, entry: &ServerEntrySummary, is_selected: bool, cx: &App) 
                 .flex_none()
                 .text_color(flint_theme::text_dim())
                 .tooltip(move |window, cx| {
-                    Tooltip::new(format!("Shared with {team}")).build(window, cx)
+                    Tooltip::new(trf!("Shared with {team}", team = team)).build(window, cx)
                 })
                 .child(Icon::new(IconName::User).size(rems_from_px(11.)))
         }))
@@ -1439,7 +1456,7 @@ pub(crate) fn address_line(username: &str, host: &str, port: u16, cx: &App) -> D
 /// far. Only shows; it cannot be dragged, opened or picked.
 fn draft_row(draft: &ServerEntrySummary, cx: &App) -> gpui::AnyElement {
     let (name, color) = if draft.label.is_empty() {
-        ("New host".to_string(), cx.theme().muted_foreground)
+        (tr("New host").to_string(), cx.theme().muted_foreground)
     } else {
         (draft.label.clone(), cx.theme().foreground)
     };
@@ -1600,8 +1617,12 @@ impl ServersView {
             .is_focused(window);
         let is_search_shown = self.is_search_open || search_focused || !self.search.is_empty();
         let search_button = (!is_search_shown).then(|| {
-            quiet_icon_button_with("search-hosts", Icon::new(IconName::Search), "Search hosts")
-                .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
+            quiet_icon_button_with(
+                "search-hosts",
+                Icon::new(IconName::Search),
+                tr("Search hosts"),
+            )
+            .on_click(cx.listener(|this, _, window, cx| this.open_search(window, cx)))
         });
         let search_field = is_search_shown.then(|| {
             h_flex()
@@ -1661,7 +1682,7 @@ impl ServersView {
                             .text_size(rems_from_px(17.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(fg)
-                            .child("Hosts"),
+                            .child(tr("Hosts")),
                     )
                     .child(
                         div()
@@ -1676,10 +1697,12 @@ impl ServersView {
             .children(search_button)
             .children(sync_button)
             .child(
-                quiet_icon_button("import-hosts-header", "icons/download.svg", "Import hosts")
-                    .on_click(
-                        cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::ImportRequested)),
-                    ),
+                quiet_icon_button(
+                    "import-hosts-header",
+                    "icons/download.svg",
+                    tr("Import hosts"),
+                )
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::ImportRequested))),
             )
             .child(
                 h_flex()
@@ -1708,7 +1731,7 @@ impl ServersView {
                             .size(rems_from_px(14.))
                             .text_color(cx.theme().muted_foreground),
                     )
-                    .child("New host")
+                    .child(tr("New host"))
                     .children(new_host_chip)
                     .on_click(
                         cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::AddServerRequested)),
@@ -1762,7 +1785,7 @@ impl ServersView {
                         this.pick_scope(HostScope::All, cx);
                         cx.notify();
                     }))
-                    .child("All"),
+                    .child(tr("All")),
             );
         for (ix, group) in all_groups.iter().enumerate() {
             let scope = HostScope::Group(group.clone());
@@ -1835,7 +1858,7 @@ impl ServersView {
                     .size(rems_from_px(13.))
                     .text_color(ink),
             )
-            .child("New host")
+            .child(tr("New host"))
     }
 
     fn empty_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
@@ -1843,9 +1866,9 @@ impl ServersView {
         let muted_fg = cx.theme().muted_foreground;
         let offer = ssh_config_offer(self.ssh_config_host_count);
         let import_label = if offer.is_some() {
-            "Import them"
+            tr("Import them")
         } else {
-            "Import hosts"
+            tr("Import hosts")
         };
         let import_button = empty_state_button(
             "import-hosts-empty",
@@ -1857,7 +1880,7 @@ impl ServersView {
         let termius_button = is_termius_found(cx).then(|| {
             empty_state_button(
                 "import-termius-empty",
-                "Import from Termius",
+                tr("Import from Termius"),
                 false,
                 || ServersViewEvent::TermiusImportRequested,
                 cx,
@@ -1866,7 +1889,7 @@ impl ServersView {
         let add_button = if offer.is_some() {
             empty_state_button(
                 "add-server-empty",
-                "New host",
+                tr("New host"),
                 false,
                 || ServersViewEvent::AddServerRequested,
                 cx,
@@ -1884,7 +1907,7 @@ impl ServersView {
                     .text_size(rems_from_px(15.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(fg)
-                    .child("No hosts yet"),
+                    .child(tr("No hosts yet")),
             )
             .children(offer.map(|offer| {
                 div()
@@ -1904,7 +1927,7 @@ impl ServersView {
                     div()
                         .text_size(rems_from_px(12.))
                         .text_color(flint_theme::text_dim())
-                        .child(format!("or press {keys} to add a host")),
+                        .child(trf!("or press {keys} to add a host", keys = keys)),
                 )
             })
             .into_any_element()
@@ -1964,7 +1987,7 @@ impl ServersView {
         if !ungrouped.is_empty() || is_draft_ungrouped {
             // A heading only under folders; alone, the rows need no title.
             if has_groups {
-                content.push(self.group_header("Ungrouped", None, ungrouped.len(), false, cx));
+                content.push(self.group_header(tr("Ungrouped"), None, ungrouped.len(), false, cx));
             } else {
                 content.push(div().h(rems_from_px(8.)).into_any_element());
             }
@@ -2012,16 +2035,16 @@ impl ServersView {
                 .into_any_element()
         };
         if is_list_empty && self.is_loading_hosts(cx) {
-            return quiet_line("Loading your hosts…".to_string(), cx);
+            return quiet_line(tr("Loading your hosts…").to_string(), cx);
         }
         if is_list_empty {
             return self.empty_list(cx);
         }
         if filtered.is_empty() && is_search_empty {
-            return quiet_line("No hosts match the current filters".to_string(), cx);
+            return quiet_line(tr("No hosts match the current filters").to_string(), cx);
         }
         if filtered.is_empty() {
-            return quiet_line(format!("No hosts match \"{}\"", self.search), cx);
+            return quiet_line(trf!("No hosts match \"{query}\"", query = self.search), cx);
         }
         self.host_list(filtered, None, cx)
     }

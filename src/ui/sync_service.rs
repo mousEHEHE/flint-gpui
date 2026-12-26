@@ -19,6 +19,8 @@ use crate::account::flow::{
 use crate::account::team::{self, TeamError, TeamKeys};
 use crate::account::{self, AccountError, Api, GitHubStep, OAuthError};
 use crate::avatar;
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::settings_sync;
 use crate::ui::VaultState;
@@ -26,6 +28,7 @@ use crate::vault::sync::{
     AdoptedAccount, InviteSecret, PendingJoin, Registration, TeamContext, TeamUpdate,
 };
 use crate::vault::{RecoveryPhrase, SettingsState, SidebarLayout, VaultError, VaultManager};
+use crate::{key, trf};
 
 /// How often the vault is checked for edits to send.
 const TICK: Duration = Duration::from_secs(20);
@@ -232,9 +235,10 @@ impl SyncService {
                             ?e,
                             "could not attach the sync account made before the lock"
                         );
-                        this.sign_in_error = Some(format!(
+                        this.sign_in_error = Some(trf!(
                             "The sync account was created, but this vault could not be attached \
-                             to it: {e}. Sign in with GitHub again."
+                             to it: {e}. Sign in with GitHub again.",
+                            e = tr_error(&e)
                         ));
                     }
                 }
@@ -555,7 +559,7 @@ impl SyncService {
                     if this.generation == generation {
                         this.is_syncing = false;
                         this.is_first_series = false;
-                        this.sync_error = Some("Sync stopped unexpectedly.".into());
+                        this.sync_error = Some(tr("Sync stopped unexpectedly.").into());
                         this.retry_after = Some(Instant::now() + RETRY_DELAY);
                         if this.is_settling {
                             this.settle(cx);
@@ -586,7 +590,7 @@ impl SyncService {
         self.is_syncing = false;
         let was_team_check = matches!(round, Round::Teams(..));
         let was_team_check_ok = matches!(round, Round::Teams(_, Ok(Some(_))));
-        let outcome = self.vault_state.update(cx, |vault_state, cx| {
+        let outcome: Result<bool, String> = self.vault_state.update(cx, |vault_state, cx| {
             // Locked while the round ran. Nothing is lost: the next round
             // after unlock fetches the same changes again.
             let Some(vault) = vault_state.manager_mut() else {
@@ -625,7 +629,7 @@ impl SyncService {
             }
             Err(message) => {
                 tracing::warn!(error = %message, "sync round failed");
-                self.sync_error = Some(message);
+                self.sync_error = Some(tr_error(&message));
                 self.retry_after = Some(Instant::now() + RETRY_DELAY);
                 if self.is_settling {
                     self.settle(cx);
@@ -692,7 +696,7 @@ impl SyncService {
             Err(e) => {
                 tracing::warn!(error = %e, "GitHub sign-in failed");
                 self.sign_in = SignIn::Idle;
-                self.sign_in_error = Some(e.to_string());
+                self.sign_in_error = Some(tr_error(&e));
             }
         }
         cx.notify();
@@ -810,7 +814,7 @@ impl SyncService {
         } else {
             SignIn::Password(step.clone())
         };
-        self.sign_in_error = Some(sign_in_problem(error, step.is_new));
+        self.sign_in_error = Some(tr_error(sign_in_problem(error, step.is_new)));
     }
 
     /// Only before a vault exists; `submit_password` is for an open vault.
@@ -902,8 +906,10 @@ impl SyncService {
             Err(PreVaultError::NotSaved(e)) => {
                 tracing::error!(?e, "signed in, but the vault was not saved");
                 self.sign_in = SignIn::Idle;
-                self.sign_in_error =
-                    Some(format!("Signed in, but the vault could not be saved: {e}."));
+                self.sign_in_error = Some(trf!(
+                    "Signed in, but the vault could not be saved: {e}.",
+                    e = tr_error(&e)
+                ));
                 // A failed write may leave a file. RootView shows it, so nothing overwrites it.
                 self.vault_state.update(cx, |_, cx| cx.notify());
             }
@@ -911,9 +917,10 @@ impl SyncService {
                 tracing::error!(?e, "account created, but the vault was not saved");
                 self.unsaved_vault = Some((step, unsaved));
                 self.sign_in = SignIn::Idle;
-                self.sign_in_error = Some(format!(
+                self.sign_in_error = Some(trf!(
                     "Your flint account was created, but the vault could not be saved: {e}. \
-                     Fix the problem, then try again."
+                     Fix the problem, then try again.",
+                    e = tr_error(&e)
                 ));
                 self.vault_state.update(cx, |_, cx| cx.notify());
             }
@@ -971,7 +978,7 @@ impl SyncService {
         let done = in_background(move || {
             let auth_key = match password.map(|password| slot.open(&password)) {
                 Some(Ok(opened)) => Some(opened.auth_key),
-                Some(Err(_)) => return Err("Wrong master password.".to_string()),
+                Some(Err(_)) => return Err(tr("Wrong master password.").to_string()),
                 None => None,
             };
             run_team_action(&Api::shared(), &context, auth_key, action)
@@ -999,16 +1006,17 @@ impl SyncService {
             self.vault_state.update(cx, |vault_state, cx| {
                 cx.notify();
                 let Some(vault) = vault_state.manager_mut() else {
-                    return Err("The vault was locked first.".to_string());
+                    return Err(tr("The vault was locked first.").to_string());
                 };
                 let mut notice = None;
                 let saved = vault.set_key_seed(keys.seed()).and_then(|()| match done {
                     TeamDone::Created(team) => vault.add_team(team),
                     TeamDone::Invited(id, invite) => vault.add_invite(id, invite),
                     TeamDone::Joined(name, join) => {
-                        notice = Some(format!(
+                        notice = Some(trf!(
                             "Asked to join {name}. You are in once the person who sent the \
-                             link opens flint and accepts."
+                             link opens flint and accepts.",
+                            name = name
                         ));
                         vault.add_join(join)
                     }
@@ -1016,7 +1024,7 @@ impl SyncService {
                 });
                 saved
                     .map(|()| notice)
-                    .map_err(|e| format!("Could not save the vault: {e}"))
+                    .map_err(|e| trf!("Could not save the vault: {reason}", reason = tr_error(&e)))
             })
         });
         match stored {
@@ -1216,29 +1224,29 @@ fn next_round(
 fn team_problem(error: &TeamError) -> String {
     match error {
         TeamError::Api(api) => match api.code() {
-            Some("wrong_password") => "Wrong master password.".into(),
-            Some("invite_not_found") => "This invite does not exist or has expired.".into(),
-            Some("invite_used") => "This invite was already used.".into(),
-            Some("already_a_member") => "You are already in this team.".into(),
-            Some("too_many_teams") => "One account can own three teams.".into(),
-            Some("owner_cannot_leave") => "The owner cannot leave. Delete the team instead.".into(),
-            Some("roster_out_of_date" | "vault_changed") => {
-                "The team changed in the meantime. Try again in a moment.".into()
+            Some("wrong_password") => tr("Wrong master password.").into(),
+            Some("invite_not_found") => tr("This invite does not exist or has expired.").into(),
+            Some("invite_used") => tr("This invite was already used.").into(),
+            Some("already_a_member") => tr("You are already in this team.").into(),
+            Some("too_many_teams") => tr("One account can own three teams.").into(),
+            Some("owner_cannot_leave") => {
+                tr("The owner cannot leave. Delete the team instead.").into()
             }
-            _ => api.to_string(),
+            Some("roster_out_of_date" | "vault_changed") => {
+                tr("The team changed in the meantime. Try again in a moment.").into()
+            }
+            _ => tr_error(api),
         },
-        TeamError::Refused(reason) => sentence(reason),
-        other => other.to_string(),
+        TeamError::Refused(reason) => sentence(&tr_error(reason)),
+        other => tr_error(other),
     }
 }
 
 /// "a team keeps at least one vault" as a line of the pane.
 fn sentence(reason: &str) -> String {
-    let mut text = reason.to_string();
-    if let Some(first) = text.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
-    text + "."
+    let mut chars = reason.chars();
+    let first = chars.next().into_iter().flat_map(char::to_uppercase);
+    first.chain(chars).chain(['.']).collect()
 }
 
 fn show_avatar(
@@ -1257,9 +1265,9 @@ fn show_avatar(
 
 fn install(vault_state: &mut VaultState, opened: Opened) -> Result<(), VaultError> {
     let Some(vault) = vault_state.manager_mut() else {
-        return Err(VaultError::Io(std::io::Error::other(
-            "the vault was locked first",
-        )));
+        return Err(VaultError::Io(std::io::Error::other(key!(
+            "the vault was locked first"
+        ))));
     };
     match opened {
         Opened::Adopted(account) => vault.adopt_account(account),

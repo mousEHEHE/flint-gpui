@@ -19,9 +19,11 @@ use std::time::Duration;
 use zeroize::Zeroizing;
 
 use crate::connection::Connection;
+use crate::core_errors::tr_error;
 use crate::file_associations::SharedFileAssociations;
 use crate::file_edit::{FileEditSession, SyncState};
 use crate::file_open::OpenError;
+use crate::i18n::tr;
 use crate::preferences::{FolderOwner, Preferences, TerminalPosition};
 use crate::ssh::{
     CancelFlag, DownloadResult, FileEntry, FileHead, SftpEvent, SftpHandle, StageItem,
@@ -37,9 +39,11 @@ use crate::ui::file_pane::{
 use crate::ui::file_pane_keys::{pane_command, PaneCommand, SwitchPane, KEY_CONTEXT};
 use crate::ui::file_text::{NotEditable, EDIT_MAX_BYTES};
 use crate::ui::rems_from_px;
+use crate::ui::server_session::capitalize_first;
 use crate::ui::transfer_conflict::{
     free_name, ConflictChoice, Endpoint, FileFacts, TransferConflict,
 };
+use crate::{key, trf, trn};
 
 const MAX_VISITED: usize = 50;
 /// Past this many cached folders, only the visited ones, their children and
@@ -144,6 +148,10 @@ pub enum BrowserEvent {
     TerminalFolderRequested,
     /// The user wants the session's pane to work as root.
     OpenAsRootRequested,
+    /// Leaving root would leave these edits, which could not be saved, on this computer.
+    LeaveRootQuestion {
+        failed: Vec<String>,
+    },
     /// The user wants to choose what the left pane shows.
     LeftSourcePickerRequested,
     /// Connect to the left server again, with a new password if one was typed.
@@ -266,9 +274,9 @@ pub enum TransferKind {
 impl TransferKind {
     fn done_status(self) -> &'static str {
         match self {
-            Self::Upload => "Upload complete",
-            Self::Download => "Download complete",
-            Self::Copy => "Copy complete",
+            Self::Upload => tr("Upload complete"),
+            Self::Download => tr("Download complete"),
+            Self::Copy => tr("Copy complete"),
         }
     }
 }
@@ -762,39 +770,49 @@ impl SftpBrowser {
             return Some(busy_message(running, name));
         }
         if self.paused_transfers().any(|t| t.uses(Side::Right)) {
-            return Some(format!(
-                "A transfer with {name} is paused. Resume or cancel it in the tasks list first."
+            return Some(trf!(
+                "A transfer with {name} is paused. Resume or cancel it in the tasks list first.",
+                name = name
             ));
         }
         if self.right.running_ops.get() > 0 {
-            return Some(format!("A file operation on {name} is still running."));
+            return Some(trf!(
+                "A file operation on {name} is still running.",
+                name = name
+            ));
         }
         if !self.in_flight_downloads.is_empty() {
-            return Some("A file is still being opened.".to_string());
+            return Some(tr("A file is still being opened.").to_string());
         }
         let mut conflicts = self.transfer_conflicts.iter();
         if conflicts.any(|conflict| conflict.involves(Side::Right)) {
-            return Some(format!(
-                "Answer the question about the transfer with {name} first."
+            return Some(trf!(
+                "Answer the question about the transfer with {name} first.",
+                name = name
             ));
         }
-        self.has_edits_to_send()
-            .then(|| "An edited file is not on the host yet. Save it there first.".to_string())
+        // Those that failed do not count: they wait for root, or cannot be saved at all.
+        self.edits_to_send(false).next().map(|name| {
+            trf!(
+                "{name} is not on the host yet. Save it there first.",
+                name = name
+            )
+        })
     }
 
-    /// Edits that wait for root, and those that failed, do not count while the
-    /// pane is not root: root may be what they need.
-    fn has_edits_to_send(&self) -> bool {
-        self.open_files.iter().any(|(local, file)| {
-            let has_failed = matches!(file.sync_state, SyncState::Error(_));
-            !needs_root(file.is_root, self.is_root())
-                && (self.is_root() || !has_failed)
+    /// The names of edits this user can send and has not, those whose last upload failed or
+    /// the others.
+    fn edits_to_send(&self, has_failed: bool) -> impl Iterator<Item = String> + '_ {
+        let edits = self.open_files.iter().filter(move |(local, file)| {
+            matches!(file.sync_state, SyncState::Error(_)) == has_failed
+                && !needs_root(file.is_root, self.is_root())
                 && is_unsent(
                     &file.sync_state,
                     local_mtime(local),
                     file.last_synced_local_mtime,
                 )
-        })
+        });
+        edits.map(|(_, file)| remote_file_name(&file.remote))
     }
 
     /// Everything in the session's pane goes through `root` from here on.
@@ -822,7 +840,7 @@ impl SftpBrowser {
         });
         self.show_root_mode(cx);
         cx.emit(BrowserEvent::StatusChanged(
-            "Files are open as root".to_string(),
+            tr("Files are open as root").to_string(),
         ));
         self.send_edits_that_waited_for_root(cx);
     }
@@ -843,7 +861,8 @@ impl SftpBrowser {
         }
     }
 
-    fn leave_root(&mut self, cx: &mut Context<Self>) {
+    /// `is_confirmed`: the user knows that some edits could not be saved.
+    pub(crate) fn leave_root(&mut self, is_confirmed: bool, cx: &mut Context<Self>) {
         if !self.is_root() {
             return;
         }
@@ -851,9 +870,14 @@ impl SftpBrowser {
             cx.emit(BrowserEvent::Error(reason));
             return;
         }
+        let failed: Vec<String> = self.edits_to_send(true).collect();
+        if !is_confirmed && !failed.is_empty() {
+            cx.emit(BrowserEvent::LeaveRootQuestion { failed });
+            return;
+        }
         self.use_signed_in_channels(cx);
         cx.emit(BrowserEvent::StatusChanged(
-            "Files are open as the normal user".to_string(),
+            tr("Files are open as the normal user").to_string(),
         ));
     }
 
@@ -911,7 +935,7 @@ impl SftpBrowser {
 
     /// The root session died: say so, and go back to the user who signed in.
     fn root_ended(&mut self, cx: &mut Context<Self>) {
-        const REASON: &str = "The root session ended.";
+        const REASON: &str = key!("The root session ended.");
         tracing::warn!(target: "flint::sftp", "the root session ended by itself");
         let (ended, running) = std::mem::take(&mut self.transfers)
             .into_iter()
@@ -934,9 +958,9 @@ impl SftpBrowser {
         self.use_signed_in_channels(cx);
         // With the whole connection gone, the session says that itself.
         if !self.right.primary.is_closed() {
-            cx.emit(BrowserEvent::Error(format!(
-                "{REASON} Files are open as the normal user again."
-            )));
+            cx.emit(BrowserEvent::Error(
+                tr("The root session ended. Files are open as the normal user again.").to_string(),
+            ));
         }
     }
 
@@ -1143,13 +1167,21 @@ impl SftpBrowser {
             .side(Side::Left)
             .is_some_and(|remote| remote.running_ops.get() > 0)
         {
-            return Some(format!("A file operation on {name} is still running."));
+            return Some(trf!(
+                "A file operation on {name} is still running.",
+                name = name
+            ));
         }
         let is_asking = self
             .transfer_conflicts
             .iter()
             .any(|conflict| conflict.involves(Side::Left));
-        is_asking.then(|| format!("Answer the question about the transfer with {name} first."))
+        is_asking.then(|| {
+            trf!(
+                "Answer the question about the transfer with {name} first.",
+                name = name
+            )
+        })
     }
 
     /// The one place the left pane changes what it shows. A server that leaves
@@ -1244,7 +1276,7 @@ impl SftpBrowser {
         };
         match server {
             Some(remote) => remote.connection.display_name().to_string(),
-            None => "this computer".to_string(),
+            None => tr("this computer").to_string(),
         }
     }
 
@@ -1417,7 +1449,10 @@ impl SftpBrowser {
                     TransferOutcome::Canceled if transfer.is_pausing() => {
                         self.reload_after_stopped_transfer(side, &transfer, cx);
                         self.keep_stopped(id, transfer, true);
-                        cx.emit(BrowserEvent::StatusChanged(format!("Paused: {name}")));
+                        cx.emit(BrowserEvent::StatusChanged(trf!(
+                            "Paused: {name}",
+                            name = name
+                        )));
                         cx.emit(BrowserEvent::TransferPaused { id });
                         cx.notify();
                         return;
@@ -1428,7 +1463,10 @@ impl SftpBrowser {
                     TransferOutcome::Canceled | TransferOutcome::Failed(_) => {
                         if let TransferOutcome::Canceled = outcome {
                             self.discard_part(&transfer);
-                            cx.emit(BrowserEvent::StatusChanged(format!("Canceled: {name}")));
+                            cx.emit(BrowserEvent::StatusChanged(trf!(
+                                "Canceled: {name}",
+                                name = name
+                            )));
                         }
                         self.reload_after_stopped_transfer(side, &transfer, cx);
                         if let TransferOutcome::Failed(_) = outcome {
@@ -1518,7 +1556,7 @@ impl SftpBrowser {
             // run on the GPUI thread (as the cache-dir creation in
             // open_remote_file does).
             FilePaneEvent::CreateDir { path } => {
-                self.local_fs_op(std::fs::create_dir(path), "Folder created", cx);
+                self.local_fs_op(std::fs::create_dir(path), tr("Folder created"), cx);
             }
             FilePaneEvent::CreateFile { path } => {
                 let result = std::fs::OpenOptions::new()
@@ -1526,7 +1564,7 @@ impl SftpBrowser {
                     .create_new(true)
                     .open(path)
                     .map(drop);
-                self.local_fs_op(result, "File created", cx);
+                self.local_fs_op(result, tr("File created"), cx);
             }
             FilePaneEvent::Duplicate { from, to } => {
                 let item = EntryRef {
@@ -1540,7 +1578,7 @@ impl SftpBrowser {
             }
             FilePaneEvent::PasteRequested => self.paste(Endpoint::Local, cx),
             FilePaneEvent::Rename { from, to } => {
-                self.local_fs_op(std::fs::rename(from, to), "Renamed", cx);
+                self.local_fs_op(std::fs::rename(from, to), tr("Renamed"), cx);
             }
             FilePaneEvent::MoveInto { items, dir } => {
                 let (items, dir) = (items.clone(), dir.clone());
@@ -1551,7 +1589,7 @@ impl SftpBrowser {
                         .await;
                     this.update(cx, |browser, cx| {
                         let result = result.map_err(std::io::Error::other);
-                        browser.local_fs_op(result, "Moved", cx);
+                        browser.local_fs_op(result, tr("Moved"), cx);
                     })
                     .ok();
                 })
@@ -1584,7 +1622,7 @@ impl SftpBrowser {
                 .await;
             this.update(cx, |browser, cx| {
                 let result = result.map_err(std::io::Error::other);
-                browser.local_fs_op(result, MOVED_TO_TRASH, cx);
+                browser.local_fs_op(result, tr(MOVED_TO_TRASH), cx);
             })
             .ok();
         })
@@ -1659,9 +1697,14 @@ impl SftpBrowser {
             }
             FilePaneEvent::ExternalDragUnavailable { name, reason } => {
                 cx.emit(match reason {
-                    Some(reason) => BrowserEvent::Error(format!("Can't drag out {name}: {reason}")),
-                    None => BrowserEvent::StatusChanged(format!(
-                        "Still copying {name}. Drag it again in a moment."
+                    Some(reason) => BrowserEvent::Error(trf!(
+                        "Can't drag out {name}: {reason}",
+                        name = name,
+                        reason = reason
+                    )),
+                    None => BrowserEvent::StatusChanged(trf!(
+                        "Still copying {name}. Drag it again in a moment.",
+                        name = name
                     )),
                 });
             }
@@ -1686,7 +1729,7 @@ impl SftpBrowser {
             FilePaneEvent::OpenAsRootRequested if is_session => {
                 cx.emit(BrowserEvent::OpenAsRootRequested);
             }
-            FilePaneEvent::LeaveRootRequested if is_session => self.leave_root(cx),
+            FilePaneEvent::LeaveRootRequested if is_session => self.leave_root(false, cx),
             // The terminal belongs to the user who signed in.
             FilePaneEvent::EditInTerminal(path) if is_session && self.is_root() => {
                 self.open_remote_file(path.clone(), OpenWith::UsualApp, cx);
@@ -1745,7 +1788,7 @@ impl SftpBrowser {
                 // on screen for the user to see where the files went.
                 self.reveal_second_pane(cx);
                 let Some(to) = self.opposite(Endpoint::Server(side)) else {
-                    cx.emit(BrowserEvent::Error(LEFT_NOT_CONNECTED.to_string()));
+                    cx.emit(BrowserEvent::Error(tr(LEFT_NOT_CONNECTED).to_string()));
                     return;
                 };
                 let sources = paths
@@ -1765,7 +1808,7 @@ impl SftpBrowser {
                 self.remote_fs_op(
                     side,
                     async move { sftp.make_dir(path).await },
-                    "Folder created",
+                    tr("Folder created"),
                     cx,
                 );
             }
@@ -1777,7 +1820,7 @@ impl SftpBrowser {
                 self.remote_fs_op(
                     side,
                     async move { sftp.rename(from, to).await },
-                    "Renamed",
+                    tr("Renamed"),
                     cx,
                 );
             }
@@ -1793,7 +1836,7 @@ impl SftpBrowser {
                     let _ = std::fs::remove_file(&empty);
                     result
                 };
-                self.remote_fs_op(side, op, "File created", cx);
+                self.remote_fs_op(side, op, tr("File created"), cx);
             }
             FilePaneEvent::Duplicate { from, to } => {
                 let item = EntryRef {
@@ -1815,15 +1858,15 @@ impl SftpBrowser {
                     return;
                 };
                 let op = move_remote_items(sftp, items.clone(), dir.clone());
-                self.remote_fs_op(side, op, "Moved", cx);
+                self.remote_fs_op(side, op, tr("Moved"), cx);
             }
             FilePaneEvent::Delete { items } => {
                 let Some(sftp) = self.side(side).map(|remote| remote.primary.clone()) else {
                     return;
                 };
                 let items = items.clone();
-                cx.emit(BrowserEvent::StatusChanged("Deleting…".to_string()));
-                self.remote_fs_op(side, delete_remote_items(sftp, items), "Deleted", cx);
+                cx.emit(BrowserEvent::StatusChanged(tr("Deleting…").to_string()));
+                self.remote_fs_op(side, delete_remote_items(sftp, items), tr("Deleted"), cx);
             }
             FilePaneEvent::Chmod { paths, mode } => {
                 let Some(sftp) = self.side(side).map(|remote| remote.primary.clone()) else {
@@ -1841,10 +1884,10 @@ impl SftpBrowser {
                                 errors.push(e.to_string());
                             }
                         }
-                        batch_result("change permissions of", total, errors)
+                        batch_result(BatchAction::SetMode, total, errors)
                             .map_err(anyhow::Error::msg)
                     },
-                    "Permissions updated",
+                    tr("Permissions updated"),
                     cx,
                 );
             }
@@ -2084,7 +2127,7 @@ impl SftpBrowser {
             return Ok((self.local_pane.read(cx).path.clone(), HashMap::new()));
         };
         let Some(remote) = self.side(side) else {
-            return Err(LEFT_NOT_CONNECTED.to_string());
+            return Err(tr(LEFT_NOT_CONNECTED).to_string());
         };
         let pane = remote.pane.read(cx);
         // Before its first listing the pane has no folder and no names to
@@ -2227,7 +2270,15 @@ impl SftpBrowser {
     }
 
     /// Stop everything and remove the part files, before the tab closes or the app quits.
-    pub(crate) fn forget_transfers(&mut self) {
+    /// Each server answers when it is done; until then its connection must stay.
+    pub(crate) fn forget_transfers(&mut self) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+        let is_saving = |file: &FileEditSession| matches!(file.sync_state, SyncState::Uploading);
+        if self.transfers.is_empty()
+            && self.stopped_transfers.is_empty()
+            && !self.open_files.values().any(is_saving)
+        {
+            return Vec::new();
+        }
         for transfer in self
             .transfers
             .values()
@@ -2237,6 +2288,12 @@ impl SftpBrowser {
             self.discard_part(transfer);
         }
         self.stopped_transfers.clear();
+        let servers = [Side::Left, Side::Right].map(|side| self.primary(side));
+        servers
+            .into_iter()
+            .flatten()
+            .map(|sftp| sftp.finish_transfers())
+            .collect()
     }
 
     /// The stopped transfers of the browser this one replaces after a reconnect.
@@ -2254,11 +2311,11 @@ impl SftpBrowser {
 
     fn copy_entries(&mut self, pane: gpui::EntityId, items: &[EntryRef], cx: &mut Context<Self>) {
         let status = match items {
-            [item] => format!(
-                "Copied {}",
-                item.path.rsplit(['/', '\\']).next().unwrap_or("")
+            [item] => trf!(
+                "Copied {name}",
+                name = item.path.rsplit(['/', '\\']).next().unwrap_or("")
             ),
-            _ => format!("Copied {} items", items.len()),
+            _ => trn!(items.len(), "Copied {count} item", "Copied {count} items"),
         };
         self.copied = Some((pane, items.to_vec()));
         cx.emit(BrowserEvent::StatusChanged(status));
@@ -2269,7 +2326,7 @@ impl SftpBrowser {
     fn paste(&mut self, to: Endpoint, cx: &mut Context<Self>) {
         let Some((source_pane, items)) = self.copied.clone() else {
             cx.emit(BrowserEvent::StatusChanged(
-                "Nothing to paste. Copy files first.".to_string(),
+                tr("Nothing to paste. Copy files first.").to_string(),
             ));
             return;
         };
@@ -2288,7 +2345,7 @@ impl SftpBrowser {
             .filter(|from| self.endpoint_pane(*from).map(Entity::entity_id) == Some(source_pane));
         let Some(from) = from else {
             cx.emit(BrowserEvent::StatusChanged(
-                "The copied files are no longer shown here.".to_string(),
+                tr("The copied files are no longer shown here.").to_string(),
             ));
             return;
         };
@@ -2316,7 +2373,7 @@ impl SftpBrowser {
                     .await;
                 this.update(cx, |browser, cx| {
                     let result = result.map_err(std::io::Error::other);
-                    browser.local_fs_op(result, "Copied", cx);
+                    browser.local_fs_op(result, tr("Copied"), cx);
                 })
                 .ok();
             })
@@ -2331,9 +2388,9 @@ impl SftpBrowser {
             let mut errors = Vec::new();
             for (item, to) in pairs {
                 if item.is_dir {
-                    errors.push(format!(
-                        "{}: folders can't be copied on the server",
-                        item.path
+                    errors.push(trf!(
+                        "{path}: folders can't be copied on the server",
+                        path = item.path
                     ));
                     continue;
                 }
@@ -2345,12 +2402,12 @@ impl SftpBrowser {
                 let _ = std::fs::remove_file(&local);
                 if let Err(e) = result {
                     tracing::warn!(path = %item.path, ?e, "copy on the server failed");
-                    errors.push(format!("{}: {e}", item.path));
+                    errors.push(format!("{}: {}", item.path, tr_error(&e)));
                 }
             }
-            batch_result("copy", total, errors).map_err(anyhow::Error::msg)
+            batch_result(BatchAction::Copy, total, errors).map_err(anyhow::Error::msg)
         };
-        self.remote_fs_op(side, op, "Copied", cx);
+        self.remote_fs_op(side, op, tr("Copied"), cx);
     }
 
     fn request_transfers(&mut self, sources: Vec<Source>, to: Endpoint, cx: &mut Context<Self>) {
@@ -2360,7 +2417,7 @@ impl SftpBrowser {
         // This browser is still on screen, and takes keys and drops, while
         // the session connects again.
         if self.is_session_down && is_end_of_transfer(Side::Right, first.endpoint(), to) {
-            cx.emit(BrowserEvent::Error(SESSION_NOT_CONNECTED.to_string()));
+            cx.emit(BrowserEvent::Error(tr(SESSION_NOT_CONNECTED).to_string()));
             return;
         }
         let (target_dir, listed) = match self.target_listing(to, cx) {
@@ -2370,7 +2427,7 @@ impl SftpBrowser {
                 return;
             }
         };
-        let taking = self.transfers.values().chain(self.paused_transfers());
+        let taking = transfers_with_a_name(&self.transfers, &self.stopped_transfers);
         let mut running = running_target_names(taking, to, &target_dir);
         for source in sources {
             let Some(name) = source.name() else { continue };
@@ -2415,8 +2472,7 @@ impl SftpBrowser {
     }
 
     fn paused_transfers(&self) -> impl Iterator<Item = &LiveTransfer> {
-        let stopped = self.stopped_transfers.values();
-        stopped.filter(|transfer| transfer.is_paused)
+        paused(&self.stopped_transfers)
     }
 
     /// The servers a task has to name. `None` when the session's own server
@@ -2447,7 +2503,7 @@ impl SftpBrowser {
         cx: &mut Context<Self>,
     ) {
         // The left server may have gone while a name conflict was being asked about.
-        let not_connected = BrowserEvent::Error(LEFT_NOT_CONNECTED.to_string());
+        let not_connected = BrowserEvent::Error(tr(LEFT_NOT_CONNECTED).to_string());
         let from = source.endpoint();
         let source_path = source.path();
         match (source, to) {
@@ -2590,9 +2646,9 @@ impl SftpBrowser {
             // Also an "overwrite all" that reaches a file-versus-folder pair.
             ConflictChoice::Overwrite | ConflictChoice::Skip => {
                 tracing::info!(name = %conflict.name, "transfer skipped, name is taken");
-                cx.emit(BrowserEvent::StatusChanged(format!(
-                    "Skipped: {}",
-                    conflict.name
+                cx.emit(BrowserEvent::StatusChanged(trf!(
+                    "Skipped: {name}",
+                    name = conflict.name
                 )));
                 return;
             }
@@ -2635,11 +2691,11 @@ impl SftpBrowser {
         name
     }
 
-    /// The names running transfers write into the conflict's folder, plus the
+    /// The names running and paused transfers write into the conflict's folder, plus the
     /// folder's listing when it is on a server. None when that server is gone.
     fn target_names(&self, conflict: &TransferConflict, cx: &App) -> Option<HashSet<String>> {
-        let mut names =
-            running_target_names(self.transfers.values(), conflict.to, &conflict.target_dir);
+        let taking = transfers_with_a_name(&self.transfers, &self.stopped_transfers);
+        let mut names = running_target_names(taking, conflict.to, &conflict.target_dir);
         let Endpoint::Server(side) = conflict.to else {
             return Some(names);
         };
@@ -2857,7 +2913,7 @@ impl SftpBrowser {
     ) -> Option<String> {
         let pane = self.right.pane.read(cx);
         if self.is_session_down || !pane.is_listed() {
-            cx.emit(BrowserEvent::Error(SESSION_NOT_CONNECTED.to_string()));
+            cx.emit(BrowserEvent::Error(tr(SESSION_NOT_CONNECTED).to_string()));
             return None;
         }
         let dir = pane.path.clone();
@@ -2908,15 +2964,17 @@ impl SftpBrowser {
             Ok(path) => path,
             Err(e) => {
                 tracing::warn!(target: "flint::file_edit", remote, "bad cache path: {e}");
-                cx.emit(BrowserEvent::Error(format!(
-                    "Could not open {filename}: {e}"
+                cx.emit(BrowserEvent::Error(trf!(
+                    "Could not open {filename}: {error}",
+                    filename = filename,
+                    error = tr_error(e)
                 )));
                 return;
             }
         };
 
         if self.is_too_large_to_open(&remote, cx) {
-            cx.emit(BrowserEvent::Error(TOO_LARGE_TO_OPEN.to_string()));
+            cx.emit(BrowserEvent::Error(tr(TOO_LARGE_TO_OPEN).to_string()));
             return;
         }
 
@@ -2924,8 +2982,10 @@ impl SftpBrowser {
         if let Some(parent) = local.parent() {
             if let Err(e) = std::fs::create_dir_all(parent) {
                 tracing::warn!(target: "flint::file_edit", ?e, "failed to create cache dirs");
-                cx.emit(BrowserEvent::Error(format!(
-                    "Could not open {filename}: {e}"
+                cx.emit(BrowserEvent::Error(trf!(
+                    "Could not open {filename}: {error}",
+                    filename = filename,
+                    error = tr_error(&e)
                 )));
                 return;
             }
@@ -2939,7 +2999,7 @@ impl SftpBrowser {
         if opens_with == OpenWith::PickedApp && crate::file_open::association_key(&local).is_none()
         {
             cx.emit(BrowserEvent::Error(
-                "Cannot determine file type".to_string(),
+                tr("Cannot determine file type").to_string(),
             ));
             return;
         }
@@ -2960,8 +3020,9 @@ impl SftpBrowser {
         let tracked = self.open_files.get(&local);
         match tracked.map(|session| &session.sync_state) {
             Some(SyncState::Uploading) => {
-                cx.emit(BrowserEvent::StatusChanged(format!(
-                    "{filename} is still syncing. Open it again in a moment."
+                cx.emit(BrowserEvent::StatusChanged(trf!(
+                    "{filename} is still syncing. Open it again in a moment.",
+                    filename = filename
                 )));
                 return;
             }
@@ -2984,14 +3045,14 @@ impl SftpBrowser {
         let remote_path = PathBuf::from(&remote);
         if !self.in_flight_downloads.insert(remote_path.clone()) {
             cx.emit(BrowserEvent::StatusChanged(
-                "Already downloading…".to_string(),
+                tr("Already downloading…").to_string(),
             ));
             return;
         }
         cx.emit(BrowserEvent::StatusChanged(if is_cached {
-            format!("Checking {filename} on the host…")
+            trf!("Checking {filename} on the host…", filename = filename)
         } else {
-            format!("Downloading {filename}…")
+            trf!("Downloading {filename}…", filename = filename)
         }));
 
         let sftp = self.right.primary.clone();
@@ -3027,9 +3088,17 @@ impl SftpBrowser {
                     Err(e) => {
                         tracing::warn!(target: "flint::file_edit", ?e, remote, "could not get the host's version");
                         cx.emit(BrowserEvent::Error(if is_cached {
-                            format!("Could not get {filename} from the host, so it was not opened: {e}")
+                            trf!(
+                                "Could not get {filename} from the host, so it was not opened: {error}",
+                                filename = filename,
+                                error = tr_error(&e)
+                            )
                         } else {
-                            format!("Could not download {filename}: {e}")
+                            trf!(
+                                "Could not download {filename}: {error}",
+                                filename = filename,
+                                error = tr_error(&e)
+                            )
                         }));
                     }
                 }
@@ -3056,8 +3125,9 @@ impl SftpBrowser {
         let tracked = self.open_files.get(&local);
         // A save during the download started a sync of its own.
         if tracked.is_some_and(|session| session.sync_state.is_unfinished()) {
-            cx.emit(BrowserEvent::StatusChanged(format!(
-                "{filename} changed while it was opened. Open it again."
+            cx.emit(BrowserEvent::StatusChanged(trf!(
+                "{filename} changed while it was opened. Open it again.",
+                filename = filename
             )));
             return;
         }
@@ -3077,8 +3147,10 @@ impl SftpBrowser {
             ReopenStep::Replace => {
                 if let Err(e) = std::fs::rename(fresh, &local) {
                     tracing::warn!(target: "flint::file_edit", ?e, local = %local.display(), "could not replace the local copy");
-                    cx.emit(BrowserEvent::Error(format!(
-                        "Could not open {filename}: {e}"
+                    cx.emit(BrowserEvent::Error(trf!(
+                        "Could not open {filename}: {error}",
+                        filename = filename,
+                        error = tr_error(&e)
                     )));
                     return;
                 }
@@ -3163,14 +3235,16 @@ impl SftpBrowser {
             );
             match opened {
                 Ok(()) => {
-                    cx.emit(BrowserEvent::StatusChanged("Opened".to_string()));
+                    cx.emit(BrowserEvent::StatusChanged(tr("Opened").to_string()));
                     return;
                 }
                 Err(OpenError::NoHandler) => {}
                 Err(e) => {
                     let filename = local.file_name().unwrap_or_default().to_string_lossy();
-                    cx.emit(BrowserEvent::Error(format!(
-                        "Could not open {filename}: {e}"
+                    cx.emit(BrowserEvent::Error(trf!(
+                        "Could not open {filename}: {error}",
+                        filename = filename,
+                        error = tr_error(&e)
                     )));
                     return;
                 }
@@ -3181,7 +3255,7 @@ impl SftpBrowser {
                 extension,
                 local: local.to_path_buf(),
             },
-            None => BrowserEvent::Error(NO_APP_FOR_FILE.to_string()),
+            None => BrowserEvent::Error(tr(NO_APP_FOR_FILE).to_string()),
         });
     }
 
@@ -3200,6 +3274,7 @@ impl SftpBrowser {
             session.is_root = is_root;
             session.original_remote_mtime = remote_mtime;
             session.last_synced_local_mtime = synced_mtime;
+            session.is_save_unfinished = false;
             session.sync_state = SyncState::Idle;
             self.refresh_sync_states(cx);
             return;
@@ -3213,8 +3288,10 @@ impl SftpBrowser {
             }
             Err(e) => {
                 tracing::warn!(target: "flint::file_edit", ?e, "failed to start file watcher");
-                cx.emit(BrowserEvent::Error(format!(
-                    "Could not watch {filename} for changes: {e}"
+                cx.emit(BrowserEvent::Error(trf!(
+                    "Could not watch {filename} for changes: {error}",
+                    filename = filename,
+                    error = tr_error(&e)
                 )));
             }
         }
@@ -3299,7 +3376,10 @@ impl SftpBrowser {
                             session.sync_state = SyncState::Error(e.to_string());
                         }
                         browser.refresh_sync_states(cx);
-                        cx.emit(BrowserEvent::Error(format!("Sync failed: {e}")));
+                        cx.emit(BrowserEvent::Error(trf!(
+                            "Sync failed: {error}",
+                            error = tr_error(&e)
+                        )));
                     })
                     .ok();
                     return;
@@ -3327,6 +3407,8 @@ impl SftpBrowser {
                 return;
             }
 
+            this.update(cx, |browser, _| browser.note_save_started(&local))
+                .ok();
             match sftp.upload_file(local.clone(), remote.clone()).await {
                 Ok(()) => {
                     tracing::info!(target: "flint::file_edit", remote, "upload complete");
@@ -3345,12 +3427,21 @@ impl SftpBrowser {
                     this.update(cx, |browser, cx| {
                         let is_pending = browser.mark_upload_failed(&local, e.to_string());
                         browser.refresh_sync_states(cx);
-                        cx.emit(BrowserEvent::Error(format!("Sync failed: {e}")));
+                        cx.emit(BrowserEvent::Error(trf!(
+                            "Sync failed: {error}",
+                            error = tr_error(&e)
+                        )));
                         if is_pending {
-                            browser.on_file_changed(local, cx);
+                            browser.on_file_changed(local.clone(), cx);
                         }
                     })
                     .ok();
+                    // Refused before it wrote anything, as without the right to write there.
+                    let now = sftp.stat_file(remote).await;
+                    if now.is_ok_and(|now| !is_remote_edited(saved_mtime, now)) {
+                        this.update(cx, |browser, _| browser.note_host_untouched(&local))
+                            .ok();
+                    }
                 }
             }
         })
@@ -3368,6 +3459,7 @@ impl SftpBrowser {
         }
         let remote = session.remote.clone();
         session.sync_state = SyncState::Uploading;
+        self.note_save_started(&local);
         self.refresh_sync_states(cx);
         let uploaded_mtime = local_mtime(&local);
         let sftp = self.right.primary.clone();
@@ -3379,7 +3471,7 @@ impl SftpBrowser {
                         let is_pending = browser.mark_uploaded(&local, new_mtime, uploaded_mtime);
                         browser.refresh_sync_states(cx);
                         cx.emit(BrowserEvent::StatusChanged(
-                            "Uploaded your version".to_string(),
+                            tr("Uploaded your version").to_string(),
                         ));
                         if is_pending {
                             browser.on_file_changed(local, cx);
@@ -3392,7 +3484,10 @@ impl SftpBrowser {
                     this.update(cx, |browser, cx| {
                         let is_pending = browser.mark_upload_failed(&local, e.to_string());
                         browser.refresh_sync_states(cx);
-                        cx.emit(BrowserEvent::Error(format!("Upload failed: {e}")));
+                        cx.emit(BrowserEvent::Error(trf!(
+                            "Upload failed: {error}",
+                            error = tr_error(&e)
+                        )));
                         if is_pending {
                             browser.on_file_changed(local, cx);
                         }
@@ -3429,6 +3524,26 @@ impl SftpBrowser {
         self.refresh_sync_states(cx);
     }
 
+    fn note_save_started(&mut self, local: &std::path::Path) {
+        if let Some(session) = self.open_files.get_mut(local) {
+            session.is_save_unfinished = true;
+        }
+    }
+
+    /// Not while another save is on its way.
+    fn note_host_untouched(&mut self, local: &std::path::Path) {
+        let session = self.open_files.get_mut(local);
+        if let Some(session) = session.filter(|s| matches!(s.sync_state, SyncState::Error(_))) {
+            session.is_save_unfinished = false;
+        }
+    }
+
+    /// The host may hold only the start of the last save of `local`.
+    pub(crate) fn is_save_unfinished(&self, local: &std::path::Path) -> bool {
+        let session = self.open_files.get(local);
+        session.is_some_and(|session| session.is_save_unfinished)
+    }
+
     /// An upload of `local` ended well: record what is on the server now.
     /// `local_mtime` is the file's mtime read before the upload started.
     /// Returns whether the file was saved again while the upload ran, which
@@ -3444,6 +3559,7 @@ impl SftpBrowser {
         };
         session.original_remote_mtime = remote_mtime;
         session.last_synced_local_mtime = local_mtime;
+        session.is_save_unfinished = false;
         session.sync_state = SyncState::Synced {
             at: std::time::SystemTime::now(),
         };
@@ -3481,6 +3597,7 @@ impl SftpBrowser {
                 Ok(mut session) => {
                     session.last_synced_local_mtime = old.last_synced_local_mtime;
                     session.is_root = old.is_root;
+                    session.is_save_unfinished = old.is_save_unfinished;
                     // An upload or reload in flight ended with the old connection.
                     if matches!(old.sync_state, SyncState::Conflict) {
                         session.sync_state = SyncState::Conflict;
@@ -3581,7 +3698,6 @@ impl SftpBrowser {
                 let editor = cx.new(|_| editor);
                 self.is_editor_new = true;
                 self.set_editor(editor, cx);
-                cx.emit(BrowserEvent::StatusChanged("Opened".to_string()));
             }
             Err(message) => cx.emit(BrowserEvent::Error(message)),
         }
@@ -3749,7 +3865,7 @@ impl SftpBrowser {
         let input = cx.new(|cx| {
             InputState::new(window, cx)
                 .masked(true)
-                .placeholder("New password")
+                .placeholder(tr("New password"))
         });
         cx.subscribe(&input, |this, _input, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -3908,7 +4024,7 @@ impl SftpBrowser {
         let use_local = Button::new("peer-use-local")
             .ghost()
             .small()
-            .child("Use local")
+            .child(tr("Use local"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowserEvent::UseLocalRequested)));
 
         let body = v_flex()
@@ -3936,7 +4052,7 @@ impl SftpBrowser {
                         .text_center()
                         .text_sm()
                         .text_color(muted)
-                        .child(message.clone()),
+                        .child(capitalize_first(&tr_error(message))),
                 )
                 .when_some(self.peer_password_input.as_ref(), |body, input| {
                     body.child(
@@ -3950,7 +4066,11 @@ impl SftpBrowser {
                     h_flex().gap_2().child(use_local).child(
                         Button::new("peer-retry")
                             .small()
-                            .child(if *was_connected { "Reconnect" } else { "Retry" })
+                            .child(if *was_connected {
+                                tr("Reconnect")
+                            } else {
+                                tr("Retry")
+                            })
                             .on_click(cx.listener(|this, _, _, cx| this.request_peer_retry(cx))),
                     ),
                 ),
@@ -3963,7 +4083,7 @@ impl SftpBrowser {
                         .text_center()
                         .text_sm()
                         .text_color(muted)
-                        .child(format!("Connecting to {name}\u{2026}")),
+                        .child(trf!("Connecting to {name}\u{2026}", name = name)),
                 )
                 .child(use_local),
         };
@@ -4023,14 +4143,17 @@ async fn read_local_head(path: String, limit: usize) -> anyhow::Result<FileHead>
     })
 }
 
-const LEFT_NOT_CONNECTED: &str = "The left pane is not connected.";
-const SESSION_NOT_CONNECTED: &str = "This session is not connected.";
-const NO_APP_FOR_FILE: &str = "No app is set for this file type";
+const LEFT_NOT_CONNECTED: &str = key!("The left pane is not connected.");
+const SESSION_NOT_CONNECTED: &str = key!("This session is not connected.");
+const NO_APP_FOR_FILE: &str = key!("No app is set for this file type");
 /// Opening a file downloads it with no task row and no way to stop it.
-const TOO_LARGE_TO_OPEN: &str = "Too large to open here. Download it instead.";
+const TOO_LARGE_TO_OPEN: &str = key!("Too large to open here. Download it instead.");
 
 fn unsafe_name_message(name: &str) -> String {
-    format!("Cannot download {name}: this name is not a valid file name on this computer.")
+    trf!(
+        "Cannot download {name}: this name is not a valid file name on this computer.",
+        name = name
+    )
 }
 
 /// The last part of a remote path, as messages name the file.
@@ -4130,7 +4253,10 @@ fn reopen_step(has_local: bool, is_same: bool, is_disposable: bool) -> ReopenSte
 }
 
 fn not_listed_message(server: &str) -> String {
-    format!("{server} has not listed a folder yet. Try again when its pane shows one.")
+    trf!(
+        "{server} has not listed a folder yet. Try again when its pane shows one.",
+        server = server
+    )
 }
 
 /// True when the server on `side` is where a transfer reads or writes.
@@ -4141,9 +4267,9 @@ fn is_end_of_transfer(side: Side, from: Endpoint, to: Endpoint) -> bool {
 /// Why the transfers of a left server that left the pane failed.
 fn left_server_gone_reason(is_lost: bool, name: &str) -> String {
     if is_lost {
-        return format!("Connection to {name} lost");
+        return trf!("Connection to {name} lost", name = name);
     }
-    format!("{name} was closed in the left pane")
+    trf!("{name} was closed in the left pane", name = name)
 }
 
 /// The verb of a pane's transfer toward the other pane, and the server it
@@ -4159,7 +4285,7 @@ fn transfer_wording(kind: PaneKind, other_server: Option<&str>) -> (&'static str
 
 /// Both ends of a copy between two servers, as the tasks list names it.
 fn copy_route(from: &str, to: &str) -> String {
-    format!("from {from} to {to}")
+    trf!("from {from} to {to}", from = from, to = to)
 }
 
 fn entry_facts(entry: &FileEntry) -> FileFacts {
@@ -4172,20 +4298,20 @@ fn entry_facts(entry: &FileEntry) -> FileFacts {
 
 fn peer_failure_title(was_connected: bool, name: &str) -> String {
     if was_connected {
-        format!("Connection to {name} lost")
+        trf!("Connection to {name} lost", name = name)
     } else {
-        format!("Could not connect to {name}")
+        trf!("Could not connect to {host}", host = name)
     }
 }
 
 /// Why the left pane cannot change its source while transfers use its server.
 fn busy_message(running: usize, name: &str) -> String {
-    if running == 1 {
-        return format!(
-            "1 transfer with {name} is still running. Stop it in the tasks list first."
-        );
-    }
-    format!("{running} transfers with {name} are still running. Stop them in the tasks list first.")
+    trn!(
+        running,
+        "{count} transfer with {name} is still running. Stop it in the tasks list first.",
+        "{count} transfers with {name} are still running. Stop them in the tasks list first.",
+        name = name
+    )
 }
 
 fn sftp_cache_path(connection_id: &str, remote: &std::path::Path) -> Result<PathBuf, &'static str> {
@@ -4216,17 +4342,17 @@ fn flint_cache_path(
 ) -> Result<PathBuf, &'static str> {
     for component in remote.components() {
         match component {
-            std::path::Component::ParentDir => return Err("path contains '..' segment"),
+            std::path::Component::ParentDir => return Err(key!("path contains '..' segment")),
             // On Windows a part such as `C:` would replace the path built below.
             std::path::Component::Normal(part)
                 if !crate::ssh::is_single_local_component(&part.to_string_lossy()) =>
             {
-                return Err("path has a part this system reads as a path");
+                return Err(key!("path has a part this system reads as a path"));
             }
             _ => {}
         }
     }
-    let base = flint_cache_root(kind, connection_id).ok_or("no cache directory")?;
+    let base = flint_cache_root(kind, connection_id).ok_or(key!("no cache directory"))?;
     // Pushed part by part, not joined whole: the `\\?\` prefix below turns
     // off separator normalization on Windows, so a '/' left in the path
     // would be read as part of a file name (os error 123).
@@ -4312,15 +4438,27 @@ fn has_unsaved_changes(
     current.is_none() || current != last_synced
 }
 
+fn paused(stopped: &HashMap<u64, LiveTransfer>) -> impl Iterator<Item = &LiveTransfer> {
+    stopped.values().filter(|transfer| transfer.is_paused)
+}
+
+/// The ones that will still write to their target.
+fn transfers_with_a_name<'a>(
+    running: &'a HashMap<u64, LiveTransfer>,
+    stopped: &'a HashMap<u64, LiveTransfer>,
+) -> impl Iterator<Item = &'a LiveTransfer> {
+    running.values().chain(paused(stopped))
+}
+
 /// A file read as root is written back by nobody else.
 fn needs_root(is_root_file: bool, is_root: bool) -> bool {
     is_root_file && !is_root
 }
 
 fn needs_root_message(remote: &str) -> String {
-    format!(
-        "{} was opened as root. Open the pane as root again to save it on the host.",
-        remote_file_name(remote)
+    trf!(
+        "{name} was opened as root. Open the pane as root again to save it on the host.",
+        name = remote_file_name(remote)
     )
 }
 
@@ -4411,20 +4549,34 @@ fn list_failure_report(
     ListFailureReport::StatusLine
 }
 
+#[derive(Clone, Copy)]
+enum BatchAction {
+    Copy,
+    Move,
+    Delete,
+    SetMode,
+}
+
 /// Outcome of an operation over several entries. Every entry is tried, so the
 /// error says how many were left and why the first one failed.
-fn batch_result(action: &str, total: usize, mut errors: Vec<String>) -> Result<(), String> {
+fn batch_result(action: BatchAction, total: usize, mut errors: Vec<String>) -> Result<(), String> {
     if errors.is_empty() {
         return Ok(());
     }
     let failed = errors.len();
-    let first = errors.swap_remove(0);
+    let first = tr_error(errors.swap_remove(0));
     if total == 1 {
         return Err(first);
     }
-    Err(format!(
-        "Could not {action} {failed} of {total} items: {first}"
-    ))
+    let text = match action {
+        BatchAction::Copy => key!("Could not copy {failed} of {total} items: {error}"),
+        BatchAction::Move => key!("Could not move {failed} of {total} items: {error}"),
+        BatchAction::Delete => key!("Could not delete {failed} of {total} items: {error}"),
+        BatchAction::SetMode => {
+            key!("Could not change permissions of {failed} of {total} items: {error}")
+        }
+    };
+    Err(trf!(text, failed = failed, total = total, error = first))
 }
 
 /// Where each copied item lands in `dir`. A name that is taken there, by
@@ -4466,17 +4618,17 @@ fn copy_local_items(pairs: &[(EntryRef, String)]) -> Result<(), String> {
         let to = std::path::Path::new(to);
         // Never over something that is there: the names were picked free.
         let result = if std::fs::symlink_metadata(to).is_ok() {
-            Err(format!("{} already exists", to.display()))
+            Err(trf!("{path} already exists", path = to.display()))
         } else {
             copy_local_tree(std::path::Path::new(&item.path), to)
-                .map_err(|e| format!("{}: {e}", item.path))
+                .map_err(|e| format!("{}: {}", item.path, tr_error(&e)))
         };
         if let Err(e) = result {
             tracing::warn!(path = %item.path, e, "local copy failed");
             errors.push(e);
         }
     }
-    batch_result("copy", pairs.len(), errors)
+    batch_result(BatchAction::Copy, pairs.len(), errors)
 }
 
 fn copy_local_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
@@ -4499,16 +4651,16 @@ fn move_local_items(items: &[EntryRef], dir: &str) -> Result<(), String> {
             continue;
         };
         let result = if std::fs::symlink_metadata(&to).is_ok() {
-            Err(format!("{to} already exists"))
+            Err(trf!("{path} already exists", path = to))
         } else {
-            std::fs::rename(&item.path, &to).map_err(|e| format!("{}: {e}", item.path))
+            std::fs::rename(&item.path, &to).map_err(|e| format!("{}: {}", item.path, tr_error(&e)))
         };
         if let Err(e) = result {
             tracing::warn!(path = %item.path, dir, e, "local move failed");
             errors.push(e);
         }
     }
-    batch_result("move", items.len(), errors)
+    batch_result(BatchAction::Move, items.len(), errors)
 }
 
 /// Some servers' rename replaces an existing target, so a taken name is
@@ -4525,7 +4677,7 @@ async fn move_remote_items(
             continue;
         };
         let result = if sftp.stat_file(to.clone()).await.is_ok() {
-            Err(format!("{to} already exists"))
+            Err(trf!("{path} already exists", path = to))
         } else {
             sftp.rename(item.path.clone(), to)
                 .await
@@ -4536,13 +4688,13 @@ async fn move_remote_items(
             errors.push(e);
         }
     }
-    batch_result("move", total, errors).map_err(anyhow::Error::msg)
+    batch_result(BatchAction::Move, total, errors).map_err(anyhow::Error::msg)
 }
 
 const MOVED_TO_TRASH: &str = if cfg!(windows) {
-    "Moved to Recycle Bin"
+    key!("Moved to Recycle Bin")
 } else {
-    "Moved to Trash"
+    key!("Moved to Trash")
 };
 
 /// What the Trash refuses stays where it is.
@@ -4558,7 +4710,7 @@ fn delete_local_items(
             errors.push(format!("{path}: {e}"));
         }
     }
-    batch_result("delete", items.len(), errors)
+    batch_result(BatchAction::Delete, items.len(), errors)
 }
 
 /// Takes a link itself, not what it points to.
@@ -4595,7 +4747,7 @@ async fn delete_remote_items(sftp: SftpHandle, items: Vec<EntryRef>) -> anyhow::
             errors.push(e.to_string());
         }
     }
-    batch_result("delete", total, errors).map_err(anyhow::Error::msg)
+    batch_result(BatchAction::Delete, total, errors).map_err(anyhow::Error::msg)
 }
 
 /// Kind, size and date of a local path, following a link; `None` if nothing
@@ -4692,17 +4844,24 @@ mod tests {
     }
 
     #[test]
-    fn keep_both_skips_names_of_running_transfers() {
+    fn keep_both_skips_names_of_running_and_paused_transfers() {
         let right = Endpoint::Server(Side::Right);
         let mut first = live_transfer(Endpoint::Local, right);
         first.name = "config (1).yml".into();
         let mut elsewhere = live_transfer(Endpoint::Local, right);
         elsewhere.target_dir = "/tmp".into();
-        elsewhere.name = "config (2).yml".into();
-        let running = running_target_names([first, elsewhere].iter(), right, "/srv/");
-        assert_eq!(running, HashSet::from(["config (1).yml".to_string()]));
-        let name = free_name("config.yml", false, |name| running.contains(name));
-        assert_eq!(name, "config (2).yml");
+        elsewhere.name = "config (3).yml".into();
+        let mut paused = live_transfer(Endpoint::Local, right);
+        paused.name = "config (2).yml".into();
+        paused.is_paused = true;
+        let mut failed = live_transfer(Endpoint::Local, right);
+        failed.name = "config (3).yml".into();
+        let running = HashMap::from([(1, first), (2, elsewhere)]);
+        let stopped = HashMap::from([(3, paused), (4, failed)]);
+        let taking = transfers_with_a_name(&running, &stopped);
+        let taken = running_target_names(taking, right, "/srv/");
+        let name = free_name("config.yml", false, |name| taken.contains(name));
+        assert_eq!(name, "config (3).yml");
     }
 
     #[test]
@@ -4920,14 +5079,18 @@ mod tests {
 
     #[test]
     fn batch_result_counts_what_was_left() {
-        assert_eq!(batch_result("delete", 3, Vec::new()), Ok(()));
+        assert_eq!(batch_result(BatchAction::Delete, 3, Vec::new()), Ok(()));
         // One entry: the plain error, with no count.
         assert_eq!(
-            batch_result("delete", 1, vec!["denied".into()]),
+            batch_result(BatchAction::Delete, 1, vec!["denied".into()]),
             Err("denied".into())
         );
         assert_eq!(
-            batch_result("delete", 20, vec!["denied".into(), "busy".into()]),
+            batch_result(
+                BatchAction::Delete,
+                20,
+                vec!["denied".into(), "busy".into()]
+            ),
             Err("Could not delete 2 of 20 items: denied".into())
         );
     }

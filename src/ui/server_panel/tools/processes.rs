@@ -2,16 +2,17 @@
 
 use gpui::prelude::*;
 use gpui::{div, AnyElement, ClipboardItem, Context, Div, Pixels, Point, SharedString, Window};
-use gpui_component::{h_flex, spinner::Spinner, tooltip::Tooltip, Sizable as _};
+use gpui_component::{h_flex, spinner::Spinner, Sizable as _};
 
 use super::super::{format_bytes, segment, segments};
 use super::{filter_note, row_text, Action, ServerTools, Target, ROW_LIMIT};
 use crate::host_tools::matches_filter;
 use crate::host_tools::processes::{self, Process, ProcessOrder, Signal};
+use crate::i18n::{tr, tr_in};
 use crate::theme;
 use crate::ui::confirm_dialog::Question;
 use crate::ui::context_menu::ContextMenuItem;
-use crate::ui::rems_from_px;
+use crate::ui::{controls, rems_from_px};
 
 impl ServerTools {
     pub(super) fn render_processes(&self, window: &Window, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -43,7 +44,7 @@ impl ServerTools {
             .children(self.render_filter(window, cx))
             .child(self.render_order(cx));
         let mut children = vec![head.into_any_element()];
-        children.extend(self.render_listing(listing, "No processes to show.", rows, cx));
+        children.extend(self.render_listing(listing, tr("No processes to show."), rows, cx));
         children
     }
 
@@ -58,10 +59,14 @@ impl ServerTools {
         };
         div().flex_none().w(rems_from_px(116.)).child(
             segments()
-                .child(option("server-order-cpu", "CPU", ProcessOrder::Cpu))
+                .child(option(
+                    "server-order-cpu",
+                    tr_in("order", "CPU"),
+                    ProcessOrder::Cpu,
+                ))
                 .child(option(
                     "server-order-memory",
-                    "Memory",
+                    tr("Memory"),
                     ProcessOrder::Memory,
                 )),
         )
@@ -94,7 +99,7 @@ impl ServerTools {
             .child(
                 row_text(name, usage, details, theme::text_dim(), cx)
                     .id("text")
-                    .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx)),
+                    .tooltip(controls::long_tooltip(tooltip)),
             )
             .map(|row| match busy {
                 Some(_) => row.child(Spinner::new().small().color(theme::text_dim())),
@@ -118,9 +123,9 @@ impl ServerTools {
                 })
             };
             items.extend([
-                signal_item("process-end", "Terminate\u{2026}", Signal::Terminate)
+                signal_item("process-end", tr("Terminate\u{2026}"), Signal::Terminate)
                     .icon("icons/x.svg"),
-                signal_item("process-kill", "Force stop\u{2026}", Signal::Kill)
+                signal_item("process-kill", tr("Force stop\u{2026}"), Signal::Kill)
                     .icon("icons/octagon-x.svg")
                     .danger(),
                 ContextMenuItem::separator("process-separator"),
@@ -129,7 +134,7 @@ impl ServerTools {
         items.push(
             self.menu_item(
                 "process-pid",
-                "Copy PID",
+                tr("Copy PID"),
                 process,
                 cx,
                 |_, process, _, cx| {
@@ -143,7 +148,7 @@ impl ServerTools {
             items.push(
                 self.menu_item(
                     "process-command",
-                    "Copy command",
+                    tr("Copy command"),
                     process,
                     cx,
                     |_, it, _, cx| {
@@ -164,17 +169,17 @@ impl ServerTools {
         cx: &mut Context<Self>,
     ) {
         let message = match signal {
-            Signal::Terminate => "It is asked to end and can still save its work.",
-            Signal::Kill => "It ends at once and cannot save its work.",
+            Signal::Terminate => tr("It is asked to end and can still save its work."),
+            Signal::Kill => tr("It ends at once and cannot save its work."),
         };
         let is_connection = process.carries_the_connection();
         let warning = if is_connection {
-            " You may lose the connection to this host."
+            tr(" You may lose the connection to this host.")
         } else {
             ""
         };
         let question = Question {
-            title: format!("{} {}?", signal.label(), process.name).into(),
+            title: signal.question(&process.name).into(),
             message: format!("{message}{warning}").into(),
             preview: Some(signal.command(&process.id).into()),
             confirm_label: signal.label().into(),

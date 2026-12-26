@@ -10,6 +10,8 @@ use gpui_component::{
 };
 use uuid::Uuid;
 
+use crate::host_tools::{Programs, Tool};
+use crate::i18n::tr;
 use crate::preferences::{Preferences, ThemePreference};
 use crate::ssh_target::{find_saved_host, find_saved_host_by_name, parse_ssh_target, SshTarget};
 use crate::theme as flint_theme;
@@ -17,9 +19,11 @@ use crate::ui::file_pane::{self, PaneKind};
 use crate::ui::hidden_hosts;
 use crate::ui::host_icon::host_icon;
 use crate::ui::keymap;
+use crate::ui::server_panel::ServerTools;
 use crate::ui::VaultState;
 use crate::ui::{float_chrome, rems_from_px, window_chrome};
 use crate::vault::{ServerEntrySummary, Snippet};
+use crate::{key, trf};
 
 actions!(command_palette, [Close, Up, Down, Activate]);
 
@@ -78,6 +82,8 @@ pub enum PaletteCommand {
     ToggleSplit,
     LocalTerminalBeside,
     SwapPanes,
+    ToggleGrid,
+    ShowTool(Tool),
 }
 
 struct CommandSpec {
@@ -92,10 +98,10 @@ struct CommandSpec {
     needs_session: bool,
 }
 
-const COMMANDS: [CommandSpec; 21] = [
+const COMMANDS: [CommandSpec; 27] = [
     CommandSpec {
         command: PaletteCommand::OpenLocalTerminal,
-        label: "Local terminal",
+        label: key!("Local terminal"),
         keywords: "this computer shell zsh bash mac laptop new tab",
         note: "",
         shortcut: Some("tabs.local_terminal"),
@@ -103,7 +109,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::NewHost,
-        label: "New host",
+        label: key!("New host"),
         keywords: "add server connection",
         note: "",
         shortcut: Some("app.new_host"),
@@ -111,15 +117,15 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::ImportHosts,
-        label: "Import hosts",
-        keywords: "config putty termius",
+        label: key!("Import hosts"),
+        keywords: "config putty termius csv mobaxterm xshell securecrt",
         note: "",
         shortcut: None,
         needs_session: false,
     },
     CommandSpec {
         command: PaletteCommand::OpenSettings,
-        label: "Settings",
+        label: key!("Settings"),
         keywords: "preferences options",
         note: "",
         shortcut: Some("app.settings"),
@@ -127,15 +133,15 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::LockVault,
-        label: "Lock vault",
+        label: key!("Lock vault"),
         keywords: "hide secure",
-        note: "sessions stay connected",
+        note: key!("sessions stay connected"),
         shortcut: Some("app.lock"),
         needs_session: false,
     },
     CommandSpec {
         command: PaletteCommand::SetTheme(ThemePreference::Dark),
-        label: "Theme: Dark",
+        label: key!("Theme: Dark"),
         keywords: "appearance color",
         note: "",
         shortcut: None,
@@ -143,7 +149,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::SetTheme(ThemePreference::Light),
-        label: "Theme: Light",
+        label: key!("Theme: Light"),
         keywords: "appearance color",
         note: "",
         shortcut: None,
@@ -151,7 +157,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::SetTheme(ThemePreference::System),
-        label: "Theme: System",
+        label: key!("Theme: System"),
         keywords: "appearance color auto",
         note: "",
         shortcut: None,
@@ -159,7 +165,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::ToggleSidebar,
-        label: "Show or hide sidebar",
+        label: key!("Show or hide sidebar"),
         keywords: "toggle hosts list panel collapse",
         note: "",
         shortcut: Some("app.toggle_sidebar"),
@@ -167,15 +173,15 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::NewTerminal,
-        label: "New terminal",
+        label: key!("New terminal"),
         keywords: "shell tab another second",
-        note: "same connection, no new login",
+        note: key!("same connection, no new login"),
         shortcut: Some("tabs.new_terminal"),
         needs_session: true,
     },
     CommandSpec {
         command: PaletteCommand::ToggleSplit,
-        label: "Split or join terminals",
+        label: key!("Split or join terminals"),
         keywords: "pane side by side two shells",
         note: "",
         shortcut: Some("tabs.split"),
@@ -183,24 +189,32 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::LocalTerminalBeside,
-        label: "Local terminal beside",
+        label: key!("Local terminal beside"),
         keywords: "this computer shell mac laptop split pane side by side",
-        note: "next to the server's, in the same tab",
+        note: key!("next to the server's, in the same tab"),
         shortcut: Some("tabs.local_beside"),
         needs_session: true,
+    },
+    CommandSpec {
+        command: PaletteCommand::ToggleGrid,
+        label: key!("Show or leave terminal grid"),
+        keywords: "tile broadcast several shells side by side wall",
+        note: key!("terminals of all sessions at once"),
+        shortcut: Some("tabs.grid"),
+        needs_session: false,
     },
     // Only listed while the terminals are split; see `matching_commands`.
     CommandSpec {
         command: PaletteCommand::SwapPanes,
-        label: "Swap panes",
+        label: key!("Swap panes"),
         keywords: "split left right side switch move local",
-        note: "left and right terminals change places",
+        note: key!("left and right terminals change places"),
         shortcut: None,
         needs_session: true,
     },
     CommandSpec {
         command: PaletteCommand::ToggleSftpPane,
-        label: "Show or hide files",
+        label: key!("Show or hide files"),
         keywords: "toggle sftp panes browser full height terminal",
         note: "",
         shortcut: Some("tabs.toggle_files"),
@@ -208,7 +222,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::ToggleServerPanel,
-        label: "Show or hide server panel",
+        label: key!("Show or hide server panel"),
         keywords: "inspector metrics cpu memory disk monitor stats",
         note: "",
         shortcut: Some("tabs.server_panel"),
@@ -216,15 +230,15 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::FocusFiles,
-        label: "Focus files",
+        label: key!("Focus files"),
         keywords: "sftp panes browser keyboard",
-        note: "the same key goes back to the terminal",
+        note: key!("the same key goes back to the terminal"),
         shortcut: Some("tabs.focus_files"),
         needs_session: true,
     },
     CommandSpec {
         command: PaletteCommand::GoToTerminalFolder,
-        label: "Go to the terminal's folder",
+        label: key!("Go to the terminal's folder"),
         keywords: "files cd pwd current directory follow shell",
         note: "",
         shortcut: Some("tabs.terminal_folder"),
@@ -232,7 +246,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::ChooseLeftSource,
-        label: "Left pane: choose source\u{2026}",
+        label: key!("Left pane: choose source\u{2026}"),
         keywords: "files another server local computer copy between",
         note: "",
         shortcut: None,
@@ -240,7 +254,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::CloseSession,
-        label: "Close session",
+        label: key!("Close session"),
         keywords: "tab disconnect",
         note: "",
         shortcut: Some("tabs.close"),
@@ -248,7 +262,7 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::ReopenClosedTab,
-        label: "Reopen closed tab",
+        label: key!("Reopen closed tab"),
         keywords: "restore undo host last",
         note: "",
         shortcut: Some("tabs.reopen"),
@@ -256,13 +270,67 @@ const COMMANDS: [CommandSpec; 21] = [
     },
     CommandSpec {
         command: PaletteCommand::ReconnectSession,
-        label: "Reconnect session",
+        label: key!("Reconnect session"),
         keywords: "tab restart",
-        note: "closes the tab and connects again",
+        note: key!("closes the tab and connects again"),
+        shortcut: None,
+        needs_session: true,
+    },
+    // Last: they may come a moment later, and must not move the row that is selected.
+    CommandSpec {
+        command: PaletteCommand::ShowTool(Tool::Docker),
+        label: key!("Containers"),
+        keywords: "docker podman images",
+        note: "",
+        shortcut: None,
+        needs_session: true,
+    },
+    CommandSpec {
+        command: PaletteCommand::ShowTool(Tool::Services),
+        label: key!("Services"),
+        keywords: "systemd units daemon",
+        note: "",
+        shortcut: None,
+        needs_session: true,
+    },
+    CommandSpec {
+        command: PaletteCommand::ShowTool(Tool::Processes),
+        label: key!("Processes"),
+        keywords: "top htop kill cpu memory",
+        note: "",
+        shortcut: None,
+        needs_session: true,
+    },
+    CommandSpec {
+        command: PaletteCommand::ShowTool(Tool::Ports),
+        label: key!("Open ports"),
+        keywords: "listen network",
+        note: "",
+        shortcut: None,
+        needs_session: true,
+    },
+    CommandSpec {
+        command: PaletteCommand::ShowTool(Tool::Tmux),
+        label: key!("tmux sessions"),
+        keywords: "attach detach",
+        note: "",
         shortcut: None,
         needs_session: true,
     },
 ];
+
+/// What was on screen when the palette opened.
+#[derive(Clone, Copy, Default)]
+pub struct PaletteFront {
+    /// Of a saved host. A local terminal has no use for the session commands.
+    pub has_session: bool,
+    pub is_split: bool,
+    /// The terminal grid, not a session.
+    pub is_grid: bool,
+    pub has_several_terminals: bool,
+    /// What the host of a connected session has.
+    pub programs: Programs,
+}
 
 /// What the palette is currently showing.
 enum Mode {
@@ -324,7 +392,7 @@ pub struct CommandPalette {
     scroll_handle: ScrollHandle,
     mode: Mode,
     has_active_server: bool,
-    is_split: bool,
+    front: PaletteFront,
     /// The server whose tab is active, if any. Snippets recently run on it are
     /// surfaced first in the list.
     active_server_id: Option<Uuid>,
@@ -340,7 +408,7 @@ impl CommandPalette {
     pub fn new(
         vault_state: Entity<VaultState>,
         has_active_server: bool,
-        is_split: bool,
+        front: PaletteFront,
         active_server_id: Option<Uuid>,
         connected_server_ids: std::collections::HashSet<String>,
         window: &mut Window,
@@ -349,17 +417,25 @@ impl CommandPalette {
         let palette = Self::with_mode(
             vault_state,
             Mode::Main,
-            "Search hosts, snippets, commands, or type user@host\u{2026}",
+            tr("Search hosts, snippets, commands, or type user@host\u{2026}"),
             has_active_server,
             active_server_id,
             connected_server_ids,
             window,
             cx,
         );
-        Self {
-            is_split,
-            ..palette
-        }
+        Self { front, ..palette }
+    }
+
+    /// Lists what the host has, also when it says so only now.
+    pub(crate) fn follow_tools(&mut self, tools: &Entity<ServerTools>, cx: &mut Context<Self>) {
+        self.front.programs = tools.read(cx).programs();
+        cx.observe(tools, |this, tools, cx| {
+            this.front.programs = tools.read(cx).programs();
+            cx.notify();
+        })
+        .detach();
+        tools.update(cx, |tools, _| tools.look_for_programs());
     }
 
     /// A palette that only picks what the left file pane of the session on
@@ -374,7 +450,7 @@ impl CommandPalette {
         Self::with_mode(
             vault_state,
             Mode::PickLeftSource { session_server_id },
-            "Search hosts\u{2026}",
+            tr("Search hosts\u{2026}"),
             true,
             Some(session_server_id),
             connected_server_ids,
@@ -394,7 +470,7 @@ impl CommandPalette {
         Self::with_mode(
             vault_state,
             Mode::PickHostForKey { key_name },
-            "Search hosts\u{2026}",
+            tr("Search hosts\u{2026}"),
             false,
             None,
             connected_server_ids,
@@ -436,7 +512,7 @@ impl CommandPalette {
             scroll_handle: ScrollHandle::new(),
             mode,
             has_active_server,
-            is_split: false,
+            front: PaletteFront::default(),
             active_server_id,
             connected_server_ids,
             shown_count: 0,
@@ -595,37 +671,33 @@ impl CommandPalette {
                     row => (row, None),
                 };
                 if let Some(row) = connect_first {
-                    sections.push((SharedString::from("Connect"), items.len()));
+                    sections.push((SharedString::from(tr("Connect")), items.len()));
                     items.push(PaletteItem::Connect(row));
                 }
                 let host_snippets = self.host_snippet_rows(cx);
                 if !host_snippets.is_empty() {
-                    sections.push((SharedString::from("This host"), items.len()));
+                    sections.push((SharedString::from(tr("This host")), items.len()));
                     items.extend(host_snippets.into_iter().map(PaletteItem::Snippet));
                 }
                 if !recent.is_empty() {
-                    sections.push((SharedString::from("Recent"), items.len()));
+                    sections.push((SharedString::from(tr("Recent")), items.len()));
                     items.extend(recent.into_iter().map(snippet_to_item));
                 }
                 if !hosts.is_empty() {
-                    sections.push((SharedString::from("Hosts"), items.len()));
+                    sections.push((SharedString::from(tr("Hosts")), items.len()));
                     items.extend(hosts.into_iter().map(PaletteItem::Host));
                 }
                 if !others.is_empty() {
-                    sections.push((SharedString::from("Snippets"), items.len()));
+                    sections.push((SharedString::from(tr("Snippets")), items.len()));
                     items.extend(others.into_iter().map(snippet_to_item));
                 }
-                let commands = matching_commands(
-                    &self.query(cx),
-                    self.active_server_id.is_some(),
-                    self.is_split,
-                );
+                let commands = matching_commands(&self.query(cx), self.front);
                 if !commands.is_empty() {
-                    sections.push((SharedString::from("Commands"), items.len()));
+                    sections.push((SharedString::from(tr("Commands")), items.len()));
                     items.extend(commands.into_iter().map(PaletteItem::Command));
                 }
                 if let Some(row) = connect_last {
-                    sections.push((SharedString::from("Connect"), items.len()));
+                    sections.push((SharedString::from(tr("Connect")), items.len()));
                     items.push(PaletteItem::Connect(row));
                 }
                 (items, sections)
@@ -635,7 +707,7 @@ impl CommandPalette {
                 let sections = if hosts.is_empty() {
                     vec![]
                 } else {
-                    vec![(SharedString::from("Hosts"), 0)]
+                    vec![(SharedString::from(tr("Hosts")), 0)]
                 };
                 let items = hosts.into_iter().map(PaletteItem::Host).collect();
                 (items, sections)
@@ -646,7 +718,7 @@ impl CommandPalette {
                 let sections = if items.is_empty() {
                     vec![]
                 } else {
-                    vec![(SharedString::from("Left pane"), 0)]
+                    vec![(SharedString::from(tr("Left pane")), 0)]
                 };
                 (items, sections)
             }
@@ -789,22 +861,30 @@ impl Render for CommandPalette {
         // Banner shown above the input in the picking modes.
         let banner_text: Option<(String, Option<&'static str>)> = match &self.mode {
             Mode::PickServerForSnippet { snippet_name, .. } => Some((
-                format!("Choose a host to run \u{201C}{}\u{201D}", snippet_name),
-                Some("esc to go back"),
+                trf!(
+                    "Choose a host to run \u{201C}{name}\u{201D}",
+                    name = snippet_name
+                ),
+                Some(tr("esc to go back")),
             )),
             Mode::PickLeftSource { .. } => {
-                Some(("Choose what the left file pane shows".to_string(), None))
+                Some((tr("Choose what the left file pane shows").to_string(), None))
             }
             Mode::PickHostForKey { key_name } => Some((
-                format!("Choose a host to export \u{201C}{key_name}\u{201D} to"),
+                trf!(
+                    "Choose a host to export \u{201C}{key_name}\u{201D} to",
+                    key_name = key_name
+                ),
                 None,
             )),
             Mode::Main => None,
         };
         let (enter_hint, escape_hint) = match self.mode {
-            Mode::Main => ("open", "close"),
-            Mode::PickServerForSnippet { .. } => ("choose", "back"),
-            Mode::PickLeftSource { .. } | Mode::PickHostForKey { .. } => ("choose", "close"),
+            Mode::Main => (tr("open"), tr("close")),
+            Mode::PickServerForSnippet { .. } => (tr("choose"), tr("back")),
+            Mode::PickLeftSource { .. } | Mode::PickHostForKey { .. } => {
+                (tr("choose"), tr("close"))
+            }
         };
         let banner: Option<AnyElement> = banner_text.map(|(text, escape_hint)| {
             h_flex()
@@ -859,9 +939,9 @@ impl Render for CommandPalette {
                 .text_size(rems_from_px(13.))
                 .text_color(flint_theme::text_dim())
                 .child(if q.is_empty() {
-                    "No saved hosts".to_string()
+                    tr("No saved hosts").to_string()
                 } else {
-                    format!("No matches for \u{201C}{}\u{201D}", q)
+                    trf!("No matches for \u{201C}{query}\u{201D}", query = q)
                 })
                 .into_any_element()
         } else {
@@ -988,16 +1068,19 @@ fn connect_row_for(
 /// option that is not applied, so nothing is dropped without a word.
 fn connect_row_note(row: &ConnectRow) -> String {
     if row.is_saved {
-        return "already saved".to_string();
+        return tr("already saved").to_string();
     }
     let mut notes: Vec<String> = Vec::new();
     if let Some(jump) = &row.target.jump {
-        notes.push(format!("via {jump}"));
+        notes.push(trf!("via {jump}", jump = jump));
     }
     if !row.target.ignored_options.is_empty() {
-        notes.push(format!("ignores {}", row.target.ignored_options.join(" ")));
+        notes.push(trf!(
+            "ignores {options}",
+            options = row.target.ignored_options.join(" ")
+        ));
     }
-    notes.push("saves the host, signs in with the SSH agent".to_string());
+    notes.push(tr("saves the host, signs in with the SSH agent").to_string());
     notes.join(" \u{00B7} ")
 }
 
@@ -1032,23 +1115,37 @@ pub(crate) fn host_matches(entry: &ServerEntrySummary, query: &str) -> bool {
 
 /// Commands whose label or keywords contain every word of the lowercased
 /// query. Word by word, so "theme dark" finds "Theme: Dark" despite the colon.
-fn matching_commands(
-    query: &str,
-    has_session_tab: bool,
-    is_split: bool,
-) -> Vec<&'static CommandSpec> {
+fn matching_commands(query: &str, front: PaletteFront) -> Vec<&'static CommandSpec> {
     COMMANDS
         .iter()
-        .filter(|spec| has_session_tab || !spec.needs_session)
-        .filter(|spec| is_split || spec.command != PaletteCommand::SwapPanes)
-        .filter(|spec| {
-            let hay = format!("{} {}", spec.label.to_lowercase(), spec.keywords);
-            query.split_whitespace().all(|word| hay.contains(word))
+        .filter(|spec| front.has_session || !spec.needs_session)
+        .filter(|spec| match spec.command {
+            PaletteCommand::SwapPanes => front.is_split && !front.is_grid,
+            PaletteCommand::ShowTool(tool) => {
+                !front.is_grid && front.programs.tools().contains(&tool)
+            }
+            PaletteCommand::ToggleGrid => front.is_grid || front.has_several_terminals,
+            // They change how a session looks, and the grid shows none.
+            PaletteCommand::ToggleSplit
+            | PaletteCommand::LocalTerminalBeside
+            | PaletteCommand::ToggleSftpPane
+            | PaletteCommand::ToggleServerPanel
+            | PaletteCommand::FocusFiles
+            | PaletteCommand::GoToTerminalFolder
+            | PaletteCommand::ChooseLeftSource => !front.is_grid,
+            _ => true,
         })
+        .filter(|spec| is_named(spec, tr(spec.label), query))
         .collect()
 }
 
-const THIS_COMPUTER_LABEL: &str = "This computer";
+/// `shown` is the label in the language of the interface; the English one is found too.
+fn is_named(spec: &CommandSpec, shown: &str, query: &str) -> bool {
+    let hay = format!("{shown} {} {}", spec.label, spec.keywords).to_lowercase();
+    query.split_whitespace().all(|word| hay.contains(word))
+}
+
+const THIS_COMPUTER_LABEL: &str = key!("This computer");
 
 /// The rows of the left-source picker: this computer first, then every host
 /// but the session's own, which is already in the right pane. `hosts` is
@@ -1058,9 +1155,8 @@ fn left_source_items(
     session_server_id: Uuid,
     query: &str,
 ) -> Vec<PaletteItem> {
-    let is_local_matching = query
-        .split_whitespace()
-        .all(|word| "this computer local".contains(word));
+    let hay = format!("this computer local {}", tr(THIS_COMPUTER_LABEL)).to_lowercase();
+    let is_local_matching = query.split_whitespace().all(|word| hay.contains(word));
     is_local_matching
         .then_some(PaletteItem::ThisComputer)
         .into_iter()
@@ -1093,8 +1189,11 @@ fn command_icon(command: PaletteCommand) -> Icon {
         PaletteCommand::OpenSettings => IconName::Settings,
         PaletteCommand::SetTheme(_) => IconName::Palette,
         PaletteCommand::ToggleSidebar => return Icon::empty().path("icons/panel-left.svg"),
-        PaletteCommand::ToggleServerPanel => return Icon::empty().path("icons/panel-right.svg"),
+        PaletteCommand::ToggleServerPanel | PaletteCommand::ShowTool(_) => {
+            return Icon::empty().path("icons/panel-right.svg")
+        }
         PaletteCommand::LockVault => return Icon::empty().path("icons/lock.svg"),
+        PaletteCommand::ToggleGrid => return Icon::empty().path("icons/layout-grid.svg"),
         PaletteCommand::CloseSession => IconName::Close,
         PaletteCommand::NewTerminal
         | PaletteCommand::OpenLocalTerminal
@@ -1187,7 +1286,7 @@ fn render_palette_row(
     ) = match item {
         PaletteItem::Connect(connect) => (
             lead_icon(Icon::new(IconName::ArrowRight), flint_theme::text_dim()),
-            format!("Connect to {}", connect.target.address()).into(),
+            trf!("Connect to {address}", address = connect.target.address()).into(),
             connect_row_note(&connect).into(),
             false,
             None,
@@ -1216,8 +1315,8 @@ fn render_palette_row(
                 Icon::empty().path(file_pane::source_icon(PaneKind::Local)),
                 flint_theme::text_dim(),
             ),
-            THIS_COMPUTER_LABEL.into(),
-            "local files".into(),
+            tr(THIS_COMPUTER_LABEL).into(),
+            tr("local files").into(),
             false,
             None,
         ),
@@ -1225,13 +1324,13 @@ fn render_palette_row(
             let is_current_theme =
                 spec.command == PaletteCommand::SetTheme(cx.global::<Preferences>().theme);
             let note = if is_current_theme {
-                "current"
+                tr("current")
             } else {
-                spec.note
+                tr(spec.note)
             };
             (
                 lead_icon(command_icon(spec.command), flint_theme::text_dim()),
-                spec.label.into(),
+                tr(spec.label).into(),
                 note.into(),
                 false,
                 spec.shortcut.and_then(|id| keymap::label(id, cx)),
@@ -1294,7 +1393,7 @@ fn footer_hints(enter: &'static str, escape: &'static str) -> impl IntoElement {
         .border_color(flint_theme::border())
         .text_size(rems_from_px(11.))
         .text_color(flint_theme::text_dim())
-        .child(hint("\u{2191}\u{2193}", "navigate"))
+        .child(hint("\u{2191}\u{2193}", tr("navigate")))
         .child(hint("\u{21B5}", enter))
         .child(hint("esc", escape))
 }
@@ -1370,6 +1469,18 @@ mod tests {
     }
 
     #[test]
+    fn a_command_is_found_by_its_name_in_both_languages() {
+        let settings = COMMANDS
+            .iter()
+            .find(|spec| spec.command == PaletteCommand::OpenSettings)
+            .unwrap();
+        for query in ["настр", "settings", "preferences"] {
+            assert!(is_named(settings, "Настройки", query), "{query}");
+        }
+        assert!(!is_named(settings, "Настройки", "хост"));
+    }
+
+    #[test]
     fn a_typed_user_is_kept_and_is_not_a_guess() {
         let entries = vec![saved("prod", "deploy", "10.0.0.5", 22)];
         let new = row_for("Root@10.0.0.5", &entries);
@@ -1406,7 +1517,11 @@ mod tests {
     }
 
     fn command_labels(query: &str, has_session_tab: bool) -> Vec<&'static str> {
-        matching_commands(query, has_session_tab, false)
+        let front = PaletteFront {
+            has_session: has_session_tab,
+            ..PaletteFront::default()
+        };
+        matching_commands(query, front)
             .iter()
             .map(|spec| spec.label)
             .collect()
@@ -1465,13 +1580,83 @@ mod tests {
             ["Show or hide files", "Focus files"]
         );
         assert_eq!(command_labels("", false).len(), 10);
-        assert_eq!(command_labels("", true).len(), COMMANDS.len() - 1);
+        // Not the grid, not the swap and none of the host's tools.
+        assert_eq!(command_labels("", true).len(), COMMANDS.len() - 7);
+    }
+
+    #[test]
+    fn the_tools_the_host_has_are_found() {
+        let front = PaletteFront {
+            has_session: true,
+            programs: crate::host_tools::parse_programs("docker\nsystemd\nss\n"),
+            ..PaletteFront::default()
+        };
+        let found = |query, front| -> Vec<&str> {
+            let specs = matching_commands(query, front);
+            specs.iter().map(|spec| spec.label).collect()
+        };
+        assert_eq!(found("docker", front), ["Containers"]);
+        assert_eq!(found("systemd", front), ["Services"]);
+        assert_eq!(found("ports", front), ["Open ports"]);
+        assert!(found("tmux", front).is_empty());
+        let grid = PaletteFront {
+            is_grid: true,
+            ..front
+        };
+        assert!(found("docker", grid).is_empty());
+    }
+
+    #[test]
+    fn the_grid_hides_what_only_a_session_on_screen_can_do() {
+        let labels = |front| -> Vec<&str> {
+            let specs = matching_commands("", front);
+            specs.iter().map(|spec| spec.label).collect()
+        };
+        let session = PaletteFront {
+            has_session: true,
+            is_split: true,
+            has_several_terminals: true,
+            ..PaletteFront::default()
+        };
+        let grid = PaletteFront {
+            is_grid: true,
+            ..session
+        };
+        let hidden: Vec<&str> = labels(session)
+            .into_iter()
+            .filter(|label| !labels(grid).contains(label))
+            .collect();
+        assert_eq!(
+            hidden,
+            [
+                "Split or join terminals",
+                "Local terminal beside",
+                "Swap panes",
+                "Show or hide files",
+                "Show or hide server panel",
+                "Focus files",
+                "Go to the terminal's folder",
+                "Left pane: choose source\u{2026}",
+            ]
+        );
+        // The last tile may be the only terminal: the way out stays.
+        let last = PaletteFront {
+            has_several_terminals: false,
+            ..grid
+        };
+        assert!(labels(last).contains(&"Show or leave terminal grid"));
+        assert!(!labels(PaletteFront::default()).contains(&"Show or leave terminal grid"));
     }
 
     #[test]
     fn swap_panes_is_listed_only_while_split() {
         let labels = |is_split| -> Vec<&str> {
-            matching_commands("swap", true, is_split)
+            let front = PaletteFront {
+                has_session: true,
+                is_split,
+                ..PaletteFront::default()
+            };
+            matching_commands("swap", front)
                 .iter()
                 .map(|spec| spec.label)
                 .collect()

@@ -9,6 +9,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use gpui::{App, Entity, Task, Window};
 use zeroize::Zeroizing;
 
+use crate::key;
 use crate::preferences::{Preferences, RememberUnlock};
 use crate::ui::VaultState;
 use crate::vault::{VaultError, VaultManager};
@@ -76,6 +77,7 @@ mod platform {
     use zeroize::Zeroizing;
 
     use super::TouchIdError;
+    use crate::{i18n::tr, key};
 
     const SERVICE: &str = "flint vault";
     const ACCOUNT: &str = "touch id key";
@@ -123,7 +125,7 @@ mod platform {
     /// Blocks while the Touch ID dialog is up, so never call it on the main thread.
     pub fn read_key(_parent: isize) -> Result<Zeroizing<Vec<u8>>, TouchIdError> {
         let context = unsafe { LAContext::new() };
-        unsafe { context.setLocalizedReason(&NSString::from_str("unlock the vault")) };
+        unsafe { context.setLocalizedReason(&NSString::from_str(tr("unlock the vault"))) };
         // An Objective-C object is also a CF type, which is what the search takes.
         let context = unsafe { CFType::wrap_under_get_rule(Retained::as_ptr(&context).cast()) };
         let found = ItemSearchOptions::new()
@@ -137,7 +139,7 @@ mod platform {
             .map_err(|e| match e.code() {
                 ERR_USER_CANCELED => TouchIdError::Cancelled,
                 ERR_ITEM_NOT_FOUND => TouchIdError::Stale,
-                ERR_AUTH_FAILED => TouchIdError::Failed("Touch ID did not match".to_string()),
+                ERR_AUTH_FAILED => TouchIdError::Failed(key!("Touch ID did not match").to_string()),
                 _ => TouchIdError::Failed(e.to_string()),
             })?;
         match found.into_iter().next() {
@@ -205,6 +207,7 @@ mod platform {
     use zeroize::Zeroizing;
 
     use super::TouchIdError;
+    use crate::i18n::tr;
 
     const KEY_TARGET: &str = "flint vault/windows hello key";
     const REMEMBERED_TARGET: &str = "flint vault/remembered key";
@@ -254,7 +257,7 @@ mod platform {
         let failed = |e: windows::core::Error| TouchIdError::Failed(e.to_string());
         let interop =
             factory::<UserConsentVerifier, IUserConsentVerifierInterop>().map_err(failed)?;
-        let message = HSTRING::from("Unlock the flint vault");
+        let message = HSTRING::from(tr("Unlock the flint vault"));
         // Tied to our window, or the dialog can open behind it.
         let operation: IAsyncOperation<UserConsentVerificationResult> =
             unsafe { interop.RequestVerificationForWindowAsync(HWND(parent), &message) }
@@ -335,6 +338,7 @@ mod platform {
     use zeroize::Zeroizing;
 
     use super::TouchIdError;
+    use crate::key;
 
     pub fn is_available() -> bool {
         false
@@ -342,19 +346,19 @@ mod platform {
 
     pub fn save_key(_key: &[u8; 32]) -> Result<(), TouchIdError> {
         Err(TouchIdError::Failed(
-            "not supported on this system".to_string(),
+            key!("not supported on this system").to_string(),
         ))
     }
 
     pub fn save_remembered(_blob: &[u8]) -> Result<(), TouchIdError> {
         Err(TouchIdError::Failed(
-            "not supported on this system".to_string(),
+            key!("not supported on this system").to_string(),
         ))
     }
 
     pub fn read_key(_parent: isize) -> Result<Zeroizing<Vec<u8>>, TouchIdError> {
         Err(TouchIdError::Failed(
-            "not supported on this system".to_string(),
+            key!("not supported on this system").to_string(),
         ))
     }
 
@@ -370,7 +374,9 @@ mod platform {
 /// Save the open vault's key and turn the setting on once it is saved.
 pub fn enable(vault_state: &Entity<VaultState>, cx: &mut App) -> Task<Result<(), TouchIdError>> {
     let Some(key) = vault_state.read(cx).manager().map(|vm| vm.device_key()) else {
-        return Task::ready(Err(TouchIdError::Failed("the vault is locked".to_string())));
+        return Task::ready(Err(TouchIdError::Failed(
+            key!("the vault is locked").to_string(),
+        )));
     };
     let saving = cx
         .background_executor()

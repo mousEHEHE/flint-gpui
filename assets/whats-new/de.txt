@@ -1,0 +1,47 @@
+# 0.3.0
+
+Server
+- Docker und Podman: Status, Logs, Shell im Container und Neustart im Server-Panel
+- Dienste: systemd-Units, fehlgeschlagene oben, ihre Journale in einem Tab
+- Prozesse: CPU und Speicher live, suchen, Prozess beenden
+- Offene Ports: Was lauscht, was aus dem Netz erreichbar ist, mit einem Klick weiterleiten
+- tmux: Ihre Sitzungen und Hosts, die immer in einer öffnen
+
+Terminal
+- Raster: Bis zu 16 Terminals auf einem Bildschirm, in mehrere gleichzeitig tippen
+- Befehlsmarken: Von Befehl zu Befehl springen, nur eine Ausgabe kopieren
+- Snippets fragen nach Werten: flint zeigt den fertigen Befehl, bevor er läuft
+- Eingefügte Bilder: Das Bild geht an den Server und sein Pfad ins Terminal
+
+Dateien
+- Editor: Eine Datei auf dem Server ändern, ohne sie herunterzuladen
+- Als root arbeiten: Systemdateien mit sudo öffnen und speichern
+- Anhalten und fortsetzen: Übertragungen laufen nach Verbindungsabbruch weiter
+
+Sicherheit
+- Einmalcodes: flint trägt den TOTP-Code ein, wenn ein Host danach fragt
+- Host-Farben: Produktion rot markieren und über jedem Terminal sehen
+- Papierkorb: Gelöschte Hosts lassen sich 30 Tage lang wiederherstellen
+- Automatisches Sperren: Der Tresor kann sich sperren, wenn Sie weg sind oder der Computer schläft
+
+Außerdem neu
+- KI-Agenten: Claude Code kann erlaubte Hosts nutzen, über `flint mcp`
+- Import: MobaXterm, Xshell, SecureCRT und CSV
+- Oberfläche in zehn Sprachen
+
+Behoben
+- Downloads über 1 GB trennen die Verbindung nicht mehr
+- Das Einfügen langer Texte lässt ein lokales Terminal nicht mehr einfrieren
+- Buchstaben wie й und ё und kombinierte Emojis bleiben ganz
+
+# 0.2.8
+
+Neu
+- Die Einstellungen haben ein neues Layout
+- Ordner klappen in der Seitenleiste auf
+- Menüs lassen sich mit der Tastatur bedienen
+- Designs lassen sich importieren und teilen
+
+Behoben
+- Sitzungen verbinden sich nach dem Ruhezustand neu
+- Gelöschte lokale Dateien landen im Papierkorb

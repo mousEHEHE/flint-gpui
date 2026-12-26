@@ -1,3 +1,5 @@
+pub mod agent_question;
+pub mod agent_service;
 pub mod app_menu;
 pub mod app_picker;
 pub mod app_view;
@@ -17,6 +19,8 @@ pub mod file_selection;
 pub mod file_text;
 pub mod folder_history;
 pub mod forwards_popover;
+pub(crate) mod grid_layout;
+pub(crate) mod grid_tiles;
 pub mod hidden_hosts;
 pub mod host_color;
 pub mod host_icon;
@@ -29,6 +33,7 @@ pub mod keymap;
 pub mod lock_screen;
 pub mod mouse_report;
 pub mod name_dialog;
+pub(crate) mod notes_view;
 pub mod onboarding_view;
 pub mod passphrase_prompt;
 pub mod password_strength;
@@ -42,6 +47,7 @@ pub mod server_session;
 pub mod servers_view;
 pub mod settings;
 pub mod sftp_browser;
+pub(crate) mod shared_typing;
 pub mod shortcut_hints;
 pub mod sidebar;
 pub mod snippet_prompt;
@@ -49,6 +55,7 @@ pub mod sudo_prompt;
 pub mod sync_service;
 pub mod tasks_popover;
 pub mod terminal_element;
+pub(crate) mod terminal_grid;
 pub mod terminal_keymap;
 pub mod terminal_link;
 pub mod terminal_palette;
@@ -64,6 +71,7 @@ pub mod unlock_view;
 pub mod update_consent_view;
 pub mod update_service;
 pub mod update_view;
+pub mod whats_new_view;
 pub mod window_chrome;
 
 /// The chrome every dialog shares: the opaque floating surface, the hairline
@@ -178,6 +186,9 @@ pub fn resize_edge(edge: ResizeEdge) -> gpui::Stateful<gpui::Div> {
 
 pub const DIALOG_NARROW: gpui::Pixels = gpui::px(400.);
 pub const DIALOG_WIDE: gpui::Pixels = gpui::px(480.);
+/// For the dialogs with release notes: the list alone, and a highlight with its picture.
+pub const DIALOG_NOTES: gpui::Pixels = gpui::px(580.);
+pub const DIALOG_HIGHLIGHT: gpui::Pixels = gpui::px(680.);
 
 /// The soft shadow a dialog casts, so every dialog sits at the same height.
 /// Menus and popovers cast the lighter `float_shadow`; nothing else has one.

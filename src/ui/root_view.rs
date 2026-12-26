@@ -3,6 +3,7 @@ use gpui::{App, Context, Entity, FocusHandle, Focusable, Window};
 
 use crate::vault::VaultError;
 
+use super::agent_service::AgentService;
 use super::app_view::AppView;
 use super::create_vault_view::{CreateVaultEvent, CreateVaultView};
 use super::onboarding_view::{OnboardingEvent, OnboardingView};
@@ -76,6 +77,7 @@ impl RootView {
         let vault_state = cx.new(|_| VaultState::Locked);
         SyncService::install(vault_state.clone(), cx);
         UpdateService::install(cx);
+        AgentService::install(vault_state.clone(), cx);
 
         let has_vault = is_vault_on_disk();
 

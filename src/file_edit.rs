@@ -43,6 +43,8 @@ pub struct FileEditSession {
     pub pending_resync: bool,
     /// Read as root, so only root may write it back.
     pub is_root: bool,
+    /// The last upload began and did not end well: a file written in place may be cut off.
+    pub is_save_unfinished: bool,
     _watcher: notify::RecommendedWatcher,
     _bridge_task: Task<()>,
 }
@@ -103,6 +105,7 @@ impl FileEditSession {
             sync_state: SyncState::Idle,
             pending_resync: false,
             is_root: false,
+            is_save_unfinished: false,
             _watcher: watcher,
             _bridge_task: bridge_task,
         })

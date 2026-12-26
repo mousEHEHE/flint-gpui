@@ -1,0 +1,19 @@
+{
+  "Bell": "Звуковой сигнал",
+  "Copy on select": "Копировать при выделении",
+  "Cursor shape": "Форма курсора",
+  "Font": "Шрифт",
+  "Interface size": "Размер интерфейса",
+  "Keepalive": "Проверка подключения",
+  "Language": "Язык",
+  "Line height": "Высота строки",
+  "Padding": "Отступы",
+  "Reset all terminal settings": "Сбросить все настройки терминала",
+  "Scales the whole window. Auto follows the display.": "Меняет масштаб всего окна. «Авто» подбирает его по экрану.",
+  "Scrollback": "История вывода",
+  "Size": "Размер",
+  "Suggest commands from history": "Подсказывать команды из истории",
+  "System": "Системный",
+  "Text size": "Размер текста",
+  "Use Option as Meta": "Option как Meta"
+}

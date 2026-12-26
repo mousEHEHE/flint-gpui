@@ -9,18 +9,21 @@ use gpui::{
     Subscription, Task, Window,
 };
 
+use crate::i18n::{tr, tr_in};
 use crate::preferences::{Preferences, TerminalBell, DEFAULT_TERMINAL_FONT_SIZE};
 use crate::shell::{
     GridPoint, GridSelectionRange, MouseModeFlags, ScrollTarget, SelectionSide, SelectionType,
     ShellEvent, ShellHandle, TermSnapshot,
 };
 use crate::theme as flint_theme;
-use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::confirm_dialog;
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
+use crate::ui::grid_layout::TileId;
 use crate::ui::keyboard_layout::bind_chord;
 use crate::ui::mouse_report::{encode_mouse_event, MouseButton as ReportButton, MouseEventKind};
 use crate::ui::rems_from_px;
 use crate::ui::server_session::UnseenOutput;
+use crate::ui::shared_typing::{paste_question, Typed};
 use crate::ui::sudo_prompt::SudoOffer;
 use crate::ui::terminal_element::{
     clamp_to_grid, pixel_to_grid, CachedGrid, ShapedLines, TerminalElement,
@@ -33,6 +36,8 @@ use crate::ui::terminal_suggestions::{
     cursor_line, readable_line, screen_to_cursor, NavAction, SuggestionState,
 };
 use crate::ui::tmux_tabs::TmuxTab;
+use crate::{trf, trn};
+use flint_core::term_emulator::{CommandExit, CommandInfo};
 
 actions!(
     terminal_view,
@@ -50,6 +55,8 @@ actions!(
         ScrollPageDown,
         ScrollToTop,
         ScrollToBottom,
+        PreviousCommand,
+        NextCommand,
         FillPassword,
     ]
 );
@@ -174,6 +181,8 @@ pub struct TerminalView {
     context_menu: Option<Point<Pixels>>,
     /// The link the right-click was on.
     context_menu_link: Option<String>,
+    /// The command the right-click was on, once the emulator has told.
+    context_menu_command: Option<CommandInfo>,
     /// Line count of the last copy, while its note is on screen.
     copied_line_count: Option<usize>,
     /// Takes the note down again. Replaced (and so cancelled) by the next copy.
@@ -200,6 +209,12 @@ pub struct TerminalView {
     /// Set on a server's terminal whose login password is saved.
     pub(crate) sudo_offer: Option<SudoOffer>,
     pub(crate) unseen: UnseenOutput,
+    /// Its place in the terminal grid.
+    pub(crate) tile_id: TileId,
+    /// Drawn by the grid, which decides about the focus.
+    pub(crate) is_in_grid: bool,
+    /// What is typed here goes to other terminals of the grid too.
+    is_typing_shared: bool,
     focus_report: FocusReport,
     _focus_subscriptions: Vec<Subscription>,
 }
@@ -234,6 +249,9 @@ pub enum TerminalEvent {
     TabChanged,
     /// The user asked to answer the `sudo` prompt with the saved password.
     FillPasswordRequested,
+    /// The user typed this while typing goes to several terminals. A paste is not in this
+    /// terminal yet: the grid asks about it first.
+    Typed(Typed),
 }
 
 impl EventEmitter<TerminalEvent> for TerminalView {}
@@ -344,6 +362,7 @@ impl TerminalView {
             _preferences_subscription: preferences_subscription,
             context_menu: None,
             context_menu_link: None,
+            context_menu_command: None,
             copied_line_count: None,
             copied_hint_task: None,
             is_link_click: false,
@@ -356,6 +375,9 @@ impl TerminalView {
             seen_bell_count: 0,
             has_unseen_bell: false,
             unseen: UnseenOutput::default(),
+            tile_id: TileId::next(),
+            is_in_grid: false,
+            is_typing_shared: false,
             focus_report: FocusReport::default(),
             _focus_subscriptions: Vec::new(),
             sudo_offer: None,
@@ -404,6 +426,10 @@ impl TerminalView {
     /// frame the output itself needs.
     fn note_program_title(&mut self, cx: &mut Context<Self>) {
         let title = self.shell.title();
+        let title = match self.is_local {
+            true => title.map(|title| short_program_title(&title).to_string()),
+            false => title,
+        };
         if title == self.program_title {
             return;
         }
@@ -539,6 +565,67 @@ impl TerminalView {
             .detach();
     }
 
+    fn on_previous_command(
+        &mut self,
+        _: &PreviousCommand,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.jump_to_prompt(false, cx);
+    }
+
+    fn on_next_command(&mut self, _: &NextCommand, _window: &mut Window, cx: &mut Context<Self>) {
+        self.jump_to_prompt(true, cx);
+    }
+
+    fn jump_to_prompt(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if !self.shell.has_command_marks() {
+            // As in `scroll_with_key`: the key goes to the program.
+            cx.propagate();
+            return;
+        }
+        let shell = self.shell.clone();
+        cx.background_executor()
+            .spawn(async move { shell.jump_to_prompt(forward).await })
+            .detach();
+    }
+
+    /// The menu is open already: a busy terminal must not hold it back.
+    fn find_menu_command(&mut self, line: i32, cx: &mut Context<Self>) {
+        self.context_menu_command = None;
+        if !self.shell.has_command_marks() {
+            return;
+        }
+        let (shell, menu) = (self.shell.clone(), self.context_menu);
+        cx.spawn(async move |this, cx| {
+            let command = shell.command_at(line).await;
+            this.update(cx, |view, cx| {
+                if view.context_menu == menu {
+                    view.context_menu_command = command;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn copy_command_output(&mut self, id: u64, cx: &mut Context<Self>) {
+        let shell = self.shell.clone();
+        cx.spawn(async move |this, cx| {
+            if let Some(text) = shell.command_output(id).await {
+                this.update(cx, |view, cx| view.copy_text(text, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    fn copy_text(&mut self, text: String, cx: &mut Context<Self>) {
+        let line_count = text.lines().count();
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        self.show_copied_hint(line_count, cx);
+    }
+
     /// Show the "Copied" note for a moment.
     fn show_copied_hint(&mut self, line_count: usize, cx: &mut Context<Self>) {
         self.copied_line_count = Some(line_count);
@@ -582,7 +669,7 @@ impl TerminalView {
         if let Some(url) = self.context_menu_link.clone() {
             items.push(ContextMenuItem::new(
                 "term-open-link",
-                "Open Link",
+                tr("Open Link"),
                 cx.listener(move |this, _, _, cx| {
                     this.context_menu = None;
                     cx.open_url(&url);
@@ -593,17 +680,31 @@ impl TerminalView {
         if has_selection {
             items.push(ContextMenuItem::new(
                 "term-copy",
-                "Copy",
+                tr("Copy"),
                 cx.listener(|this, _, window, cx| {
                     this.context_menu = None;
                     this.on_copy_selection(&CopySelection, window, cx);
                 }),
             ));
         }
+        if let Some((id, label)) = self
+            .context_menu_command
+            .and_then(|command| Some((command.id, copy_output_label(&command)?)))
+        {
+            items.push(ContextMenuItem::new(
+                "term-copy-output",
+                label,
+                cx.listener(move |this, _, _, cx| {
+                    this.context_menu = None;
+                    this.copy_command_output(id, cx);
+                    cx.notify();
+                }),
+            ));
+        }
         if has_clipboard {
             items.push(ContextMenuItem::new(
                 "term-paste",
-                "Paste",
+                tr("Paste"),
                 cx.listener(|this, _, window, cx| {
                     this.context_menu = None;
                     this.on_paste(&Paste, window, cx);
@@ -612,7 +713,7 @@ impl TerminalView {
         }
         items.push(ContextMenuItem::new(
             "term-select-all",
-            "Select All",
+            tr("Select All"),
             cx.listener(|this, _, window, cx| {
                 this.context_menu = None;
                 this.on_select_all(&SelectAll, window, cx);
@@ -620,7 +721,7 @@ impl TerminalView {
         ));
         items.push(ContextMenuItem::new(
             "term-find",
-            "Find\u{2026}",
+            tr("Find\u{2026}"),
             cx.listener(|this, _, window, cx| {
                 this.context_menu = None;
                 this.on_toggle_search(&terminal_search::ToggleSearch, window, cx);
@@ -628,7 +729,7 @@ impl TerminalView {
         ));
         items.push(ContextMenuItem::new(
             "term-clear",
-            "Clear",
+            tr_in("terminal", "Clear"),
             cx.listener(|this, _, window, cx| {
                 this.context_menu = None;
                 this.on_clear_screen(&ClearScreen, window, cx);
@@ -653,6 +754,47 @@ impl TerminalView {
     pub fn set_visible(&mut self, is_visible: bool) {
         self.unseen.set_shown(is_visible);
         self.shell.set_visible(is_visible);
+    }
+
+    pub(crate) fn set_typing_shared(&mut self, is_shared: bool, cx: &mut Context<Self>) {
+        if self.is_typing_shared != is_shared {
+            self.is_typing_shared = is_shared;
+            self.suggestions.reset();
+            cx.notify();
+        }
+    }
+
+    /// Hand on what the user typed. Not at a password prompt: that stays here.
+    fn share(&self, typed: Typed, cx: &mut Context<Self>) {
+        if self.is_typing_shared && !self.shell.is_at_password_prompt() {
+            cx.emit(TerminalEvent::Typed(typed));
+        }
+    }
+
+    /// Typed in another terminal of the grid. Encoded for the modes of this one, and never
+    /// handed on again.
+    pub(crate) fn receive_typed(&mut self, typed: &Typed, cx: &mut Context<Self>) {
+        let bytes = match typed {
+            Typed::Key(keystroke) => self.key_bytes(keystroke, cx).unwrap_or_default(),
+            Typed::Text(text) => text.as_bytes().to_vec(),
+            Typed::Paste(text) => paste_bytes(text, self.is_paste_bracketed()),
+        };
+        if !matches!(typed, Typed::Paste(_)) {
+            self.selection = None;
+        }
+        cx.notify();
+        self.send_input(bytes, cx);
+    }
+
+    fn is_paste_bracketed(&self) -> bool {
+        self.last_snapshot
+            .as_ref()
+            .is_some_and(|snap| snap.bracketed_paste)
+    }
+
+    /// Whether each line of `text` would run on its own when pasted here.
+    pub(crate) fn runs_pasted_lines(&self, text: &str) -> bool {
+        !self.is_paste_bracketed() && runs_several_lines(text)
     }
 
     /// Write raw bytes to the shell on a detached task. Empty input is a no-op.
@@ -725,7 +867,7 @@ impl TerminalView {
                     div()
                         .min_w_0()
                         .truncate()
-                        .child(format!("Fill password of {}", offer.host_name)),
+                        .child(trf!("Fill password of {host}", host = offer.host_name)),
                 )
                 .children(shortcut.map(|keys| {
                     div()
@@ -859,7 +1001,8 @@ impl TerminalView {
                 if let (Some(sel), Some(range)) = (self.selection.as_mut(), snap.selection) {
                     sel.range = Some(range);
                 }
-                if Preferences::is_suggestions_enabled(cx) {
+                // A picked suggestion rewrites the line, which would differ per terminal.
+                if Preferences::is_suggestions_enabled(cx) && !self.is_typing_shared {
                     self.suggestions.on_snapshot(&snap);
                 } else {
                     self.suggestions.reset();
@@ -934,6 +1077,7 @@ impl TerminalView {
         // the new line (e.g. "git ") still has matches.
         self.suggestions.note_user_edit();
         cx.notify();
+        self.share(Typed::Text(text.to_string()), cx);
         self.send_input(text.as_bytes().to_vec(), cx);
     }
 
@@ -1112,12 +1256,7 @@ impl TerminalView {
 
         cx.spawn(async move |this, cx| {
             if let Some(text) = shell.extract_selection_text().await {
-                this.update(cx, |view, cx| {
-                    let line_count = text.lines().count();
-                    cx.write_to_clipboard(ClipboardItem::new_string(text));
-                    view.show_copied_hint(line_count, cx);
-                })
-                .ok();
+                this.update(cx, |view, cx| view.copy_text(text, cx)).ok();
             }
         })
         .detach();
@@ -1155,6 +1294,7 @@ impl TerminalView {
         // so it does not sit on top of the shell's completion list.
         self.suggestions.dismiss_for_line();
         cx.notify();
+        self.share(Typed::tab(false), cx);
         self.send_input(b"\t".to_vec(), cx);
     }
 
@@ -1181,6 +1321,7 @@ impl TerminalView {
         }
         self.suggestions.dismiss_for_line();
         cx.notify();
+        self.share(Typed::tab(true), cx);
         self.send_input(b"\x1b[Z".to_vec(), cx);
     }
 
@@ -1191,12 +1332,7 @@ impl TerminalView {
         if !self.is_terminal_focused(window) {
             return;
         }
-        let is_bracketed = self
-            .last_snapshot
-            .as_ref()
-            .is_some_and(|snap| snap.bracketed_paste);
         self.note_sudo_input(cx);
-        let shell = self.shell.clone();
         // On X11/Wayland the clipboard lives in the app that owns it, so a
         // synchronous read stalls the frame until that app answers.
         let clipboard = cx.read_from_clipboard_async();
@@ -1215,34 +1351,28 @@ impl TerminalView {
                 this.update(cx, |view, cx| view.paste_image(&item, cx)).ok();
                 return;
             };
-            if is_bracketed || !runs_several_lines(&text) {
-                shell.send_input(paste_bytes(&text, is_bracketed)).await;
-                return;
-            }
-            // Without bracketed paste every line runs as it arrives.
-            cx.update(|window, cx| {
-                let question = Question {
-                    title: "Paste several lines?".into(),
-                    message: format!(
-                        "The shell will run each of the {} lines as a command.",
-                        text.trim_end_matches(['\r', '\n']).lines().count()
-                    )
-                    .into(),
-                    preview: Some(paste_preview(&text).into()),
-                    confirm_label: "Paste".into(),
-                    is_danger: false,
-                };
-                confirm_dialog::ask(question, window, cx, move |_, cx| {
-                    let shell = shell.clone();
-                    let bytes = paste_bytes(&text, false);
-                    cx.background_executor()
-                        .spawn(async move { shell.send_input(bytes).await })
-                        .detach();
-                });
-            })
-            .ok();
+            this.update_in(cx, |view, window, cx| view.paste(text, window, cx))
+                .ok();
         })
         .detach();
+    }
+
+    fn paste(&mut self, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let paste = Typed::Paste(text.clone());
+        if self.is_typing_shared && !self.shell.is_at_password_prompt() {
+            cx.emit(TerminalEvent::Typed(paste));
+            return;
+        }
+        if !self.runs_pasted_lines(&text) {
+            self.receive_typed(&paste, cx);
+            return;
+        }
+        // Without bracketed paste every line runs as it arrives.
+        let view = cx.weak_entity();
+        confirm_dialog::ask(paste_question(&text, 1, 1), window, cx, move |_, cx| {
+            view.update(cx, |view, cx| view.receive_typed(&paste, cx))
+                .ok();
+        });
     }
 
     /// The clipboard holds no text. A shell on the server gets an image
@@ -1269,9 +1399,14 @@ impl TerminalView {
             cx.emit(TerminalEvent::FilesDropped(paths));
             return;
         }
+        let quote = if cfg!(windows) {
+            powershell_quote
+        } else {
+            shell_quote
+        };
         let typed: Vec<String> = paths
             .iter()
-            .map(|path| shell_quote(&path.to_string_lossy()))
+            .map(|path| quote(&path.to_string_lossy()))
             .collect();
         self.type_paths(&typed, cx);
     }
@@ -1388,6 +1523,7 @@ impl TerminalView {
             // until the next one replaces it.
             self.selection = None;
             cx.stop_propagation();
+            self.share(Typed::Key(event.keystroke.clone()), cx);
             self.send_input(bytes, cx);
         }
         // A key with no bytes is left to the OS text input, which calls
@@ -1463,6 +1599,7 @@ impl TerminalView {
         if event.button == MouseButton::Right {
             self.context_menu = Some(event.position);
             self.context_menu_link = self.link_at_position(event.position).map(|link| link.url);
+            self.find_menu_command(abs_point.line, cx);
             cx.notify();
             cx.stop_propagation();
             return;
@@ -1673,9 +1810,11 @@ impl Render for TerminalView {
             self.has_auto_focused = true;
             self.watch_focus(window, cx);
             let fh = self.focus_handle.clone();
-            cx.on_next_frame(window, move |_, window, cx| {
-                window.focus(&fh, cx);
-            });
+            if !self.is_in_grid {
+                cx.on_next_frame(window, move |_, window, cx| {
+                    window.focus(&fh, cx);
+                });
+            }
         }
 
         // The suggestions popup is anchored to the cursor of the current
@@ -1728,6 +1867,8 @@ impl Render for TerminalView {
             .on_action(cx.listener(Self::on_scroll_page_down))
             .on_action(cx.listener(Self::on_scroll_to_top))
             .on_action(cx.listener(Self::on_scroll_to_bottom))
+            .on_action(cx.listener(Self::on_previous_command))
+            .on_action(cx.listener(Self::on_next_command))
             .on_action(cx.listener(Self::on_toggle_search))
             .on_action(cx.listener(Self::on_fill_password))
             .on_key_down(cx.listener(Self::on_key_down))
@@ -1798,13 +1939,22 @@ fn image_in(item: &gpui::ClipboardItem) -> Option<&gpui::Image> {
     })
 }
 
+/// The menu item for the output of a command, `None` when it printed nothing.
+fn copy_output_label(command: &CommandInfo) -> Option<String> {
+    command.output?;
+    Some(match command.exit {
+        CommandExit::Failed(code) => trf!("Copy command output (exit code {code})", code = code),
+        CommandExit::Ok | CommandExit::Unknown => tr("Copy command output").to_string(),
+    })
+}
+
 /// Text of the note shown after a copy. Only a copy of several lines names
 /// its size: that is when the user cannot see at a glance what was taken.
 fn copied_hint_text(line_count: usize) -> String {
     if line_count < 2 {
-        return "Copied".to_string();
+        return tr("Copied").to_string();
     }
-    format!("Copied {line_count} lines")
+    trn!(line_count, "Copied {count} lines", "Copied {count} lines")
 }
 
 /// A paste that would run more than one command: a line break before the end.
@@ -1813,7 +1963,7 @@ fn runs_several_lines(text: &str) -> bool {
 }
 
 /// The first lines of a paste, for the question before it runs.
-fn paste_preview(text: &str) -> String {
+pub(crate) fn paste_preview(text: &str) -> String {
     const LINES: usize = 6;
     const WIDTH: usize = 80;
     let lines: Vec<&str> = text.trim_end_matches(['\r', '\n']).lines().collect();
@@ -1826,7 +1976,11 @@ fn paste_preview(text: &str) -> String {
         })
         .collect();
     if lines.len() > LINES {
-        preview.push(format!("\u{2026} {} more lines", lines.len() - LINES));
+        preview.push(trn!(
+            lines.len() - LINES,
+            "\u{2026} {count} more lines",
+            "\u{2026} {count} more lines"
+        ));
     }
     preview.join("\n")
 }
@@ -1841,6 +1995,44 @@ pub(crate) fn shell_quote(path: &str) -> String {
         return path.to_string();
     }
     format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// A Windows path as one word for PowerShell, and for cmd too when it can be.
+fn powershell_quote(path: &str) -> String {
+    let is_plain = !path.is_empty()
+        && path
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || r"\/._-+:~".contains(c));
+    if is_plain {
+        return path.to_string();
+    }
+    // PowerShell takes the curly quotes for quotes too, and `$` and "`" work inside of "".
+    let is_literal_in_double_quotes =
+        !path.contains(['$', '`', '"', '\u{201c}', '\u{201d}', '\u{201e}']);
+    if is_literal_in_double_quotes {
+        return format!("\"{path}\"");
+    }
+    let is_single_quote = |c: char| matches!(c, '\'' | '\u{2018}'..='\u{201b}');
+    let mut quoted = String::from("'");
+    for c in path.chars() {
+        if is_single_quote(c) {
+            quoted.push(c);
+        }
+        quoted.push(c);
+    }
+    quoted.push('\'');
+    quoted
+}
+
+/// Windows names a console after its program: `C:\...\pwsh.exe` becomes `pwsh`.
+fn short_program_title(title: &str) -> &str {
+    let has_drive = title.get(1..3) == Some(":\\");
+    let name = title.rsplit('\\').next().unwrap_or(title);
+    let is_program = name.to_ascii_lowercase().ends_with(".exe");
+    match has_drive && is_program {
+        true => &name[..name.len() - ".exe".len()],
+        false => title,
+    }
 }
 
 /// Turn clipboard text into the bytes to send for a paste.
@@ -1869,8 +2061,9 @@ fn paste_bytes(text: &str, is_bracketed: bool) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::{
-        copied_hint_text, follow_sudo_prompt, paste_bytes, paste_preview, runs_several_lines,
-        shell_quote, take_whole_lines, FocusReport, SudoOffer,
+        copied_hint_text, copy_output_label, follow_sudo_prompt, paste_bytes, paste_preview,
+        powershell_quote, runs_several_lines, shell_quote, short_program_title, take_whole_lines,
+        FocusReport, SudoOffer,
     };
     use flint_core::term_emulator::TermEmulator;
 
@@ -1921,6 +2114,34 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_path_is_one_word_and_nothing_in_it_runs() {
+        assert_eq!(powershell_quote(r"C:\Users\me\a.txt"), r"C:\Users\me\a.txt");
+        assert_eq!(powershell_quote(r"C:\My Files\a"), r#""C:\My Files\a""#);
+        assert_eq!(powershell_quote(r"C:\a&calc"), r#""C:\a&calc""#);
+        assert_eq!(powershell_quote(r"C:\it's"), r#""C:\it's""#);
+        assert_eq!(powershell_quote(r"C:\$(calc)"), r"'C:\$(calc)'");
+        assert_eq!(powershell_quote(r"C:\it's $x"), r"'C:\it''s $x'");
+        assert_eq!(
+            powershell_quote("C:\\a\u{201d};calc"),
+            "'C:\\a\u{201d};calc'"
+        );
+        assert_eq!(
+            powershell_quote("$\u{2019};calc"),
+            "'$\u{2019}\u{2019};calc'"
+        );
+    }
+
+    #[test]
+    fn a_console_named_after_its_program_shows_the_name_only() {
+        let title = r"C:\Program Files\PowerShell\7\pwsh.exe";
+        assert_eq!(short_program_title(title), "pwsh");
+        assert_eq!(short_program_title(r"C:\WINDOWS\CMD.EXE"), "CMD");
+        for other in ["vim a.exe", "~/src", r"C:\Users\me", "é.exe", ""] {
+            assert_eq!(short_program_title(other), other);
+        }
+    }
+
+    #[test]
     fn focus_is_reported_once_per_change_of_the_terminal_or_the_window() {
         let mut report = FocusReport::default();
         assert_eq!(report.update(true), None, "never had it");
@@ -1968,6 +2189,26 @@ mod tests {
         assert_eq!(shell_quote("/Users/me/notes.txt"), "/Users/me/notes.txt");
         assert_eq!(shell_quote("/tmp/My File.txt"), "'/tmp/My File.txt'");
         assert_eq!(shell_quote("/tmp/it's"), "'/tmp/it'\\''s'");
+    }
+
+    #[test]
+    fn the_output_item_needs_a_command_with_output_and_names_a_failure() {
+        let mut emulator = TermEmulator::new(10, 20);
+        emulator.advance(b"motd\r\n\x1b]133;A\x07$ \x1b]133;B\x07a\r\n\x1b]133;C\x07x\r\n");
+        emulator.advance(b"\x1b]133;D;2\x07\x1b]133;A\x07$ \x1b]133;B\x07b\r\n\x1b]133;C\x07");
+        emulator.advance(b"\x1b]133;D;1\x07\x1b]133;A\x07$ \x1b]133;B\x07c\r\n\x1b]133;C\x07y");
+        let label = |line| {
+            emulator
+                .command_at(line)
+                .and_then(|command| copy_output_label(&command))
+        };
+        let failed = Some("Copy command output (exit code 2)".to_string());
+        assert_eq!(label(0), None);
+        assert_eq!(label(1), failed);
+        assert_eq!(label(2), failed);
+        assert_eq!(label(3), None);
+        // Still running, clicked below its output.
+        assert_eq!(label(9), Some("Copy command output".to_string()));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 //! Host import from external sources: `~/.ssh/config` (OpenSSH), PuTTY's
-//! registry sessions (Windows), and `termius-export` JSON files. Discovery
-//! only: turning [`ImportedHost`]s into vault entries is the import dialog's
+//! registry sessions (Windows), and `termius-export` JSON files. The files of
+//! other programs are read in [`crate::import_files`]. Discovery only: turning [`ImportedHost`]s into vault entries is the import dialog's
 //! job.
 
 use std::collections::{HashMap, HashSet};
@@ -8,9 +8,14 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use uuid::Uuid;
+
+use crate::connection::ForwardKind;
+use crate::i18n::tr;
 use crate::ssh_target::split_hop_address;
 use crate::vault::backup::Backup;
-use crate::vault::{AuthMethod, ServerEntry};
+use crate::vault::{AuthMethod, PortForward, ServerEntry, MAX_JUMP_HOSTS};
+use crate::{key, trf};
 
 /// How deep `Include` directives may nest before we stop following them.
 /// Real configs use one level; the cap only guards against include cycles.
@@ -29,23 +34,37 @@ pub enum ImportSource {
     Termius,
     /// A file of flint's own "Export to a file".
     Backup,
+    Csv,
+    MobaXterm,
+    Xshell,
+    SecureCrt,
 }
 
 impl ImportSource {
     pub fn display_label(&self) -> &'static str {
         match self {
-            ImportSource::SshConfig => "ssh config",
+            ImportSource::SshConfig => key!("ssh config"),
             ImportSource::Putty => "PuTTY",
             ImportSource::Termius => "Termius",
-            ImportSource::Backup => "flint backup",
+            ImportSource::Backup => key!("flint backup"),
+            ImportSource::Csv => "CSV",
+            ImportSource::MobaXterm => "MobaXterm",
+            ImportSource::Xshell => "Xshell",
+            ImportSource::SecureCrt => "SecureCRT",
         }
+    }
+
+    /// Did the user pick it, or is it Termius read from this computer, which is shown the same?
+    pub fn is_other_program_file(self) -> bool {
+        use ImportSource::{Csv, MobaXterm, SecureCrt, Termius, Xshell};
+        matches!(self, Termius | Csv | MobaXterm | Xshell | SecureCrt)
     }
 }
 
 /// One bastion named by a `ProxyJump`, resolved against the same config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JumpTarget {
-    /// The name as written: an alias from this config, or a literal address.
+    /// The label of the row that is this bastion.
     pub name: String,
     /// What the name resolves to: the alias's `HostName` when the config
     /// gives one, otherwise the name itself.
@@ -57,16 +76,11 @@ pub struct JumpTarget {
 /// A host's `ProxyJump`, as far as the vault can represent it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportedJump {
-    Single(JumpTarget),
-    /// `ProxyJump a,b`. A vault entry holds one link, and chaining it would
-    /// rewrite the bastions' own routes (`b` is only reached through `a` for
-    /// *this* host). Carries the value as written so the dialog can say what
-    /// it skipped instead of importing a different route.
-    MultiHop(String),
-    /// The hop is not `[user@]host[:port]`: a port that is not a number, an
-    /// unclosed bracket. Kept as written for the same reason: dropping it
-    /// would import the host as a direct connection with nothing said.
-    Malformed(String),
+    /// Never empty. In the order they are connected to: the host itself is reached from the last.
+    Route(Vec<JumpTarget>),
+    /// Why there is no route. Dropping it would import the host as a direct
+    /// connection with nothing said.
+    Unusable(&'static str),
 }
 
 #[derive(Clone)]
@@ -104,13 +118,20 @@ pub struct ImportedHost {
     pub forward_agent: bool,
     /// `ProxyCommand` from the ssh config, tokens as written.
     pub proxy_command: Option<String>,
+    /// `RemoteCommand` from the ssh config: typed into the shell on connect.
+    pub remote_command: Option<String>,
+    pub forwards: Vec<PortForward>,
+    /// What the user wrote about the host (CSV).
+    pub notes: Option<String>,
+    /// What of this host is not imported, or not as it was. Short, for its row.
+    pub warnings: Vec<String>,
     pub source: ImportSource,
 }
 
 impl ImportedHost {
     /// A host with only the universally available fields filled in; the
     /// Termius-specific extras default to empty.
-    fn new(
+    pub(crate) fn new(
         label: String,
         host: String,
         port: u16,
@@ -136,6 +157,10 @@ impl ImportedHost {
             jump: None,
             forward_agent: false,
             proxy_command: None,
+            remote_command: None,
+            forwards: Vec::new(),
+            notes: None,
+            warnings: Vec::new(),
             source,
         }
     }
@@ -164,12 +189,12 @@ pub fn backup_host(backup: &Backup, entry: &ServerEntry) -> ImportedHost {
         }),
         jump: entry.jump_host.and_then(|id| {
             let jump = backup.entries.iter().find(|host| host.id == id)?;
-            Some(ImportedJump::Single(JumpTarget {
+            Some(ImportedJump::Route(vec![JumpTarget {
                 name: jump.label.clone(),
                 host: jump.host.clone(),
                 port: jump.port,
                 username: Some(jump.username.clone()),
-            }))
+            }]))
         }),
         proxy_command: entry.proxy_command.clone(),
         ..ImportedHost::new(
@@ -205,6 +230,11 @@ impl std::fmt::Debug for ImportedHost {
             .field("jump", &self.jump)
             .field("forward_agent", &self.forward_agent)
             .field("proxy_command", &self.proxy_command)
+            .field("remote_command", &self.remote_command)
+            .field("forwards", &self.forwards.len())
+            // People keep passwords in the notes.
+            .field("notes", &redacted(&self.notes))
+            .field("warnings", &self.warnings)
             .field("source", &self.source)
             .finish()
     }
@@ -245,25 +275,45 @@ pub fn scan_ssh_config() -> Vec<ImportedHost> {
     parse_ssh_config(&text, &dir)
 }
 
-/// One `Host` block: its patterns and the options seen inside it, in order.
+/// One `Host` or `Match` block and the options seen inside it, in order.
 #[derive(Clone)]
 struct Block {
-    patterns: Vec<String>,
+    condition: Condition,
     options: Vec<(String, String)>,
+}
+
+#[derive(Clone)]
+enum Condition {
+    Host(Vec<String>),
+    /// All of them must hold; none is `Match all`.
+    Match(Vec<MatchTerm>),
+    /// A `Match` that cannot be decided here, such as `exec` or `user`. It
+    /// soaks up its options so they don't leak into neighbors.
+    Never,
+}
+
+/// `host` or `originalhost` of a `Match` line.
+#[derive(Clone)]
+struct MatchTerm {
+    /// The alias as typed, and not the `HostName` found so far.
+    is_original: bool,
+    is_negated: bool,
+    patterns: Vec<String>,
 }
 
 /// Parse ssh config text into importable hosts. Every concrete (non-wildcard)
 /// `Host` alias becomes a candidate; its options are resolved with OpenSSH's
 /// "first obtained value wins" rule across all blocks whose patterns match the
-/// alias, so `Host *` defaults and `Host dev-*` group settings apply.
+/// alias, so `Host *` defaults and `Host dev-*` group settings apply. Jump
+/// hosts that are no alias of their own come after them.
 ///
 /// A host that names no `IdentityFile` gets the first default key found in
 /// `base_dir`, because that is what `ssh` would offer for it.
-fn parse_ssh_config(text: &str, base_dir: &Path) -> Vec<ImportedHost> {
+pub(crate) fn parse_ssh_config(text: &str, base_dir: &Path) -> Vec<ImportedHost> {
     // Options above the first `Host` line apply to every host. This block has
     // to stay first: the first value obtained wins, and those come first.
     let mut blocks = vec![Block {
-        patterns: vec!["*".to_string()],
+        condition: Condition::Match(Vec::new()),
         options: Vec::new(),
     }];
     collect_blocks(text, base_dir, 0, &mut blocks);
@@ -272,45 +322,117 @@ fn parse_ssh_config(text: &str, base_dir: &Path) -> Vec<ImportedHost> {
     let mut seen = HashSet::new();
     let mut hosts = Vec::new();
     for block in &blocks {
-        for alias in &block.patterns {
+        let Condition::Host(patterns) = &block.condition else {
+            continue;
+        };
+        for alias in patterns {
             if alias.contains('*') || alias.contains('?') || alias.starts_with('!') {
                 continue;
             }
             if !seen.insert(alias.clone()) {
                 continue; // first definition wins, like OpenSSH
             }
-
-            let options = resolve_options(&blocks, alias);
-            let jump = options
-                .proxy_jump
-                .as_deref()
-                .and_then(|value| parse_proxy_jump(value, &blocks));
-
-            let host = resolved_hostname(&options, alias);
-            let is_default_identity = options.identity.is_none() && default_identity.is_some();
-            let identity_file = match options.identity {
-                Some(path) => Some(expand_path(&path)),
-                None => default_identity.clone(),
-            };
-            hosts.push(ImportedHost {
-                identity_file,
-                is_default_identity,
-                jump,
-                forward_agent: options.forward_agent.unwrap_or(false),
-                proxy_command: options
-                    .proxy_command
-                    .filter(|command| !command.eq_ignore_ascii_case("none")),
-                ..ImportedHost::new(
-                    alias.clone(),
-                    host,
-                    options.port.unwrap_or(22),
-                    options.user,
-                    ImportSource::SshConfig,
-                )
-            });
+            hosts.push(ssh_config_host(&blocks, alias, default_identity.as_deref()));
         }
     }
+    add_jump_rows(&blocks, default_identity.as_deref(), &mut hosts);
     hosts
+}
+
+fn ssh_config_host(blocks: &[Block], alias: &str, default_identity: Option<&Path>) -> ImportedHost {
+    let options = resolve_options(blocks, alias);
+    let (forwards, warnings) = parse_forwards(&options.forwards);
+    ImportedHost {
+        is_default_identity: options.identity.is_none() && default_identity.is_some(),
+        jump: jump_of(alias, blocks),
+        forward_agent: options.forward_agent.unwrap_or(false),
+        remote_command: options
+            .remote_command
+            .as_deref()
+            .filter(|command| !command.eq_ignore_ascii_case("none"))
+            .map(|command| expand_command(command, &options, alias)),
+        forwards,
+        warnings,
+        host: resolved_hostname(&options, alias),
+        identity_file: match options.identity {
+            Some(path) => Some(expand_path(&path)),
+            None => default_identity.map(Path::to_path_buf),
+        },
+        proxy_command: options
+            .proxy_command
+            .filter(|command| !command.eq_ignore_ascii_case("none")),
+        ..ImportedHost::new(
+            alias.to_string(),
+            String::new(),
+            options.port.unwrap_or(22),
+            options.user,
+            ImportSource::SshConfig,
+        )
+    }
+}
+
+/// Makes a row for every jump host that has none yet, and names each hop after its row. An
+/// alias that is reached another way by itself, or with another login, gets a second row: its
+/// own route must stay as the config has it.
+fn add_jump_rows(blocks: &[Block], default_identity: Option<&Path>, hosts: &mut Vec<ImportedHost>) {
+    // Rows added below have the routes they need already.
+    for index in 0..hosts.len() {
+        let Some(ImportedJump::Route(mut route)) = hosts[index].jump.clone() else {
+            continue;
+        };
+        for at in 0..route.len() {
+            let (before, rest) = route.split_at_mut(at);
+            let hop = &mut rest[0];
+            let alias = hop.name.clone();
+            hop.name = free_hop_name(hosts, hop, before);
+            if hosts.iter().any(|row| row.label == hop.name) {
+                continue;
+            }
+            let jump = (!before.is_empty()).then(|| ImportedJump::Route(before.to_vec()));
+            hosts.push(ImportedHost {
+                label: hop.name.clone(),
+                port: hop.port,
+                username: hop.username.clone(),
+                jump,
+                ..ssh_config_host(blocks, &alias, default_identity)
+            });
+        }
+        hosts[index].jump = Some(ImportedJump::Route(route));
+    }
+}
+
+/// The label of the row that is this hop, or one that no row has yet: `gate`,
+/// `ops@gate:22` for another login or `gate via outer` for another way.
+fn free_hop_name(hosts: &[ImportedHost], hop: &JumpTarget, before: &[JumpTarget]) -> String {
+    let is_same_login = |row: &ImportedHost| {
+        row.host == hop.host && row.port == hop.port && row.username == hop.username
+    };
+    let is_same_way = |row: &ImportedHost| match &row.jump {
+        Some(ImportedJump::Route(route)) => is_same_route(route, before),
+        _ => before.is_empty(),
+    };
+    let row_named = |name: &str| hosts.iter().find(|row| row.label == name);
+    let mut name = hop.name.clone();
+    if row_named(&name).is_some_and(|row| !is_same_login(row)) {
+        let user = hop.username.as_ref().map(|user| format!("{user}@"));
+        name = format!("{}{name}:{}", user.unwrap_or_default(), hop.port);
+    }
+    if row_named(&name).is_some_and(|row| !is_same_way(row)) {
+        let via: Vec<&str> = before.iter().map(|hop| hop.name.as_str()).collect();
+        name = match via.as_slice() {
+            [] => format!("{name} direct"),
+            via => format!("{name} via {}", via.join(", ")),
+        };
+    }
+    name
+}
+
+fn is_same_route(a: &[JumpTarget], b: &[JumpTarget]) -> bool {
+    let places = |route: &[JumpTarget]| -> Vec<(String, u16, Option<String>)> {
+        let place = |hop: &JumpTarget| (hop.host.clone(), hop.port, hop.username.clone());
+        route.iter().map(place).collect()
+    };
+    places(a) == places(b)
 }
 
 /// The first default key file that exists in `ssh_dir`.
@@ -323,6 +445,7 @@ fn find_default_identity(ssh_dir: &Path) -> Option<PathBuf> {
 
 /// The options that survive for one alias, applying OpenSSH's "first obtained
 /// value wins" rule across every block whose patterns match it.
+#[derive(Default)]
 struct HostOptions {
     hostname: Option<String>,
     user: Option<String>,
@@ -331,20 +454,16 @@ struct HostOptions {
     proxy_jump: Option<String>,
     forward_agent: Option<bool>,
     proxy_command: Option<String>,
+    remote_command: Option<String>,
+    /// Unlike the others they add up: every `LocalForward` and its kin that applies.
+    forwards: Vec<(ForwardKind, String)>,
 }
 
 fn resolve_options(blocks: &[Block], alias: &str) -> HostOptions {
-    let mut out = HostOptions {
-        hostname: None,
-        user: None,
-        port: None,
-        identity: None,
-        proxy_jump: None,
-        forward_agent: None,
-        proxy_command: None,
-    };
+    let mut out = HostOptions::default();
     for block in blocks {
-        if !block_matches(block, alias) {
+        // `Match host` looks at the HostName found so far, as OpenSSH does.
+        if !block_matches(block, alias, &resolved_hostname(&out, alias)) {
             continue;
         }
         for (key, value) in &block.options {
@@ -360,11 +479,17 @@ fn resolve_options(blocks: &[Block], alias: &str) -> HostOptions {
                 "proxycommand" if out.proxy_command.is_none() => {
                     out.proxy_command = Some(value.clone())
                 }
+                "remotecommand" if out.remote_command.is_none() => {
+                    out.remote_command = Some(value.clone())
+                }
                 // A socket path or variable names another agent than the one
                 // flint forwards, so only a plain yes turns it on.
                 "forwardagent" if out.forward_agent.is_none() => {
                     out.forward_agent = Some(value.eq_ignore_ascii_case("yes"))
                 }
+                "localforward" => out.forwards.push((ForwardKind::Local, value.clone())),
+                "remoteforward" => out.forwards.push((ForwardKind::Remote, value.clone())),
+                "dynamicforward" => out.forwards.push((ForwardKind::Dynamic, value.clone())),
                 _ => {}
             }
         }
@@ -380,36 +505,182 @@ fn resolved_hostname(options: &HostOptions, alias: &str) -> String {
     }
 }
 
-/// Read a `ProxyJump` value. The named hop is resolved through the same
-/// config, so an alias covered only by a wildcard block (`Host dev-*`) still
-/// yields its real address, and a hop defined further down the file resolves
-/// too, because every block is collected before any of this runs. Only an
-/// explicit `none` returns `None`: anything else the vault cannot represent is
-/// kept so the import dialog can report it.
-fn parse_proxy_jump(value: &str, blocks: &[Block]) -> Option<ImportedJump> {
-    let value = value.trim();
-    if value.eq_ignore_ascii_case("none") {
-        return None;
+/// `%h`, `%n`, `%p` and `%r` of a `RemoteCommand`. The others are about this computer.
+fn expand_command(command: &str, options: &HostOptions, alias: &str) -> String {
+    let mut expanded = String::with_capacity(command.len());
+    let mut rest = command;
+    while let Some(at) = rest.find('%') {
+        expanded.push_str(&rest[..at]);
+        let token = rest[at + 1..].chars().next();
+        let value = match token {
+            Some('%') => Some("%".to_string()),
+            Some('h') => Some(resolved_hostname(options, alias)),
+            Some('n') => Some(alias.to_string()),
+            Some('p') => Some(options.port.unwrap_or(22).to_string()),
+            Some('r') => options.user.clone(),
+            _ => None,
+        };
+        expanded.push_str(value.as_deref().unwrap_or("%"));
+        // Every token with a value is one byte long.
+        rest = &rest[at + 1 + usize::from(value.is_some())..];
     }
-    let hops: Vec<&str> = value
-        .split(',')
-        .map(str::trim)
-        .filter(|h| !h.is_empty())
-        .collect();
-    if hops.len() > 1 {
-        return Some(ImportedJump::MultiHop(value.to_string()));
-    }
+    expanded + rest
+}
 
-    let Some((user, name, port)) = hops.first().and_then(|hop| split_hop_address(hop)) else {
-        return Some(ImportedJump::Malformed(value.to_string()));
+/// The jump hosts of `alias`, each resolved through the same config, so an
+/// alias covered only by a wildcard block (`Host dev-*`) still yields its real
+/// address, and one defined further down the file resolves too.
+fn jump_of(alias: &str, blocks: &[Block]) -> Option<ImportedJump> {
+    let options = resolve_options(blocks, alias);
+    let target = JumpTarget {
+        name: alias.to_string(),
+        host: resolved_hostname(&options, alias),
+        port: options.port.unwrap_or(22),
+        username: None,
     };
+    match jump_route(&target, blocks, 0) {
+        Ok(route) if route.is_empty() => None,
+        Ok(route) if route.len() > MAX_JUMP_HOSTS => {
+            Some(ImportedJump::Unusable(key!("too many jump hosts")))
+        }
+        Ok(route) => Some(ImportedJump::Route(route)),
+        Err(problem) => Some(ImportedJump::Unusable(problem)),
+    }
+}
+
+/// Everything between here and `target`. As in OpenSSH only the first hop of a list goes by
+/// its own `ProxyJump`: the ones after it are reached through the hop before them.
+fn jump_route(
+    target: &JumpTarget,
+    blocks: &[Block],
+    depth: usize,
+) -> Result<Vec<JumpTarget>, &'static str> {
+    // A loop never ends, and the vault takes no longer chain either.
+    if depth > MAX_JUMP_HOSTS {
+        return Err(key!("jump hosts too deep or in a loop"));
+    }
+    let value = resolve_options(blocks, &target.name).proxy_jump;
+    let value = value.as_deref().map(str::trim).unwrap_or("none");
+    if value.eq_ignore_ascii_case("none") {
+        return Ok(Vec::new());
+    }
+    let hops = value.split(',').map(str::trim).filter(|h| !h.is_empty());
+    let hops: Option<Vec<JumpTarget>> = hops.map(|hop| jump_target(hop, blocks)).collect();
+    let mut hops = hops
+        .filter(|hops| !hops.is_empty())
+        .ok_or(key!("jump not understood"))?;
+    // `Host *` with a `ProxyJump gate` is about gate as well, and means all the others.
+    let is_target =
+        |hop: &JumpTarget| hop.port == target.port && hop.host.eq_ignore_ascii_case(&target.host);
+    if let Some(at) = hops.iter().position(is_target) {
+        hops.truncate(at);
+    }
+    if hops.is_empty() {
+        return Ok(hops);
+    }
+    let mut route = jump_route(&hops[0], blocks, depth + 1)?;
+    route.extend(hops);
+    Ok(route)
+}
+
+fn jump_target(hop: &str, blocks: &[Block]) -> Option<JumpTarget> {
+    let hop = hop.strip_prefix("ssh://").unwrap_or(hop);
+    let (user, name, port) = split_hop_address(hop)?;
     let options = resolve_options(blocks, &name);
-    Some(ImportedJump::Single(JumpTarget {
+    Some(JumpTarget {
         host: resolved_hostname(&options, &name),
         port: port.filter(|p| *p != 0).or(options.port).unwrap_or(22),
         username: user.or(options.user),
         name,
-    }))
+    })
+}
+
+/// The forwards that can be saved, and a line for each one that cannot.
+fn parse_forwards(lines: &[(ForwardKind, String)]) -> (Vec<PortForward>, Vec<String>) {
+    let mut forwards: Vec<PortForward> = Vec::new();
+    let mut skipped = Vec::new();
+    for (kind, value) in lines {
+        match parse_forward(*kind, value) {
+            Ok(forward) => {
+                let is_same = |known: &PortForward| {
+                    let route = |forward: &PortForward| forward.spec().route_label();
+                    route(known) == route(&forward)
+                };
+                if !forwards.iter().any(is_same) {
+                    forwards.push(forward);
+                }
+            }
+            Err(reason) => skipped.push(trf!(
+                "forward skipped ({reason}): {value}",
+                reason = tr(reason),
+                value = value
+            )),
+        }
+    }
+    (forwards, skipped)
+}
+
+/// `[bind_address:]port host:port`, or the first half alone for `DynamicForward`.
+fn parse_forward(kind: ForwardKind, value: &str) -> Result<PortForward, &'static str> {
+    const UNKNOWN: &str = key!("not understood");
+    let words = split_words(value);
+    let (listen, target) = match (kind, words.as_slice()) {
+        (ForwardKind::Dynamic, [listen]) => (listen, None),
+        (ForwardKind::Remote, [_]) => return Err(key!("SOCKS on the server")),
+        (ForwardKind::Local | ForwardKind::Remote, [listen, target]) => (listen, Some(target)),
+        _ => return Err(UNKNOWN),
+    };
+    let is_socket = |place: &str| place.starts_with(['/', '~', '.', '%', '$']);
+    if is_socket(listen) || target.is_some_and(|target| is_socket(target)) {
+        return Err(key!("Unix socket"));
+    }
+
+    let (bind_address, bind_port) = split_place(listen).ok_or(UNKNOWN)?;
+    let bind_address = match bind_address {
+        // The defaults of the host form.
+        None | Some("localhost") if kind == ForwardKind::Remote => "localhost",
+        None | Some("localhost") => "127.0.0.1",
+        Some("" | "*") => "0.0.0.0",
+        Some(address) => address,
+    };
+    // The server picks the port for a 0. Here nobody would learn which one it is.
+    if bind_port == 0 && kind != ForwardKind::Remote {
+        return Err(UNKNOWN);
+    }
+    let (target_host, target_port) = match target {
+        None => (String::new(), 0),
+        Some(target) => match split_place(target).ok_or(UNKNOWN)? {
+            (Some(host), port) if !host.is_empty() && port != 0 => (host.to_string(), port),
+            _ => return Err(UNKNOWN),
+        },
+    };
+    let name = match kind {
+        ForwardKind::Dynamic => format!("SOCKS {bind_port}"),
+        _ => format!("{target_host}:{target_port}"),
+    };
+    Ok(PortForward {
+        id: Uuid::new_v4(),
+        name,
+        kind,
+        bind_address: bind_address.to_string(),
+        bind_port,
+        target_host,
+        target_port,
+        auto_start: false,
+    })
+}
+
+/// `host:port`, `host/port`, `[ipv6]:port` or a port alone.
+fn split_place(place: &str) -> Option<(Option<&str>, u16)> {
+    if let Some(rest) = place.strip_prefix('[') {
+        let (host, port) = rest.split_once(']')?;
+        return Some((Some(host), port.strip_prefix([':', '/'])?.parse().ok()?));
+    }
+    // With a slash the address may be a bare IPv6 one.
+    let Some((host, port)) = place.rsplit_once('/').or_else(|| place.split_once(':')) else {
+        return Some((None, place.parse().ok()?));
+    };
+    Some((Some(host), port.parse().ok()?))
 }
 
 /// Walk config lines, following `Include` directives, appending `Host` blocks.
@@ -426,20 +697,18 @@ fn collect_blocks(text: &str, base_dir: &Path, depth: u32, blocks: &mut Vec<Bloc
         match key.as_str() {
             "host" => {
                 blocks.push(Block {
-                    patterns: value.split_whitespace().map(unquote).collect(),
+                    condition: Condition::Host(value.split_whitespace().map(unquote).collect()),
                     options: Vec::new(),
                 });
             }
-            // `Match` conditions can't be evaluated offline; an empty-pattern
-            // block soaks up its options so they don't leak into neighbors.
             "match" => {
                 blocks.push(Block {
-                    patterns: Vec::new(),
+                    condition: parse_match(&value),
                     options: Vec::new(),
                 });
             }
             "include" if depth < MAX_INCLUDE_DEPTH => {
-                let patterns_before = blocks.last().map(|block| block.patterns.clone());
+                let condition_before = blocks.last().map(|block| block.condition.clone());
                 let count_before = blocks.len();
                 for part in value.split_whitespace() {
                     for path in resolve_include(&unquote(part), base_dir) {
@@ -451,9 +720,10 @@ fn collect_blocks(text: &str, base_dir: &Path, depth: u32, blocks: &mut Vec<Bloc
                 // A `Host` line inside the included file ends with that file.
                 // Reopen the block the `Include` sat in, so the options after
                 // it do not land in the included file's last block.
-                if let Some(patterns) = patterns_before.filter(|_| blocks.len() > count_before) {
+                let condition_before = condition_before.filter(|_| blocks.len() > count_before);
+                if let Some(condition) = condition_before {
                     blocks.push(Block {
-                        patterns,
+                        condition,
                         options: Vec::new(),
                     });
                 }
@@ -461,11 +731,11 @@ fn collect_blocks(text: &str, base_dir: &Path, depth: u32, blocks: &mut Vec<Bloc
             _ => {
                 // Never empty in practice: `parse_ssh_config` seeds the list
                 // with the global block.
-                // A command keeps its quotes: they are the shell's.
-                let value = if key == "proxycommand" {
-                    value
-                } else {
-                    unquote(&value)
+                // A command keeps its quotes: they are the shell's. A forward has two values.
+                let value = match key.as_str() {
+                    "proxycommand" | "remotecommand" => value,
+                    "localforward" | "remoteforward" | "dynamicforward" => value,
+                    _ => unquote(&value),
                 };
                 if let Some(block) = blocks.last_mut() {
                     block.options.push((key, value));
@@ -491,16 +761,82 @@ fn unquote(s: &str) -> String {
     s.trim().trim_matches('"').to_string()
 }
 
-/// Does this block apply to `alias`? Any negated pattern that matches vetoes
-/// the block; otherwise any positive match accepts it.
-fn block_matches(block: &Block, alias: &str) -> bool {
+/// The words of a line as OpenSSH cuts them: at spaces and at one `=`, quotes hold a word
+/// together, and a `#` starts a comment.
+fn split_words(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut rest = line.trim_start();
+    while !rest.is_empty() && !rest.starts_with('#') {
+        let (word, after) = match rest.strip_prefix('"') {
+            Some(quoted) => quoted.split_once('"').unwrap_or((quoted, "")),
+            None => {
+                let end = rest.find(|c: char| c == '=' || c.is_whitespace());
+                rest.split_at(end.unwrap_or(rest.len()))
+            }
+        };
+        words.push(word.to_string());
+        rest = after.trim_start();
+        rest = rest.strip_prefix('=').unwrap_or(rest).trim_start();
+    }
+    words
+}
+
+/// Only what the config alone can answer. `exec` would run a command, and the rest depends on
+/// the user, the network or how `ssh` was started.
+fn parse_match(value: &str) -> Condition {
+    let mut words = split_words(value).into_iter();
+    let mut terms = Vec::new();
+    let mut is_all = false;
+    while let Some(word) = words.next() {
+        let word = word.to_ascii_lowercase();
+        let subject = word.strip_prefix('!').unwrap_or(&word);
+        match subject {
+            "all" if word == "all" => is_all = true,
+            "host" | "originalhost" => {
+                let Some(patterns) = words.next() else {
+                    return Condition::Never;
+                };
+                terms.push(MatchTerm {
+                    is_original: subject == "originalhost",
+                    is_negated: word.starts_with('!'),
+                    // OpenSSH compares these without case.
+                    patterns: patterns
+                        .split(',')
+                        .map(|pattern| pattern.trim().to_lowercase())
+                        .collect(),
+                });
+            }
+            _ => return Condition::Never,
+        }
+    }
+    // `all` stands alone, and a `Match` with nothing after it is a mistake.
+    if is_all != terms.is_empty() {
+        return Condition::Never;
+    }
+    Condition::Match(terms)
+}
+
+/// Does this block apply to `alias`, which goes to `hostname` as far as is known?
+fn block_matches(block: &Block, alias: &str, hostname: &str) -> bool {
+    match &block.condition {
+        Condition::Never => false,
+        Condition::Host(patterns) => patterns_match(patterns, alias),
+        Condition::Match(terms) => terms.iter().all(|term| {
+            let name = if term.is_original { alias } else { hostname };
+            patterns_match(&term.patterns, &name.to_lowercase()) != term.is_negated
+        }),
+    }
+}
+
+/// Any negated pattern that matches is a veto; otherwise any positive match accepts.
+fn patterns_match(patterns: &[String], name: &str) -> bool {
     let mut positive = false;
-    for pattern in &block.patterns {
+    for pattern in patterns {
         if let Some(negated) = pattern.strip_prefix('!') {
-            if glob_match(negated, alias) {
+            if glob_match(negated, name) {
                 return false;
             }
-        } else if glob_match(pattern, alias) {
+        } else if glob_match(pattern, name) {
             positive = true;
         }
     }
@@ -729,31 +1065,35 @@ pub fn parse_termius_export(text: &str) -> Result<TermiusImport, String> {
     let text = text.trim_start_matches('\u{feff}');
     let export: TermiusExport = serde_json::from_str(text).map_err(termius_file_error)?;
     if export.format != "termius-export" {
-        return Err(format!(
-            "unexpected format \"{}\", expected a termius-export file",
-            export.format
+        return Err(trf!(
+            "unexpected format \"{format}\", expected a termius-export file",
+            format = export.format
         ));
     }
     if export.version != 1 {
-        return Err(format!(
-            "unsupported termius-export version {}",
-            export.version
+        return Err(trf!(
+            "unsupported termius-export version {version}",
+            version = export.version
         ));
     }
 
     let mut skipped = Vec::new();
     let group_records: Vec<TermiusGroup> =
-        termius_records("group", export.groups, "", &mut skipped);
-    let tag_records: Vec<TermiusTag> = termius_records("tag", export.tags, "", &mut skipped);
+        termius_records(key!("group {name} ({error})"), export.groups, &mut skipped);
+    let tag_records: Vec<TermiusTag> =
+        termius_records(key!("tag {name} ({error})"), export.tags, &mut skipped);
     let key_records: Vec<TermiusKey> = termius_records(
-        "key",
+        key!("key {name} ({error}; hosts that use it are imported without a key)"),
         export.keys,
-        "; hosts that use it are imported without a key",
         &mut skipped,
     );
-    let snippet_records: Vec<TermiusSnippet> =
-        termius_records("snippet", export.snippets, "", &mut skipped);
-    let host_records: Vec<TermiusHost> = termius_records("host", export.hosts, "", &mut skipped);
+    let snippet_records: Vec<TermiusSnippet> = termius_records(
+        key!("snippet {name} ({error})"),
+        export.snippets,
+        &mut skipped,
+    );
+    let host_records: Vec<TermiusHost> =
+        termius_records(key!("host {name} ({error})"), export.hosts, &mut skipped);
 
     // Hosts point at snippets by id, but a host carries the name, as it does
     // for groups and tags, so the dialog resolves everything against the vault
@@ -768,7 +1108,10 @@ pub fn parse_termius_export(text: &str) -> Result<TermiusImport, String> {
             let name = Some(record.name.trim())
                 .filter(|n| !n.is_empty())
                 .unwrap_or(&record.id);
-            skipped.push(format!("snippet \"{name}\" (no name or no script)"));
+            skipped.push(trf!(
+                "snippet \"{name}\" (no name or no script)",
+                name = name
+            ));
         }
     }
     let snippets: Vec<ImportedSnippet> = snippet_records
@@ -795,9 +1138,9 @@ pub fn parse_termius_export(text: &str) -> Result<TermiusImport, String> {
         if record.host.trim().is_empty() {
             let label = record.label.trim();
             skipped.push(if label.is_empty() {
-                "host without a label (no address)".to_string()
+                tr("host without a label (no address)").to_string()
             } else {
-                format!("host \"{label}\" (no address)")
+                trf!("host \"{label}\" (no address)", label = label)
             });
             continue;
         }
@@ -814,17 +1157,18 @@ pub fn parse_termius_export(text: &str) -> Result<TermiusImport, String> {
 fn termius_file_error(error: serde_json::Error) -> String {
     use serde_json::error::Category;
     match error.classify() {
-        Category::Syntax | Category::Eof | Category::Io => format!("not valid JSON ({error})"),
-        Category::Data => format!("not a termius-export file ({error})"),
+        Category::Syntax | Category::Eof | Category::Io => {
+            trf!("not valid JSON ({error})", error = error)
+        }
+        Category::Data => trf!("not a termius-export file ({error})", error = error),
     }
 }
 
 /// Read each record of one list on its own. A record that does not fit is
-/// named in `skipped` (with `note` added to the reason) and left out.
+/// named in `skipped` by `line`, which takes its name and the error, and left out.
 fn termius_records<T: serde::de::DeserializeOwned>(
-    kind: &str,
+    line: &'static str,
     records: Vec<serde_json::Value>,
-    note: &str,
     skipped: &mut Vec<String>,
 ) -> Vec<T> {
     let mut parsed = Vec::new();
@@ -832,7 +1176,7 @@ fn termius_records<T: serde::de::DeserializeOwned>(
         let name = termius_record_name(&record, index);
         match serde_json::from_value::<T>(record) {
             Ok(value) => parsed.push(value),
-            Err(error) => skipped.push(format!("{kind} {name} ({error}{note})")),
+            Err(error) => skipped.push(trf!(line, name = name, error = error)),
         }
     }
     parsed
@@ -846,7 +1190,7 @@ fn termius_record_name(record: &serde_json::Value, index: usize) -> String {
         .filter_map(|field| record.get(field)?.as_str())
         .map(str::trim)
         .find(|text| !text.is_empty())
-        .map(|text| format!("\"{text}\""))
+        .map(|text| trf!("\"{name}\"", name = text))
         .unwrap_or_else(|| format!("#{}", index + 1))
 }
 
@@ -1030,7 +1374,7 @@ mod tests {
     /// The single jump target of the first parsed host.
     fn jump_of(text: &str) -> JumpTarget {
         match parse(text).remove(0).jump {
-            Some(ImportedJump::Single(target)) => target,
+            Some(ImportedJump::Route(mut route)) if route.len() == 1 => route.remove(0),
             other => panic!("expected a single jump host, got {other:?}"),
         }
     }
@@ -1153,13 +1497,300 @@ mod tests {
         assert_eq!(target.port, 2020);
     }
 
+    /// Label, address and the names on the way, for every row.
+    fn routes(text: &str) -> Vec<(String, String, String)> {
+        let row = |host: ImportedHost| {
+            let route = match &host.jump {
+                None => "direct".to_string(),
+                Some(ImportedJump::Unusable(reason)) => reason.to_string(),
+                Some(ImportedJump::Route(route)) => {
+                    let names: Vec<&str> = route.iter().map(|hop| hop.name.as_str()).collect();
+                    names.join(",")
+                }
+            };
+            let user = host.username.map(|user| format!("{user}@"));
+            let address = format!("{}{}:{}", user.unwrap_or_default(), host.host, host.port);
+            (host.label, address, route)
+        };
+        parse(text).into_iter().map(row).collect()
+    }
+
+    fn assert_routes(text: &str, expected: &[(&str, &str, &str)]) {
+        let found = routes(text);
+        let found: Vec<(&str, &str, &str)> = found
+            .iter()
+            .map(|(label, address, route)| (label.as_str(), address.as_str(), route.as_str()))
+            .collect();
+        assert_eq!(found, expected, "for {text:?}");
+    }
+
     #[test]
-    fn proxy_jump_multi_hop_is_reported_not_guessed() {
-        let host = parse("Host web\n  ProxyJump first,second\n").remove(0);
-        assert_eq!(
-            host.jump,
-            Some(ImportedJump::MultiHop("first,second".to_string()))
+    fn a_list_of_jump_hosts_becomes_a_chain_of_rows() {
+        assert_routes(
+            "Host web\n  ProxyJump one, ops@two:2222\n",
+            &[
+                ("web", "web:22", "one,two"),
+                ("one", "one:22", "direct"),
+                ("two", "ops@two:2222", "one"),
+            ],
         );
+    }
+
+    /// `three` is direct for everyone else, so the chain gets a row of its own.
+    #[test]
+    fn an_alias_reached_another_way_keeps_its_own_route() {
+        assert_routes(
+            "Host web\n  ProxyJump one,three\n\nHost three\n  HostName 10.0.0.3\n",
+            &[
+                ("web", "web:22", "one,three via one"),
+                ("three", "10.0.0.3:22", "direct"),
+                ("one", "one:22", "direct"),
+                ("three via one", "10.0.0.3:22", "one"),
+            ],
+        );
+        assert_routes(
+            "Host web\n  ProxyJump ops@gate\n\nHost gate\n  User admin\n",
+            &[
+                ("web", "web:22", "ops@gate:22"),
+                ("gate", "admin@gate:22", "direct"),
+                ("ops@gate:22", "ops@gate:22", "direct"),
+            ],
+        );
+    }
+
+    #[test]
+    fn a_jump_host_with_a_jump_host_of_its_own_is_followed() {
+        assert_routes(
+            "Host web\n  ProxyJump inner\n\nHost inner\n  ProxyJump outer\n\nHost outer\n",
+            &[
+                ("web", "web:22", "outer,inner"),
+                ("inner", "inner:22", "outer"),
+                ("outer", "outer:22", "direct"),
+            ],
+        );
+        // Only the first of a list goes by its own ProxyJump, as in OpenSSH.
+        assert_routes(
+            "Host web\n  ProxyJump a,b\n\nHost b\n  ProxyJump c\n\nHost c\n",
+            &[
+                ("web", "web:22", "a,b via a"),
+                ("b", "b:22", "c"),
+                ("c", "c:22", "direct"),
+                ("a", "a:22", "direct"),
+                ("b via a", "b:22", "a"),
+            ],
+        );
+    }
+
+    #[test]
+    fn jump_hosts_in_a_loop_or_too_deep_are_reported() {
+        const LOOP: &str = "jump hosts too deep or in a loop";
+        assert_routes(
+            "Host a\n  ProxyJump b\n\nHost b\n  ProxyJump a\n",
+            &[("a", "a:22", LOOP), ("b", "b:22", LOOP)],
+        );
+        assert_routes(
+            "Host a\n  ProxyJump b,c,d,e,f\n",
+            &[("a", "a:22", "too many jump hosts")],
+        );
+        // As many as the vault takes.
+        let longest = routes("Host a\n  ProxyJump b,c,d,e\n");
+        assert_eq!(longest[0].2, "b,c,d,e");
+        assert_eq!(longest.len(), MAX_JUMP_HOSTS + 1);
+    }
+
+    /// `Host *` covers the bastion too. That is no loop: everyone writes it like this.
+    #[test]
+    fn a_bastion_for_all_hosts_is_itself_direct() {
+        assert_routes(
+            "Host web\n\nHost gate\n  HostName 10.0.0.1\n\nHost *\n  ProxyJump gate\n",
+            &[("web", "web:22", "gate"), ("gate", "10.0.0.1:22", "direct")],
+        );
+    }
+
+    #[test]
+    fn match_host_looks_at_the_address_and_originalhost_at_the_alias() {
+        let hosts = parse(
+            "Host web\n  HostName web.example.com\n\nHost db\n\n\
+             Match host *.EXAMPLE.com\n  User by-address\n\n\
+             Match originalhost db,cache\n  User by-alias\n\n\
+             Match host web\n  Port 1\n\nMatch all\n  Port 2200\n",
+        );
+        let logins: Vec<(Option<&str>, u16)> = hosts
+            .iter()
+            .map(|host| (host.username.as_deref(), host.port))
+            .collect();
+        assert_eq!(
+            logins,
+            [(Some("by-address"), 2200), (Some("by-alias"), 2200)]
+        );
+    }
+
+    #[test]
+    fn match_patterns_are_negated_and_combined() {
+        let port = |condition: &str| {
+            let text = format!("Host web\n  HostName web.lan\n\nMatch {condition}\n  Port 7\n");
+            parse(&text)[0].port
+        };
+        for condition in [
+            "host web.lan",
+            "host=web.lan",
+            "host \"*.lan,*.net\"",
+            "host *.lan originalhost web",
+            "!host *.net",
+            "host web.lan # exec nothing",
+            "ALL",
+        ] {
+            assert_eq!(port(condition), 7, "{condition}");
+        }
+        for condition in [
+            "host *.lan,!web.*",
+            "host !*.net",
+            "!host *.lan",
+            "host *.lan originalhost db",
+            "host",
+            "all host web.lan",
+            "!all",
+            "exec true",
+            "host web.lan exec \"true\"",
+            "user root",
+            "final host web.lan",
+            "localuser * host web.lan",
+        ] {
+            assert_eq!(port(condition), 22, "{condition}");
+        }
+    }
+
+    #[test]
+    fn match_exec_runs_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let mark = dir.path().join("ran");
+        parse(&format!(
+            "Host web\n\nMatch exec \"touch {}\"\n  Port 7\n",
+            mark.display()
+        ));
+        assert!(!mark.exists());
+    }
+
+    #[test]
+    fn an_include_in_a_match_block_goes_on_in_that_block() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("extra"), "Host inner\n").unwrap();
+        let text = "Host web\n\nMatch host web\n  Include extra\n  Port 7\n";
+        let hosts = parse_ssh_config(text, dir.path());
+        let ports: Vec<(&str, u16)> = hosts.iter().map(|h| (h.label.as_str(), h.port)).collect();
+        assert_eq!(ports, [("web", 7), ("inner", 22)]);
+    }
+
+    #[test]
+    fn a_remote_command_is_kept_as_written_with_its_tokens_filled_in() {
+        let command = |line: &str| {
+            let text = format!("Host web\n  HostName 10.0.0.1\n  RemoteCommand {line}\n");
+            parse(&text).remove(0).remote_command
+        };
+        assert_eq!(
+            command("tmux new -A -s \"main\"").as_deref(),
+            Some("tmux new -A -s \"main\"")
+        );
+        assert_eq!(
+            command("echo %n %h:%p 100%% %r %d é%").as_deref(),
+            Some("echo web 10.0.0.1:22 100% %r %d é%")
+        );
+        assert_eq!(command("none"), None);
+    }
+
+    #[test]
+    fn forwards_add_up_from_every_block_and_wait_to_be_started() {
+        let host = parse(
+            "Host web\n  LocalForward 8080 localhost:80\n  RemoteForward 9000 10.0.0.5:90\n\n\
+             Host *\n  DynamicForward 1080\n  LocalForward 8080 localhost:80\n",
+        )
+        .remove(0);
+        let routes: Vec<String> = host
+            .forwards
+            .iter()
+            .map(|forward| forward.spec().route_label())
+            .collect();
+        assert_eq!(
+            routes,
+            [
+                "127.0.0.1:8080 → localhost:80",
+                "localhost:9000 ← 10.0.0.5:90",
+                "SOCKS5 on 127.0.0.1:1080",
+            ]
+        );
+        assert!(host.forwards.iter().all(|forward| !forward.auto_start));
+        assert_eq!(host.warnings, Vec::<String>::new());
+    }
+
+    #[test]
+    fn forward_addresses_come_in_many_forms() {
+        use ForwardKind::{Dynamic, Local, Remote};
+        let route = |kind, value| {
+            let forward = parse_forward(kind, value)?;
+            Ok::<_, &str>((
+                format!("{}|{}", forward.bind_address, forward.bind_port),
+                format!("{}|{}", forward.target_host, forward.target_port),
+            ))
+        };
+        for (value, bind, target) in [
+            ("0.0.0.0:80 db:5432", "0.0.0.0|80", "db|5432"),
+            ("*:80 db:5432", "0.0.0.0|80", "db|5432"),
+            (":80 db:5432", "0.0.0.0|80", "db|5432"),
+            ("localhost:80 db:5432", "127.0.0.1|80", "db|5432"),
+            ("[::1]:80 [2001:db8::1]:5432", "::1|80", "2001:db8::1|5432"),
+            ("::1/80 2001:db8::1/5432", "::1|80", "2001:db8::1|5432"),
+            ("10.0.0.1/80 db/5432", "10.0.0.1|80", "db|5432"),
+            ("\"80\" \"db:5432\" # why", "127.0.0.1|80", "db|5432"),
+        ] {
+            let expected = Ok((bind.to_string(), target.to_string()));
+            assert_eq!(route(Local, value), expected, "{value}");
+        }
+        assert_eq!(route(Dynamic, "*:1080").unwrap().0, "0.0.0.0|1080");
+        assert_eq!(route(Remote, "0 db:1").unwrap().0, "localhost|0");
+        for (kind, value) in [
+            (Local, "80"),
+            (Local, "0 db:1"),
+            (Local, "80 db"),
+            (Local, "80 db:0"),
+            (Local, "80 :1"),
+            (Local, "80 db:70000"),
+            (Local, "80 [::1:1"),
+            (Local, "::1:80 db:1"),
+            (Local, "80 db:1 more"),
+            (Local, ""),
+            (Dynamic, "1080 db:1"),
+            (Dynamic, "x"),
+        ] {
+            assert_eq!(route(kind, value), Err("not understood"), "{value}");
+        }
+    }
+
+    #[test]
+    fn forwards_that_cannot_be_saved_are_named() {
+        let host = parse(
+            "Host web\n  LocalForward /tmp/a.sock db:1\n  LocalForward 80 ~/b.sock\n  \
+             RemoteForward 1080\n",
+        )
+        .remove(0);
+        assert!(host.forwards.is_empty());
+        assert_eq!(
+            host.warnings,
+            [
+                "forward skipped (Unix socket): /tmp/a.sock db:1",
+                "forward skipped (Unix socket): 80 ~/b.sock",
+                "forward skipped (SOCKS on the server): 1080",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_config_with_anything_in_it_does_not_panic() {
+        let text = "Host a é*\nMatch host \"é,!\nProxyJump a@[::1]:2,é\nRemoteCommand %é%\n\
+                    LocalForward [é]:1 \"é\nDynamicForward é/\nInclude \"\n=\nMatch =\n";
+        for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
+            parse(&text[..end]);
+            parse(&text[end..]);
+        }
     }
 
     /// A hop we cannot split is not the same as "no ProxyJump": dropping it
@@ -1170,7 +1801,7 @@ mod tests {
             let host = parse(&format!("Host web\n  ProxyJump {value}\n")).remove(0);
             assert_eq!(
                 host.jump,
-                Some(ImportedJump::Malformed(value.to_string())),
+                Some(ImportedJump::Unusable("jump not understood")),
                 "for {value:?}",
             );
         }

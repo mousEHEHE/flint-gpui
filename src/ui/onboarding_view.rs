@@ -4,6 +4,7 @@ use gpui::{
 };
 use gpui_component::{button::Button, h_flex, v_flex, ActiveTheme as _, Icon, IconName};
 
+use crate::i18n::tr;
 use crate::preferences::{Preferences, ThemePreference, UpdateChecks};
 use crate::theme::ThemeLibrary;
 use crate::ui::controls::{self, row, ListSelect, OpenDropdown};
@@ -157,8 +158,10 @@ impl OnboardingView {
 
         page()
             .child(lock_screen::header(
-                "Welcome to flint",
-                Some("Pick a look. You can change it any time in Settings. No account needed."),
+                tr("Welcome to flint"),
+                Some(tr(
+                    "Pick a look. You can change it any time in Settings. No account needed.",
+                )),
                 cx,
             ))
             .child(mode_switch)
@@ -184,10 +187,20 @@ impl OnboardingView {
         let font =
             settings::render_terminal_font_select(&mut self.terminal_font_select, window, cx);
         let rows = vec![
-            row("Font", None, font).into_any_element(),
-            row("Text size", None, settings::render_terminal_font_size(cx)).into_any_element(),
-            row("Cursor shape", None, shape).into_any_element(),
-            row("Copy on select", None, settings::render_copy_on_select(cx)).into_any_element(),
+            row(tr("Font"), None, font).into_any_element(),
+            row(
+                tr("Text size"),
+                None,
+                settings::render_terminal_font_size(cx),
+            )
+            .into_any_element(),
+            row(tr("Cursor shape"), None, shape).into_any_element(),
+            row(
+                tr("Copy on select"),
+                None,
+                settings::render_copy_on_select(cx),
+            )
+            .into_any_element(),
         ];
         let body = v_flex()
             .w(rems_from_px(ROWS_WIDTH))
@@ -196,7 +209,7 @@ impl OnboardingView {
             .child(controls::group_body(rows));
         page()
             .child(centred(
-                lock_screen::header("Set up your terminal", None, cx),
+                lock_screen::header(tr("Set up your terminal"), None, cx),
                 lock_screen::scroll_area("onboarding-terminal", body),
             ))
             .child(self.continue_button(cx))
@@ -211,16 +224,16 @@ impl OnboardingView {
             cx,
         );
         let mut rows = vec![row(
-            "Interface size",
-            Some("Scales the whole window. Auto follows the display.".into()),
+            tr("Interface size"),
+            Some(tr("Scales the whole window. Auto follows the display.").into()),
             scale,
         )
         .into_any_element()];
         if crate::theme::can_blur() {
             rows.push(
                 row(
-                    "Translucency",
-                    Some("How much of the desktop shows through.".into()),
+                    tr("Translucency"),
+                    Some(tr("How much of the desktop shows through.").into()),
                     settings::render_translucency(cx),
                 )
                 .into_any_element(),
@@ -240,8 +253,8 @@ impl OnboardingView {
             );
             rows.push(
                 row(
-                    "Check for updates",
-                    Some("On start and every 6 hours. It sends only your OS name.".into()),
+                    tr("Check for updates"),
+                    Some(tr("On start and every 6 hours. It sends only your OS name.").into()),
                     switch,
                 )
                 .into_any_element(),
@@ -251,8 +264,8 @@ impl OnboardingView {
         page()
             .child(centred(
                 lock_screen::header(
-                    "A few basics",
-                    Some("You can change these any time in Settings."),
+                    tr("A few basics"),
+                    Some(tr("You can change these any time in Settings.")),
                     cx,
                 ),
                 lock_screen::scroll_area("onboarding-basics", body),
@@ -273,14 +286,14 @@ impl OnboardingView {
         let picture = |width| theme.map(|theme| theme_preview::miniature(theme, width));
         let local = storage_card(
             h_flex().children(picture(150.)),
-            "Only this computer",
+            tr("Only this computer"),
             [
-                "No account",
-                "One encrypted file on your disk",
-                "Every feature except sync and teams",
+                tr("No account"),
+                tr("One encrypted file on your disk"),
+                tr("Every feature except sync and teams"),
             ],
             lock_screen::submit_button("onboarding-local", false)
-                .child("Keep it local")
+                .child(tr("Keep it local"))
                 .on_click(keep_local),
         );
         let synced = storage_card(
@@ -294,15 +307,15 @@ impl OnboardingView {
                         .text_color(crate::theme::accent()),
                 )
                 .children(picture(80.)),
-            "All your computers",
+            tr("All your computers"),
             [
-                "Same hosts, keys and snippets",
-                "Encrypted here, so our server can't read them",
-                "Free, and lets you join teams",
+                tr("Same hosts, keys and snippets"),
+                tr("Encrypted here, so our server can't read them"),
+                tr("Free, and lets you join teams"),
             ],
             lock_screen::primary_button("onboarding-sign-in")
                 .icon(IconName::Github)
-                .child("Continue with GitHub")
+                .child(tr("Continue with GitHub"))
                 .on_click(sign_in),
         );
         let cards = h_flex()
@@ -313,15 +326,15 @@ impl OnboardingView {
         page()
             .child(centred(
                 lock_screen::header(
-                    "Where should your hosts live?",
-                    Some("You can turn sync on or off later in Settings."),
+                    tr("Where should your hosts live?"),
+                    Some(tr("You can turn sync on or off later in Settings.")),
                     cx,
                 ),
                 lock_screen::scroll_area("onboarding-storage", cards),
             ))
             .child(
                 lock_screen::note(
-                    "Already use flint? Continue with GitHub and your hosts come back.",
+                    tr("Already use flint? Continue with GitHub and your hosts come back."),
                     cx.theme().muted_foreground,
                 )
                 .flex_none(),
@@ -331,7 +344,7 @@ impl OnboardingView {
     fn continue_button(&self, cx: &mut Context<Self>) -> Div {
         // Leaves the update question open: the app asks it later.
         let use_defaults = (self.screen == Screen::Theme).then(|| {
-            lock_screen::footer_link("onboarding-defaults", "Use defaults", "")
+            lock_screen::footer_link("onboarding-defaults", tr("Use defaults"), "")
                 .on_click(cx.listener(|this, _, window, cx| this.show(Screen::Storage, window, cx)))
         });
         v_flex()
@@ -341,7 +354,7 @@ impl OnboardingView {
             .items_center()
             .child(
                 lock_screen::primary_button("onboarding-continue")
-                    .child(lock_screen::enter_label("Continue"))
+                    .child(lock_screen::enter_label(tr("Continue")))
                     .on_click(cx.listener(|this, _, window, cx| this.go_on(window, cx))),
             )
             // The same height on every step, so Continue stays in one place.
@@ -350,7 +363,7 @@ impl OnboardingView {
 
     fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
         let back = (self.screen != Screen::Theme).then(|| {
-            lock_screen::footer_link("onboarding-back", "", "Back")
+            lock_screen::footer_link("onboarding-back", "", tr("Back"))
                 .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
         });
         lock_screen::setup_footer(self.screen as usize, back)
@@ -430,13 +443,17 @@ fn render_theme_grid(is_light: bool, mode: ThemePreference, cx: &mut App) -> Div
     let current = library
         .preview_or_default(&chosen, is_light)
         .map_or(chosen.as_str(), |theme| theme.id.as_str());
-    let grid = theme_preview::grid(&library.previews(is_light), current, move |id, _, cx| {
-        crate::theme::set_theme_choice(is_light, id.to_string(), cx)
-    });
+    let grid = theme_preview::grid(
+        &library.previews(is_light),
+        current,
+        theme_preview::CARD_PICTURE_WIDTH,
+        theme_preview::CARD_GAP,
+        move |id, _, cx| crate::theme::set_theme_choice(is_light, id.to_string(), cx),
+    );
     let label = if is_light {
-        "Light theme"
+        tr("Light theme")
     } else {
-        "Dark theme"
+        tr("Dark theme")
     };
     v_flex()
         .when(mode == ThemePreference::System, |el| {

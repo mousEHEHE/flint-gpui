@@ -9,6 +9,8 @@ use gpui::{div, px, App, Entity, Hsla, Role, Toggled, Window};
 use gpui_component::{h_flex, tooltip::Tooltip};
 use uuid::Uuid;
 
+use crate::i18n::{tr, tr_in};
+use crate::key;
 use crate::theme;
 use crate::ui::controls::TabStop as _;
 use crate::ui::{rems_from_px, VaultState};
@@ -16,8 +18,20 @@ use crate::vault::VaultManager;
 
 /// The position is what the vault stores, so new ones go to the end.
 const NAMES: [&str; theme::HOST_COLOR_COUNT] = [
-    "Red", "Orange", "Yellow", "Green", "Teal", "Blue", "Purple", "Pink",
+    key!("Red"),
+    key!("Orange"),
+    key!("Yellow"),
+    key!("Green"),
+    key!("Teal"),
+    key!("Blue"),
+    key!("Purple"),
+    key!("Pink"),
 ];
+
+/// `None` for an index this build does not know.
+pub(crate) fn name(color: u8) -> Option<&'static str> {
+    NAMES.get(usize::from(color)).copied()
+}
 
 /// The colour index of every host that has one.
 pub(crate) fn all(vault_state: &Entity<VaultState>, cx: &App) -> HashMap<Uuid, u8> {
@@ -52,12 +66,12 @@ pub(crate) fn swatches(
     on_pick: impl Fn(Option<u8>, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let on_pick = Rc::new(on_pick);
-    let choices = std::iter::once((None, "None"))
-        .chain((0u8..).zip(NAMES).map(|(ix, name)| (Some(ix), name)));
+    let choices = std::iter::once((None, tr_in("color", "None")))
+        .chain((0u8..).zip(NAMES).map(|(ix, name)| (Some(ix), tr(name))));
     h_flex()
         .id("host-color")
         .role(Role::RadioGroup)
-        .aria_label("Color")
+        .aria_label(tr("Color"))
         .gap(rems_from_px(4.))
         .items_center()
         .children(choices.enumerate().map(|(position, (value, name))| {

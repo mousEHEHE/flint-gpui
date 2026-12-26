@@ -5,6 +5,7 @@
 mod metrics;
 mod snippets;
 mod tools;
+pub(crate) use tools::ServerTools;
 
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
@@ -20,6 +21,9 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Icon, Sizable as _, StyledExt as _,
 };
 
+use crate::host_tools::Tool;
+use crate::i18n::tr;
+use crate::key;
 use crate::preferences::{PanelSection, Preferences};
 use crate::server_stats::{self, Sample, SystemInfo};
 use crate::ssh::SshConnection;
@@ -70,7 +74,7 @@ pub struct ServerPanel {
     last_sample: Option<Sample>,
     history: VecDeque<Reading>,
     snippet_editor: Option<snippets::SnippetEditor>,
-    tools: Entity<tools::ServerTools>,
+    pub(crate) tools: Entity<ServerTools>,
     is_sections_menu_open: bool,
     /// When the sections menu last closed itself, so the click on its button
     /// that closed it does not open it again.
@@ -259,6 +263,11 @@ impl ServerPanel {
         cx.notify();
     }
 
+    pub(crate) fn show_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.set_tab(Tab::Tools, cx);
+        self.tools.update(cx, |tools, cx| tools.pick(tool, cx));
+    }
+
     /// The Snippets tab can be hidden in Settings.
     fn visible_tab(&self, cx: &gpui::App) -> Tab {
         let is_snippets_shown = Preferences::is_panel_section_shown(PanelSection::Snippets, cx);
@@ -281,7 +290,7 @@ impl ServerPanel {
             .ghost()
             .small()
             .icon(Icon::empty().path("icons/sliders-horizontal.svg"))
-            .tooltip("Choose what the panel shows")
+            .tooltip(tr("Choose what the panel shows"))
             .on_click(cx.listener(|this, _, _, cx| {
                 // The menu closes on mouse-down, before this click arrives.
                 let is_toggled_off = this
@@ -328,11 +337,19 @@ impl ServerPanel {
         };
         let is_snippets_shown = Preferences::is_panel_section_shown(PanelSection::Snippets, cx);
         segments()
-            .child(option("server-panel-overview", Tab::Overview, "Overview"))
+            .child(option(
+                "server-panel-overview",
+                Tab::Overview,
+                tr("Overview"),
+            ))
             .when(is_snippets_shown, |el| {
-                el.child(option("server-panel-snippets", Tab::Snippets, "Snippets"))
+                el.child(option(
+                    "server-panel-snippets",
+                    Tab::Snippets,
+                    tr("Snippets"),
+                ))
             })
-            .child(option("server-panel-tools", Tab::Tools, "Tools"))
+            .child(option("server-panel-tools", Tab::Tools, tr("Tools")))
     }
 
     /// The vault entry of the session's host.
@@ -533,7 +550,7 @@ fn info_row(
                 .text_color(cx.theme().foreground)
                 .child(value),
         )
-        .tooltip(|window, cx| Tooltip::new("Copy").build(window, cx))
+        .tooltip(|window, cx| Tooltip::new(tr("Copy")).build(window, cx))
         .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copied.clone())))
 }
 
@@ -546,7 +563,7 @@ fn share(part: u64, whole: u64) -> f64 {
 }
 
 fn format_bytes(bytes: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    const UNITS: [&str; 5] = [key!("B"), key!("KB"), key!("MB"), key!("GB"), key!("TB")];
     let mut value = bytes as f64;
     let mut unit = 0;
     while value >= 1024.0 && unit < UNITS.len() - 1 {
@@ -554,9 +571,9 @@ fn format_bytes(bytes: u64) -> String {
         unit += 1;
     }
     if unit == 0 || value >= 100.0 {
-        format!("{value:.0} {}", UNITS[unit])
+        format!("{value:.0} {}", tr(UNITS[unit]))
     } else {
-        format!("{value:.1} {}", UNITS[unit])
+        format!("{value:.1} {}", tr(UNITS[unit]))
     }
 }
 

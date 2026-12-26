@@ -1,10 +1,11 @@
 //! The update check and the download of a newer build.
 //!
 //! Every request the app makes about updates is in this file, and there are
-//! two: [`latest_release`] asks which build is current, and [`download`]
-//! fetches it when the user presses Download. [`newer_release`] and
-//! [`download_offer`] are built from these two. Both say which platform is
-//! asking and nothing else: no account, no session, no version, no device.
+//! three: [`latest_release`] asks which build is current, [`announcement`]
+//! fetches what the dialog shows about it, and [`download`] fetches the build
+//! when the user presses Update. [`newer_release`] and [`download_offer`] are
+//! built from these. They say which platform is asking and nothing else: no
+//! account, no session, no version, no device.
 //! Blocking: call them from a worker thread.
 
 use std::fs::File;
@@ -13,12 +14,14 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
+use anyhow::{ensure, Context as _};
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use ed25519_dalek::{Signature, VerifyingKey};
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use crate::release_message::release_message;
+use crate::announcement::{self, Announcement};
+use crate::release_message::{announcement_message, release_message};
 
 /// The public half of ~/.config/flint-release/update-signing.key on the
 /// developer's Mac (see examples/sign_release.rs). Only builds it signed are
@@ -33,6 +36,8 @@ pub const MAX_DOWNLOAD_BYTES: u64 = 300 * 1024 * 1024;
 const MAX_FILE_NAME_CHARS: usize = 100;
 /// The server's own limit for notes.
 const MAX_NOTES_CHARS: usize = 2000;
+/// The server's own limit for an announcement.
+const MAX_ANNOUNCEMENT_BYTES: u64 = 2 * 1024 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const PART_SUFFIX: &str = ".flint-part";
 /// A running download writes to its part file all the time. One that was not
@@ -65,13 +70,25 @@ fn platform_for(os: &str, is_sandboxed: bool) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct Release {
     pub version: String,
-    /// Plain text from the server. Never shown as markup.
+    /// Not covered by the signature, so `release_notes` makes no links of it.
     #[serde(default)]
     pub notes: String,
     pub filename: String,
     pub size_bytes: u64,
     pub sha256: String,
     pub download_path: String,
+    /// An RFC 3339 time. Only shown, so an answer without a good one is fine.
+    #[serde(default, deserialize_with = "crate::preferences::or_default")]
+    pub published_at: Option<String>,
+    /// Not signed either: what it leads to has a signature of its own.
+    #[serde(default, deserialize_with = "crate::preferences::or_default")]
+    pub announcement_path: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SignedAnnouncement {
+    body: String,
+    signature: String,
 }
 
 #[derive(Deserialize)]
@@ -141,7 +158,8 @@ pub fn latest_release(base_url: &str, platform: &str) -> Result<Option<Release>,
     }
     let text = response.into_string().map_err(|_| UpdateError::BadAnswer)?;
     let signed: SignedRelease = serde_json::from_str(&text).map_err(|_| UpdateError::BadAnswer)?;
-    if !is_signed(&release_key(), platform, &signed) {
+    let message = release_message(platform, &signed.release.version, &signed.release.sha256);
+    if !is_signed(&release_key(), &message, &signed.signature) {
         tracing::warn!(version = %signed.release.version, "the offered build has no valid signature");
         return Err(UpdateError::NotSigned);
     }
@@ -157,19 +175,54 @@ fn release_key() -> VerifyingKey {
     VerifyingKey::from_bytes(&RELEASE_PUBLIC_KEY).expect("the release key is a valid point")
 }
 
-fn is_signed(key: &VerifyingKey, platform: &str, signed: &SignedRelease) -> bool {
-    let Ok(bytes) = STANDARD.decode(&signed.signature) else {
+fn is_signed(key: &VerifyingKey, message: &str, signature: &str) -> bool {
+    let Ok(bytes) = STANDARD.decode(signature) else {
         return false;
     };
     let Ok(signature) = Signature::from_slice(&bytes) else {
         return false;
     };
-    let release = &signed.release;
-    let message = release_message(platform, &release.version, &release.sha256);
     key.verify_strict(message.as_bytes(), &signature).is_ok()
 }
 
-/// The dialog shows the notes and the file name as the server sent them, so
+/// What the dialog shows about an offered build. The offer stands without it,
+/// so the caller only logs an error.
+pub fn announcement(base_url: &str, release: &Release) -> anyhow::Result<Announcement> {
+    let path = release.announcement_path.as_deref().unwrap_or_default();
+    let url = download_url(base_url, path).context("the path is not usable")?;
+    let response = agent().get(&url).call().map_err(request_error)?;
+    ensure!(
+        response.status() == 200,
+        UpdateError::Status(response.status())
+    );
+    let mut envelope = Vec::new();
+    response
+        .into_reader()
+        .take(MAX_ANNOUNCEMENT_BYTES + 1)
+        .read_to_end(&mut envelope)?;
+    ensure!(
+        envelope.len() as u64 <= MAX_ANNOUNCEMENT_BYTES,
+        UpdateError::TooLarge
+    );
+    let signed: SignedAnnouncement = serde_json::from_slice(&envelope)?;
+    let message = announcement_message(&release.version, &hex(&Sha256::digest(&signed.body)));
+    ensure!(
+        is_signed(&release_key(), &message, &signed.signature),
+        "it is not signed for this version by the flint developer"
+    );
+    let announcement = announcement::parse(&signed.body)?;
+    ensure!(
+        announcement.version == release.version,
+        "it is about another version"
+    );
+    Ok(announcement)
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The dialog shows the notes and the file name of the server's answer, so
 /// they are cut down here: notes of a sane length without invisible
 /// characters, and the file name the build is saved under.
 fn fit_for_display(mut release: Release) -> Option<Release> {
@@ -178,7 +231,7 @@ fn fit_for_display(mut release: Release) -> Option<Release> {
     Some(release)
 }
 
-fn plain_text(text: &str) -> String {
+pub(crate) fn plain_text(text: &str) -> String {
     text.trim()
         .chars()
         .filter(|&c| matches!(c, '\n' | '\t') || !(c.is_control() || is_invisible(c)))
@@ -413,12 +466,7 @@ fn copy_and_hash(
         size += count as u64;
         on_progress(size);
     }
-    let checksum = hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
-    Ok((size, checksum))
+    Ok((size, hex(&hasher.finalize())))
 }
 
 /// Whether the file at `path` is exactly the build the server announced.
@@ -528,9 +576,16 @@ mod tests {
         SigningKey::from_bytes(&[7; 32])
     }
 
-    fn signature_of(platform: &str, release: &Release) -> String {
-        let message = release_message(platform, &release.version, &release.sha256);
+    fn sign(message: &str) -> String {
         STANDARD.encode(test_key().sign(message.as_bytes()).to_bytes())
+    }
+
+    fn signature_of(platform: &str, release: &Release) -> String {
+        sign(&release_message(
+            platform,
+            &release.version,
+            &release.sha256,
+        ))
     }
 
     const HELLO_SHA256: &str = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824";
@@ -543,7 +598,25 @@ mod tests {
             size_bytes: 5,
             sha256: HELLO_SHA256.into(),
             download_path: "/api/v1/downloads/macos".into(),
+            published_at: Some("2026-10-11T10:00:00Z".into()),
+            announcement_path: None,
         }
+    }
+
+    #[test]
+    fn a_strange_publish_date_does_not_break_the_answer() {
+        let mut answer = serde_json::json!({
+            "version": "0.2.0", "filename": "a.zip", "size_bytes": 1, "sha256": "00",
+            "download_path": "/a", "signature": "", "published_at": 1_790_000_000,
+        });
+        let read = |answer: &serde_json::Value| -> SignedRelease {
+            serde_json::from_value(answer.clone()).unwrap()
+        };
+        assert_eq!(read(&answer).release.published_at, None);
+        answer.as_object_mut().unwrap().remove("published_at");
+        assert_eq!(read(&answer).release.published_at, None);
+        // An older server does not send this one.
+        assert_eq!(read(&answer).release.announcement_path, None);
     }
 
     fn not_cancelled() -> AtomicBool {
@@ -618,8 +691,9 @@ mod tests {
             "filename": release.filename,
             "size_bytes": release.size_bytes,
             "sha256": release.sha256,
-            "published_at": "2026-10-11T10:00:00Z",
+            "published_at": release.published_at,
             "download_path": release.download_path,
+            "announcement_path": release.announcement_path,
             "signature": signature,
         });
         file_answer(body.to_string().as_bytes())
@@ -869,6 +943,7 @@ mod tests {
         assert_eq!(release.version, "0.2.0");
         assert_eq!(release.notes, "Faster.\nSmaller.");
         assert_eq!(release.size_bytes, 5);
+        assert_eq!(release.published_at, sent.published_at);
         let mut lines = request.lines();
         assert_eq!(
             lines.next(),
@@ -958,6 +1033,116 @@ mod tests {
         let (base_url, served) = serve_once(signed_answer(&release, &good));
         assert_eq!(latest_release(&base_url, "macos").unwrap(), Some(release));
         served.join().unwrap();
+    }
+
+    fn announcement_body(version: &str) -> String {
+        let part = serde_json::json!({"title": "Docker", "text": "", "items": []});
+        serde_json::json!({"version": version, "languages": {"en": part, "ru": part}}).to_string()
+    }
+
+    fn announcement_signature(version: &str, body: &str) -> String {
+        sign(&announcement_message(version, &hex(&Sha256::digest(body))))
+    }
+
+    /// What the app makes of this answer for the offered 0.2.0.
+    fn fetch_announcement(answer: Vec<u8>) -> (anyhow::Result<Announcement>, String) {
+        let (base_url, served) = serve_once(answer);
+        let release = Release {
+            announcement_path: Some("/api/v1/downloads/macos/announcement".into()),
+            ..hello_release()
+        };
+        let answer = announcement(&base_url, &release);
+        (answer, served.join().unwrap())
+    }
+
+    fn envelope(body: &str, signature: &str) -> Vec<u8> {
+        let envelope = serde_json::json!({"body": body, "signature": signature});
+        file_answer(envelope.to_string().as_bytes())
+    }
+
+    #[test]
+    fn a_signed_announcement_is_fetched_from_the_path_of_the_offer() {
+        let body = announcement_body("0.2.0");
+        let good = envelope(&body, &announcement_signature("0.2.0", &body));
+        let (announcement, request) = fetch_announcement(good);
+        assert_eq!(announcement.unwrap().version, "0.2.0");
+        assert!(
+            request.starts_with("GET /api/v1/downloads/macos/announcement HTTP/1.1\r\n"),
+            "{request}"
+        );
+        assert!(!request.contains(crate::version::CURRENT), "{request}");
+    }
+
+    #[test]
+    fn a_signature_for_something_else_is_no_announcement() {
+        let body = announcement_body("0.2.0");
+        let sha256 = hex(&Sha256::digest(&body));
+        let good = announcement_signature("0.2.0", &body);
+        let newer = announcement_body("0.3.0");
+        let refused = [
+            envelope(&body, ""),
+            // A build's signature, over the very hash of the body.
+            envelope(&body, &sign(&release_message("macos", "0.2.0", &sha256))),
+            // The announcement of another version, whole or with this version's number.
+            envelope(&newer, &announcement_signature("0.3.0", &newer)),
+            envelope(&newer, &announcement_signature("0.2.0", &newer)),
+            // The text was changed under a good signature.
+            envelope(&body.replace("Docker", "Dokker"), &good),
+        ];
+        for answer in refused {
+            assert!(fetch_announcement(answer).0.is_err());
+        }
+    }
+
+    #[test]
+    fn the_signature_of_an_announcement_offers_no_build() {
+        let release = hello_release();
+        let signature = sign(&announcement_message(&release.version, &release.sha256));
+        let (base_url, served) = serve_once(signed_answer(&release, &signature));
+        assert!(matches!(
+            latest_release(&base_url, "macos"),
+            Err(UpdateError::NotSigned)
+        ));
+        served.join().unwrap();
+    }
+
+    #[test]
+    fn a_failed_or_too_large_answer_is_no_announcement() {
+        let body = announcement_body("0.2.0");
+        let envelope = serde_json::json!({
+            "body": body, "signature": announcement_signature("0.2.0", &body),
+        });
+        // JSON may end in spaces, so only the size is wrong with the second one.
+        let padded = |size: u64| {
+            let mut answer = envelope.to_string().into_bytes();
+            answer.resize(size as usize, b' ');
+            file_answer(&answer)
+        };
+        assert!(fetch_announcement(padded(MAX_ANNOUNCEMENT_BYTES)).0.is_ok());
+        for answer in [
+            padded(MAX_ANNOUNCEMENT_BYTES + 1),
+            http("404 Not Found", "", b""),
+            http("302 Found", "Location: https://evil.example/\r\n", b""),
+            file_answer(b"not json"),
+        ] {
+            assert!(fetch_announcement(answer).0.is_err());
+        }
+    }
+
+    #[test]
+    fn an_announcement_comes_from_the_apps_own_host_or_not_at_all() {
+        for path in [
+            None,
+            Some(""),
+            Some("//evil.example/x"),
+            Some("@evil.example"),
+        ] {
+            let release = Release {
+                announcement_path: path.map(Into::into),
+                ..hello_release()
+            };
+            assert!(announcement("http://127.0.0.1:1/api/v1", &release).is_err());
+        }
     }
 
     #[test]

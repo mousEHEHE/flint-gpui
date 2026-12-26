@@ -12,6 +12,8 @@ use gpui_component::{
 };
 use zeroize::Zeroizing;
 
+use crate::i18n::tr;
+use crate::trf;
 use crate::ui::{controls, rems_from_px};
 
 pub enum PassphrasePromptEvent {
@@ -46,11 +48,15 @@ impl PassphrasePromptView {
         cx: &mut Context<Self>,
     ) -> Self {
         let wording = Wording {
-            title: "Key passphrase",
-            explanation: format!("The key \"{key_name}\" for {target} is encrypted."),
-            placeholder: "Passphrase",
-            empty_error: "Enter the passphrase.",
-            confirm: "Connect",
+            title: tr("Key passphrase"),
+            explanation: trf!(
+                "The key \"{key_name}\" for {target} is encrypted.",
+                key_name = key_name,
+                target = target
+            ),
+            placeholder: tr("Passphrase"),
+            empty_error: tr("Enter the passphrase."),
+            confirm: tr("Connect"),
         };
         Self::with_wording(wording, initial_error, window, cx)
     }
@@ -62,11 +68,14 @@ impl PassphrasePromptView {
         cx: &mut Context<Self>,
     ) -> Self {
         let wording = Wording {
-            title: "Open as root",
-            explanation: format!("Sudo on {target} wants a password. It is not saved."),
-            placeholder: "Password",
-            empty_error: "Enter the password.",
-            confirm: "Open as root",
+            title: tr("Open as root"),
+            explanation: trf!(
+                "Sudo on {target} wants a password. It is not saved.",
+                target = target
+            ),
+            placeholder: tr("Password"),
+            empty_error: tr("Enter the password."),
+            confirm: tr("Open as root"),
         };
         Self::with_wording(wording, initial_error, window, cx)
     }
@@ -116,11 +125,11 @@ impl PassphrasePromptView {
 
 impl Render for PassphrasePromptView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let cancel = controls::quiet_button("passphrase-cancel", "Cancel").on_click(cx.listener(
-            |_, _, _, cx| {
+        let cancel = controls::quiet_button("passphrase-cancel", tr("Cancel")).on_click(
+            cx.listener(|_, _, _, cx| {
                 cx.emit(PassphrasePromptEvent::Cancelled);
-            },
-        ));
+            }),
+        );
         let connect = controls::primary_button("passphrase-connect", self.wording.confirm)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.submit(cx);

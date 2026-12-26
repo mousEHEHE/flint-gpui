@@ -18,6 +18,9 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
 };
 
+use crate::core_errors::tr_error;
+use crate::host_tools::Tool;
+use crate::i18n::tr;
 use crate::preferences::{Preferences, TerminalPosition};
 use crate::shell::ShellHandle;
 use crate::ssh::AuthCredential;
@@ -25,11 +28,11 @@ use crate::theme;
 use crate::tmux::TmuxStart;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
-use crate::ui::controls::TabStop as _;
+use crate::ui::controls::{self, TabStop as _};
 use crate::ui::image_paste;
-use crate::ui::import_view::plural;
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
+use crate::ui::server_panel::ServerTools;
 use crate::ui::server_session::{ServerSession, ServerSessionEvent};
 use crate::ui::shortcut_hints;
 use crate::ui::sidebar::unseen_dot;
@@ -37,6 +40,7 @@ use crate::ui::sudo_prompt::SudoOffer;
 use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 use crate::ui::tmux_tabs::{self, TmuxTab};
+use crate::{trf, trn};
 use zeroize::Zeroizing;
 
 /// Also where the task and forward popovers start, just under it.
@@ -52,9 +56,9 @@ const MAX_TERMINALS: usize = 8;
 /// not connected.
 fn full_or_offline_status(terminal_count: usize, name: &str) -> String {
     if terminal_count >= MAX_TERMINALS {
-        format!("Close a terminal tab to open {name}")
+        trf!("Close a terminal tab to open {name}", name = name)
     } else {
-        format!("Can't open {name}: not connected")
+        trf!("Can't open {name}: not connected", name = name)
     }
 }
 
@@ -148,25 +152,81 @@ fn split_after_drop(split: SplitPanes, dragged: usize, on_left: bool) -> SplitPa
     })
 }
 
-/// "2 transfers and 1 full-screen program", and "it" or "them" for the rest
-/// of the sentence. `None` when nothing runs.
-pub(crate) fn running_work(transfers: usize, programs: usize) -> Option<(String, &'static str)> {
+/// What the user is about to do while something still runs.
+#[derive(Clone, Copy)]
+pub(crate) enum Closing {
+    Terminal,
+    Terminals,
+    Tab,
+    Host,
+    Hosts,
+    App,
+}
+
+impl Closing {
+    fn consequence(self, stops_one: bool) -> &'static str {
+        match (self, stops_one) {
+            (Self::Terminal, true) => tr("Closing the terminal stops it."),
+            (Self::Terminal, false) => tr("Closing the terminal stops them."),
+            (Self::Terminals, true) => tr("Closing the terminals stops it."),
+            (Self::Terminals, false) => tr("Closing the terminals stops them."),
+            (Self::Tab, true) => tr("Closing the tab stops it."),
+            (Self::Tab, false) => tr("Closing the tab stops them."),
+            (Self::Host, true) => tr("Deleting the host stops it."),
+            (Self::Host, false) => tr("Deleting the host stops them."),
+            (Self::Hosts, true) => tr("Deleting the hosts stops it."),
+            (Self::Hosts, false) => tr("Deleting the hosts stops them."),
+            (Self::App, true) => tr("Quitting stops it."),
+            (Self::App, false) => tr("Quitting stops them."),
+        }
+    }
+}
+
+/// "2 transfers and 1 full-screen program still running in web. Closing the tab stops
+/// them." `None` when nothing runs.
+pub(crate) fn running_work_note(
+    transfers: usize,
+    programs: usize,
+    place: Option<&str>,
+    closing: Closing,
+) -> Option<String> {
+    let transfer_text = trn!(transfers, "{count} transfer", "{count} transfers");
+    let program_text = trn!(
+        programs,
+        "{count} full-screen program",
+        "{count} full-screen programs"
+    );
     let work = match (transfers, programs) {
         (0, 0) => return None,
-        (_, 0) => plural(transfers, "transfer"),
-        (0, _) => plural(programs, "full-screen program"),
-        _ => format!(
-            "{} and {}",
-            plural(transfers, "transfer"),
-            plural(programs, "full-screen program")
+        (_, 0) => transfer_text,
+        (0, _) => program_text,
+        _ => trf!(
+            "{transfers} and {programs}",
+            transfers = transfer_text,
+            programs = program_text
         ),
     };
-    let pronoun = if transfers + programs == 1 {
-        "it"
-    } else {
-        "them"
+    let still_running = match place {
+        Some(place) => trf!(
+            "{work} still running in {place}.",
+            work = work,
+            place = place
+        ),
+        None => trf!("{work} still running.", work = work),
     };
-    Some((work, pronoun))
+    let consequence = closing.consequence(transfers + programs == 1);
+    Some(format!("{still_running} {consequence}"))
+}
+
+/// Paused transfers live in memory only, and their part files go.
+pub(crate) fn paused_note(count: usize) -> Option<String> {
+    (count > 0).then(|| {
+        trn!(
+            count,
+            "{count} paused transfer cannot be resumed afterwards.",
+            "{count} paused transfers cannot be resumed afterwards."
+        )
+    })
 }
 
 impl ServerSession {
@@ -222,6 +282,8 @@ impl ServerSession {
                 }
                 TerminalEvent::TabChanged => cx.notify(),
                 TerminalEvent::FillPasswordRequested => this.fill_password(&terminal, cx),
+                // For the terminal grid.
+                TerminalEvent::Typed(_) => {}
             },
         )
         .detach();
@@ -276,7 +338,7 @@ impl ServerSession {
     ) {
         let Some(browser) = self.browser.clone() else {
             cx.emit(ServerSessionEvent::Failed(
-                "Can't upload: SFTP is not open".to_string(),
+                tr("Can't upload: SFTP is not open").to_string(),
             ));
             return;
         };
@@ -310,13 +372,13 @@ impl ServerSession {
         let browser = self.browser.as_ref().filter(|_| self.is_connected());
         let Some(browser) = browser else {
             cx.emit(ServerSessionEvent::Failed(
-                "Can't upload the image: SFTP is not open".to_string(),
+                tr("Can't upload the image: SFTP is not open").to_string(),
             ));
             return;
         };
         tracing::info!(bytes = image.bytes.len(), "uploading a pasted image");
         cx.emit(ServerSessionEvent::StatusChanged(
-            "Uploading the image\u{2026}".to_string(),
+            tr("Uploading the image\u{2026}").to_string(),
         ));
         let (sftp, home) = browser.read(cx).upload_home();
         let upload = image_paste::upload(sftp, cx.background_executor().clone(), home, image);
@@ -328,14 +390,15 @@ impl ServerSession {
                     Ok(path) => path,
                     Err(e) => {
                         tracing::warn!(?e, "a pasted image was not uploaded");
-                        cx.emit(ServerSessionEvent::Failed(format!(
-                            "Could not upload the image: {e}"
+                        cx.emit(ServerSessionEvent::Failed(trf!(
+                            "Could not upload the image: {error}",
+                            error = tr_error(&e)
                         )));
                         return;
                     }
                 };
                 cx.emit(ServerSessionEvent::StatusChanged(
-                    "Image uploaded".to_string(),
+                    tr("Image uploaded").to_string(),
                 ));
                 let open = terminal.upgrade().filter(|t| this.terminals.contains(t));
                 let Some(terminal) = open.filter(|t| !t.read(cx).has_exited) else {
@@ -398,7 +461,10 @@ impl ServerSession {
             if terminal.read(cx).is_local {
                 self.terminals.push(terminal);
             } else if let Some((shell, tmux)) = shells.next() {
-                let title = terminal.read(cx).title.clone();
+                let (title, tile_id) = {
+                    let old = terminal.read(cx);
+                    (old.title.clone(), old.tile_id)
+                };
                 self.add_terminal(shell, false, tmux, cx);
                 if let Some(new) = self.terminals.last() {
                     let sudo_offer = terminal.update(cx, |old, _| {
@@ -407,6 +473,7 @@ impl ServerSession {
                     });
                     new.update(cx, |view, _| {
                         view.title = title;
+                        view.tile_id = tile_id;
                         // Of the same session, so it knows which machine is its own.
                         view.sudo_offer = view.sudo_offer.take().or(sudo_offer);
                     });
@@ -453,9 +520,10 @@ impl ServerSession {
         }
         let command = Preferences::editor_command(cx);
         let Some(input) = crate::shell::editor_input(&command, &path) else {
-            cx.emit(ServerSessionEvent::Failed(format!(
+            cx.emit(ServerSessionEvent::Failed(trf!(
                 "Can't open {name} in the terminal: the name or the editor command has a \
-                 control character"
+                 control character",
+                name = name
             )));
             return;
         };
@@ -490,8 +558,9 @@ impl ServerSession {
         }
         // The line editor acts on control characters even in quotes.
         if command.chars().any(char::is_control) {
-            cx.emit(ServerSessionEvent::Failed(format!(
-                "Can't open {label}: the command has a control character"
+            cx.emit(ServerSessionEvent::Failed(trf!(
+                "Can't open {name}: the command has a control character",
+                name = label
             )));
             return;
         }
@@ -584,9 +653,10 @@ impl ServerSession {
                             "could not open an extra terminal",
                         );
                         // The usual cause is the server's MaxSessions limit.
-                        cx.emit(ServerSessionEvent::Failed(format!(
+                        cx.emit(ServerSessionEvent::Failed(trf!(
                             "Could not open another terminal ({error}). \
-                         The host may limit sessions per connection."
+                         The host may limit sessions per connection.",
+                            error = tr_error(&error)
                         )));
                     }
                 }
@@ -610,8 +680,9 @@ impl ServerSession {
             Err(e) => {
                 self.is_split_pending = false;
                 tracing::warn!(%e, "could not open another local terminal");
-                cx.emit(ServerSessionEvent::Failed(format!(
-                    "Could not open another terminal ({e})."
+                cx.emit(ServerSessionEvent::Failed(trf!(
+                    "Could not open another terminal ({error}).",
+                    error = tr_error(&e)
                 )));
             }
         }
@@ -794,7 +865,7 @@ impl ServerSession {
             .into_any_element()
     }
 
-    fn activate_terminal(&mut self, ix: usize, cx: &mut Context<Self>) {
+    pub(crate) fn activate_terminal(&mut self, ix: usize, cx: &mut Context<Self>) {
         if ix >= self.terminals.len() {
             return;
         }
@@ -913,30 +984,28 @@ impl ServerSession {
             .iter()
             .filter(|terminal| self.has_full_screen_program(terminal, cx))
             .count();
-        let Some((work, pronoun)) = running_work(0, programs) else {
+        let (title, note) = match indexes.as_slice() {
+            [ix] => {
+                let label = self.tab_label(*ix, cx);
+                let note = running_work_note(0, programs, Some(&label), Closing::Terminal);
+                (tr("Close terminal?"), note)
+            }
+            _ => (
+                tr("Close terminals?"),
+                running_work_note(0, programs, None, Closing::Terminals),
+            ),
+        };
+        let Some(message) = note else {
             for terminal in &closing {
                 self.close_terminal_view(terminal, cx);
             }
             return;
         };
-        let (title, message) = match indexes.as_slice() {
-            [ix] => (
-                "Close terminal?",
-                format!(
-                    "{work} still running in {}. Closing the terminal stops {pronoun}.",
-                    self.tab_label(*ix, cx)
-                ),
-            ),
-            _ => (
-                "Close terminals?",
-                format!("{work} still running. Closing the terminals stops {pronoun}."),
-            ),
-        };
         let question = Question {
             title: title.into(),
             message: message.into(),
             preview: None,
-            confirm_label: "Close".into(),
+            confirm_label: tr("Close").into(),
             is_danger: true,
         };
         let closing: Vec<_> = closing.iter().map(Entity::downgrade).collect();
@@ -986,33 +1055,33 @@ impl ServerSession {
                 .ok();
             })
         };
-        let mut items = vec![item("tab-rename", "Rename", |this, ix, window, cx| {
+        let mut items = vec![item("tab-rename", tr("Rename"), |this, ix, window, cx| {
             this.start_tab_rename(ix, window, cx)
         })];
         if self.can_open_terminal() {
             items.push(if is_local_tab {
-                item("tab-duplicate", "Duplicate", |this, _, _, cx| {
+                item("tab-duplicate", tr("Duplicate"), |this, _, _, cx| {
                     this.open_local_terminal(cx)
                 })
             } else {
-                item("tab-duplicate", "Duplicate", |this, _, _, cx| {
+                item("tab-duplicate", tr("Duplicate"), |this, _, _, cx| {
                     this.open_extra_terminal(cx)
                 })
             });
         }
         if !self.is_local && !is_local_tab {
-            items.push(item("tab-reconnect", "Reconnect", |_, _, _, cx| {
+            items.push(item("tab-reconnect", tr("Reconnect"), |_, _, _, cx| {
                 cx.emit(ServerSessionEvent::ReconnectRequested)
             }));
         }
         // The shortcut closes the tab in front, which may be another one.
         let close_keys = keymap::label("tabs.close_terminal", cx);
-        let close = item("tab-close", "Close", Self::close_tab_or_session);
+        let close = item("tab-close", tr("Close"), Self::close_tab_or_session);
         items.push(close.bound_shortcut(close_keys.filter(|_| ix == self.active_terminal)));
         if count > 1 {
             items.push(item(
                 "tab-close-others",
-                "Close others",
+                tr("Close others"),
                 |this, ix, window, cx| {
                     let others = (0..this.terminals.len()).rev().filter(|&other| other != ix);
                     this.close_terminals_asking(others.collect(), window, cx);
@@ -1022,7 +1091,7 @@ impl ServerSession {
         if ix + 1 < count {
             items.push(item(
                 "tab-close-right",
-                "Close to the right",
+                tr("Close to the right"),
                 |this, ix, window, cx| {
                     let right = (ix + 1..this.terminals.len()).rev();
                     this.close_terminals_asking(right.collect(), window, cx);
@@ -1065,6 +1134,19 @@ impl ServerSession {
         // Clicking the header took the keys from the terminal.
         self.is_terminal_focus_pending = true;
         cx.notify();
+    }
+
+    /// The server panel on its Tools tab, with the list of `tool`.
+    pub(crate) fn show_server_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.server_panel
+            .update(cx, |panel, cx| panel.show_tool(tool, cx));
+        if !Preferences::is_server_panel_shown(cx) {
+            self.toggle_server_panel(cx);
+        }
+    }
+
+    pub(crate) fn server_tools(&self, cx: &App) -> Entity<ServerTools> {
+        self.server_panel.read(cx).tools.clone()
     }
 
     /// Show or hide the second file pane, the one with this computer or
@@ -1125,15 +1207,16 @@ impl ServerSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !std::mem::take(&mut self.is_terminal_focus_pending) {
+        if !self.is_terminal_focus_pending {
             return;
         }
         // Every tab switch asks for the focus, so this is where hidden tabs are told.
         self.set_in_front(true, cx);
-        // A dialog on top keeps the keyboard.
+        // A dialog on top keeps the keyboard; the focus is given once it closes.
         if window.has_active_dialog(cx) {
             return;
         }
+        self.is_terminal_focus_pending = false;
         if let Some(terminal) = self.active_terminal() {
             terminal.read(cx).focus_handle(cx).focus(window, cx);
         }
@@ -1236,11 +1319,11 @@ impl ServerSession {
     /// kept for a live connection.
     fn connection_state(&self, cx: &App) -> (&'static str, gpui::Hsla) {
         if self.disconnected.is_some() {
-            ("Disconnected", cx.theme().danger)
+            (tr("Disconnected"), cx.theme().danger)
         } else if self.reconnecting.is_some() {
-            ("Reconnecting", theme::text_dim())
+            (tr("Reconnecting"), theme::text_dim())
         } else {
-            ("Connected", theme::status_online())
+            (tr("Connected"), theme::status_online())
         }
     }
 
@@ -1348,13 +1431,16 @@ impl ServerSession {
                         }
                     })
                     .tooltip(|window, cx| {
-                        Tooltip::new(keymap::with_label("New terminal", "tabs.new_terminal", cx))
-                            .build(window, cx)
+                        Tooltip::new(keymap::with_label(
+                            tr("New terminal"),
+                            "tabs.new_terminal",
+                            cx,
+                        ))
+                        .build(window, cx)
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.open_extra_terminal(cx))),
             );
-            // Windows has no local shell yet.
-            if !self.is_local && cfg!(unix) {
+            if !self.is_local {
                 strip = strip.child(
                     header_button("terminal-tab-local", cx)
                         .map(|el| {
@@ -1367,7 +1453,7 @@ impl ServerSession {
                         })
                         .tooltip(|window, cx| {
                             Tooltip::new(keymap::with_label(
-                                "Local terminal beside",
+                                tr("Local terminal beside"),
                                 "tabs.local_beside",
                                 cx,
                             ))
@@ -1382,7 +1468,7 @@ impl ServerSession {
 
     /// The user's name for the tab, else what it was opened for, else the program's title,
     /// else its kind.
-    fn tab_label(&self, ix: usize, cx: &App) -> String {
+    pub(crate) fn tab_label(&self, ix: usize, cx: &App) -> String {
         let Some(terminal) = self.terminals.get(ix).map(|terminal| terminal.read(cx)) else {
             return String::new();
         };
@@ -1396,9 +1482,9 @@ impl ServerSession {
             return title.clone();
         }
         let kind = if terminal.is_local && !self.is_local {
-            "Local"
+            tr("Local")
         } else {
-            "Terminal"
+            tr("Terminal")
         };
         if self.terminals.len() > 1 {
             format!("{kind} {}", ix + 1)
@@ -1499,16 +1585,16 @@ impl ServerSession {
             .and_then(|terminal| terminal.read(cx).edited_file.clone())
             .or_else(|| {
                 self.split
-                    .map(|_| "Drag onto a pane to move it".to_string())
+                    .map(|_| tr("Drag onto a pane to move it").to_string())
             })
-            .unwrap_or_else(|| "Double-click to rename".to_string());
+            .unwrap_or_else(|| tr("Double-click to rename").to_string());
         let drag_preview = TabDragPreview {
             icon: self.tab_icon(ix, true, cx),
             label: label.clone().into(),
         };
         tab.cursor_pointer()
             .tab_button()
-            .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            .tooltip(controls::long_tooltip(tooltip))
             .when_some(
                 self.terminals.get(ix).filter(|_| self.terminals.len() > 1),
                 |el, terminal| {
@@ -1654,7 +1740,7 @@ impl ServerSession {
                     .path("icons/folder-open.svg")
                     .size(rems_from_px(14.)),
             )
-            .child("Files")
+            .child(tr("Files"))
             .when_some(
                 shortcut_hints::key("tabs.toggle_files", cx)
                     .filter(|_| shortcut_hints::is_shown(cx)),
@@ -1662,7 +1748,7 @@ impl ServerSession {
             )
             .tooltip(|window, cx| {
                 Tooltip::new(keymap::with_label(
-                    "Show or hide the file panes",
+                    tr("Show or hide the file panes"),
                     "tabs.toggle_files",
                     cx,
                 ))
@@ -1690,8 +1776,12 @@ impl ServerSession {
             |el, hint| el.child(shortcut_hints::corner_badge(hint)),
         )
         .tooltip(|window, cx| {
-            Tooltip::new(keymap::with_label("Server panel", "tabs.server_panel", cx))
-                .build(window, cx)
+            Tooltip::new(keymap::with_label(
+                tr("Server panel"),
+                "tabs.server_panel",
+                cx,
+            ))
+            .build(window, cx)
         })
         .on_click(cx.listener(|this, _, _, cx| this.toggle_server_panel(cx)))
         .into_any_element()
@@ -1706,15 +1796,15 @@ impl ServerSession {
             .and_then(|browser| browser.read(cx).left_source_name());
         let (icon, label): (&'static str, SharedString) = match peer_name {
             Some(name) => ("icons/server.svg", name.into()),
-            None if cfg!(target_os = "macos") => ("icons/laptop.svg", "Local".into()),
-            None => ("icons/monitor.svg", "Local".into()),
+            None if cfg!(target_os = "macos") => ("icons/laptop.svg", tr("Local").into()),
+            None => ("icons/monitor.svg", tr("Local").into()),
         };
         toggle_button("second-pane-toggle", is_shown, cx)
             .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
             .child(Icon::empty().path(icon).size(rems_from_px(14.)))
             .child(div().max_w(rems_from_px(140.)).truncate().child(label))
             .tooltip(|window, cx| {
-                Tooltip::new("Show or hide the second file pane").build(window, cx)
+                Tooltip::new(tr("Show or hide the second file pane")).build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_second_pane(cx)))
             .into_any_element()
@@ -1754,13 +1844,13 @@ impl ServerSession {
                 "layout-terminal-below",
                 TerminalPosition::Below,
                 "icons/panel-bottom.svg",
-                "Terminal below the files",
+                tr("Terminal below the files"),
             ))
             .child(option(
                 "layout-terminal-beside",
                 TerminalPosition::Beside,
                 "icons/panel-left.svg",
-                "Terminal beside the files",
+                tr("Terminal beside the files"),
             ))
             .into_any_element()
     }
@@ -1903,16 +1993,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn running_work_counts_transfers_and_programs() {
-        assert_eq!(running_work(0, 0), None);
-        assert_eq!(running_work(1, 0), Some(("1 transfer".to_string(), "it")));
+    fn running_work_is_told_in_whole_sentences() {
+        assert_eq!(running_work_note(0, 0, None, Closing::App), None);
         assert_eq!(
-            running_work(0, 2),
-            Some(("2 full-screen programs".to_string(), "them"))
+            running_work_note(1, 0, Some("web"), Closing::Tab).as_deref(),
+            Some("1 transfer still running in web. Closing the tab stops it.")
         );
         assert_eq!(
-            running_work(1, 1),
-            Some(("1 transfer and 1 full-screen program".to_string(), "them"))
+            running_work_note(0, 2, None, Closing::App).as_deref(),
+            Some("2 full-screen programs still running. Quitting stops them.")
+        );
+        assert_eq!(
+            running_work_note(1, 1, Some("web"), Closing::Host).as_deref(),
+            Some(
+                "1 transfer and 1 full-screen program still running in web. \
+                 Deleting the host stops them."
+            )
+        );
+        assert_eq!(paused_note(0), None);
+        assert_eq!(
+            paused_note(1).as_deref(),
+            Some("1 paused transfer cannot be resumed afterwards.")
         );
     }
 

@@ -17,8 +17,11 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 
+use crate::core_errors::tr_error;
 use crate::file_edit::SyncState;
+use crate::i18n::tr;
 use crate::theme;
+use crate::trf;
 use crate::ui::confirm_dialog::{ask_to_save, UnsavedAnswer};
 use crate::ui::file_text::{
     colour_language, decode, encode, indents_with_tabs, language_for, replace_file, FileFormat,
@@ -81,7 +84,13 @@ fn read_version(local: &Path, name: &str) -> DiskVersion {
     // Before the read, so that a write during it shows as a newer version.
     let mtime = mtime_of(local);
     let read = || -> Result<FileText, String> {
-        let could_not_open = |e| format!("Could not open {name}: {e}");
+        let could_not_open = |e: std::io::Error| {
+            trf!(
+                "Could not open {filename}: {error}",
+                filename = name,
+                error = tr_error(&e)
+            )
+        };
         let size = std::fs::metadata(local).map_err(could_not_open)?.len();
         if size > EDIT_MAX_BYTES {
             return Err(NotEditable::TooLarge.message(name));
@@ -182,12 +191,12 @@ impl FileEditor {
                 self.read_disk_again(cx);
             }
             if self.incoming.is_some() {
-                self.save_error = Some("choose a version above first".into());
+                self.save_error = Some(tr("choose a version above first").into());
                 return false;
             }
             if let Err(e) = self.write(cx) {
                 tracing::warn!(target: "flint::file_edit", ?e, local = %self.local.display(), "editor could not save");
-                self.save_error = Some(e.to_string());
+                self.save_error = Some(tr_error(&e));
                 return false;
             }
         }
@@ -340,14 +349,14 @@ fn state_text(
     sync: &SyncState,
 ) -> (String, bool) {
     if let Some(error) = save_error {
-        return (format!("Not saved: {error}"), true);
+        return (trf!("Not saved: {error}", error = error), true);
     }
     match sync {
-        SyncState::Uploading => ("Saving\u{2026}".into(), false),
-        SyncState::Conflict => ("Not sent: the file changed on the host".into(), true),
-        SyncState::Error(error) => (format!("Not sent: {error}"), true),
-        SyncState::Idle | SyncState::Synced { .. } if is_unsent => ("Not sent".into(), true),
-        SyncState::Synced { .. } if !is_changed => ("Saved".into(), false),
+        SyncState::Uploading => (tr("Saving\u{2026}").into(), false),
+        SyncState::Conflict => (tr("Not sent: the file changed on the host").into(), true),
+        SyncState::Error(error) => (trf!("Not sent: {error}", error = tr_error(error)), true),
+        SyncState::Idle | SyncState::Synced { .. } if is_unsent => (tr("Not sent").into(), true),
+        SyncState::Synced { .. } if !is_changed => (tr("Saved").into(), false),
         SyncState::Idle | SyncState::Synced { .. } => (String::new(), false),
     }
 }
@@ -393,9 +402,9 @@ impl FileEditor {
                 Button::new("editor-save")
                     .xsmall()
                     .primary()
-                    .child("Save")
-                    .disabled(self.is_read_only())
-                    .tooltip(keymap::with_label("Save", "files.save_edit", cx))
+                    .child(tr("Save"))
+                    .disabled(self.is_read_only() || !has_dot)
+                    .tooltip(keymap::with_label(tr("Save"), "files.save_edit", cx))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.save(cx);
                     })),
@@ -405,7 +414,7 @@ impl FileEditor {
                     .ghost()
                     .small()
                     .icon(IconName::Close)
-                    .tooltip("Close")
+                    .tooltip(tr("Close"))
                     .on_click(
                         cx.listener(|this, _, window, cx| this.leave_asking(None, window, cx)),
                     ),
@@ -435,23 +444,25 @@ impl FileEditor {
         };
         let Some(version) = &self.incoming else {
             return self.is_read_only().then(|| {
-                bar("Read only: the lines of this file end in different ways, and saving it here would change them.".into())
+                bar(tr("Read only: the lines of this file end in different ways, and saving it here would change them.").into())
             });
         };
-        let keep = controls::quiet_button("editor-keep", "Keep my text")
+        let keep = controls::quiet_button("editor-keep", tr("Keep my text"))
             .on_click(cx.listener(|this, _, _, cx| this.keep_text(cx)));
         Some(match &version.text {
-            Ok(_) => bar("This file was changed outside the editor.".into())
+            Ok(_) => bar(tr("This file was changed outside the editor.").into())
                 .child(keep)
                 .child(
-                    controls::quiet_button("editor-load", "Load the new version").on_click(
+                    controls::quiet_button("editor-load", tr("Load the new version")).on_click(
                         cx.listener(|this, _, window, cx| this.load_incoming(window, cx)),
                     ),
                 ),
-            Err(reason) => {
-                bar(format!("This file was changed outside the editor. {reason}").into())
-                    .child(keep)
-            }
+            Err(reason) => bar(format!(
+                "{} {reason}",
+                tr("This file was changed outside the editor.")
+            )
+            .into())
+            .child(keep),
         })
     }
 
@@ -477,10 +488,10 @@ impl FileEditor {
             .border_color(theme::border())
             .text_size(rems_from_px(11.5))
             .text_color(cx.theme().muted_foreground)
-            .child(div().flex_none().child(format!(
-                "Line {}, column {}",
-                position.line + 1,
-                position.character + 1
+            .child(div().flex_none().child(trf!(
+                "Line {line}, column {column}",
+                line = position.line + 1,
+                column = position.character + 1
             )))
             .children((self.format.ending == LineEnding::Crlf).then_some("CRLF"))
             .children(
@@ -499,7 +510,7 @@ impl FileEditor {
             .children(is_refused_for_user(&self.sync, self.is_root).then(|| {
                 Button::new("editor-save-root")
                     .xsmall()
-                    .child("Save as root")
+                    .child(tr("Save as root"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FileEditorEvent::RootWanted)))
             }))
     }

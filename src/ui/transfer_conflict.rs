@@ -8,10 +8,12 @@ use gpui_component::{
     WindowExt as _,
 };
 
+use crate::i18n::tr;
 use crate::ui::file_pane::{fmt_mtime, fmt_size};
 use crate::ui::sftp_browser::{SftpBrowser, Side};
 use crate::ui::{controls, dialog_chrome};
 use crate::ui::{rems_from_px, scaled_px};
+use crate::{trf, trn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConflictChoice {
@@ -105,41 +107,44 @@ pub fn free_name(name: &str, is_folder: bool, is_taken: impl Fn(&str) -> bool) -
 fn facts_line(label: &str, facts: &FileFacts) -> String {
     let mut parts = Vec::new();
     if facts.is_folder {
-        parts.push("folder".to_string());
+        parts.push(tr("folder").to_string());
     } else {
         parts.push(fmt_size(facts.size));
     }
     if facts.mtime != 0 {
-        parts.push(format!("changed {}", fmt_mtime(facts.mtime)));
+        parts.push(trf!("changed {when}", when = fmt_mtime(facts.mtime)));
     }
     format!("{label}: {}", parts.join(", "))
 }
 
 fn for_all_label(other_count: usize) -> String {
-    if other_count == 1 {
-        return "Do the same for the 1 other conflict".to_string();
-    }
-    format!("Do the same for the {other_count} other conflicts")
+    trn!(
+        other_count,
+        "Do the same for the {count} other conflict",
+        "Do the same for the {count} other conflicts"
+    )
 }
 
 fn explanation(conflict: &TransferConflict) -> Option<&'static str> {
     if !conflict.can_overwrite() {
-        return Some(
-            "A file cannot replace a folder, or a folder a file. \
-             Skip it or keep both under a new name.",
-        );
+        return Some(tr("A file cannot replace a folder, or a folder a file. \
+             Skip it or keep both under a new name."));
     }
     if conflict.is_folder_merge() {
-        return Some(
+        return Some(tr(
             "Merge copies into the existing folder. Files inside it that have \
              the same name are replaced without asking.",
-        );
+        ));
     }
     None
 }
 
 fn place_line(conflict: &TransferConflict) -> String {
-    format!("In {} on {}.", conflict.target_dir, conflict.target_label)
+    trf!(
+        "In {folder} on {host}.",
+        folder = conflict.target_dir,
+        host = conflict.target_label
+    )
 }
 
 fn resolve(browser: &WeakEntity<SftpBrowser>, id: u64, choice: ConflictChoice, cx: &mut App) {
@@ -184,9 +189,9 @@ pub fn transfer_conflict_dialog(
     let id = conflict.id;
 
     let overwrite_label = if conflict.is_folder_merge() {
-        "Merge"
+        tr("Merge")
     } else {
-        "Overwrite"
+        tr("Overwrite")
     };
 
     let toggle_browser = browser.clone();
@@ -204,9 +209,9 @@ pub fn transfer_conflict_dialog(
         .child(
             v_flex()
                 .gap(rems_from_px(10.))
-                .child(controls::dialog_title(format!(
-                    "\"{}\" already exists",
-                    conflict.name
+                .child(controls::dialog_title(trf!(
+                    "\"{name}\" already exists",
+                    name = conflict.name
                 )))
                 .child(
                     div()
@@ -219,8 +224,8 @@ pub fn transfer_conflict_dialog(
                         .gap(rems_from_px(2.))
                         .text_size(rems_from_px(12.))
                         .text_color(muted)
-                        .child(facts_line("Incoming", &conflict.source))
-                        .child(facts_line("Existing", &conflict.existing)),
+                        .child(facts_line(tr("Incoming"), &conflict.source))
+                        .child(facts_line(tr("Existing"), &conflict.existing)),
                 )
                 .children(explanation(conflict).map(|text| {
                     div()
@@ -248,7 +253,7 @@ pub fn transfer_conflict_dialog(
                 .child(
                     div().mt(rems_from_px(4.)).child(controls::dialog_footer(
                         choice_button(
-                            controls::quiet_button("transfer-conflict-skip", "Skip"),
+                            controls::quiet_button("transfer-conflict-skip", tr("Skip")),
                             browser,
                             id,
                             ConflictChoice::Skip,
@@ -260,12 +265,12 @@ pub fn transfer_conflict_dialog(
                                 if conflict.can_overwrite() {
                                     controls::quiet_button(
                                         "transfer-conflict-keep-both",
-                                        "Keep both",
+                                        tr("Keep both"),
                                     )
                                 } else {
                                     controls::primary_button(
                                         "transfer-conflict-keep-both",
-                                        "Keep both",
+                                        tr("Keep both"),
                                     )
                                 },
                                 browser,

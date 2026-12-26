@@ -51,7 +51,7 @@ serde_json = "1"
 dirs = "5"
 rfd = "0.14"
 notify = "=8.2.0"
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["io-std", "io-util", "macros", "net", "rt", "sync", "time"] }
 base64 = "0.22"
 async-channel = "2"
 futures = "0.3"
@@ -69,6 +69,8 @@ ed25519-dalek = "2"
 # Local deletes go to the Trash. Before 5.4.1, Windows deleted for good
 # what the Recycle Bin refused.
 trash = "5.4.2"
+# The language of the computer. Already built for gpui.
+sys-locale = "0.3"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -83,7 +85,7 @@ objc2-local-authentication = { version = "0.3", default-features = false, featur
 
 [target.'cfg(windows)'.dependencies]
 # Windows Hello unlock (UserConsentVerifier) and the vault keys in Credential Manager.
-windows = { version = "0.54", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security_Credentials", "Foundation", "Security_Credentials_UI", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading"] }
+windows = { version = "0.54", features = ["Win32_Storage_FileSystem", "Win32_Foundation", "Win32_Security_Credentials", "Foundation", "Security_Credentials_UI", "Win32_System_WinRT", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_Security_Authorization"] }
 raw-window-handle = "0.6"
 winreg = "0.52"
 # Termius local import (Windows only): NaCl secretbox field decryption and

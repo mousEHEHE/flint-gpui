@@ -1,18 +1,24 @@
+use flint_core::shell_setup::{BASH_COMMAND_MARKS, ZSH_COMMAND_MARKS};
 use gpui::prelude::*;
-use gpui::{div, App, Context, Hsla, SharedString, Window};
-use gpui_component::{h_flex, select::Select, v_flex, Sizable as _};
+use gpui::{div, App, ClipboardItem, Context, Hsla, SharedString, Window};
+use gpui_component::{h_flex, v_flex};
 
+use crate::i18n::{group_thousands, tr};
 use crate::preferences::{
     Preferences, TerminalBell, TerminalCursorShape, TerminalFont, TerminalScheme,
     DEFAULT_TERMINAL_FONT_SIZE, TERMINAL_KEEPALIVE_SECS, TERMINAL_LINE_HEIGHTS, TERMINAL_PADDINGS,
     TERMINAL_SCROLLBACK_LINES,
 };
+use crate::trf;
 use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::terminal_palette::TerminalColors;
 
 use super::appearance::font_choices;
-use super::common::{count_set, is_modified, reset_to_default, row, with_reset};
+use super::common::{
+    count_set, findable, is_modified, reset_to_default, row, wide_row, with_reset,
+};
 use super::view::{InstalledTerminalFonts, SettingsView};
 use super::SettingsSection;
 use crate::ui::controls::{self, group, Choice, ListSelect};
@@ -41,13 +47,18 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         v_flex()
-            .child(render_terminal_preview(cx).mt(rems_from_px(20.)))
-            .child(group("Text", self.render_terminal_text_rows(window, cx)))
-            .child(group("Cursor", self.render_terminal_cursor_rows(cx)))
-            .child(group("Behavior", self.render_terminal_behavior_rows(cx)))
-            .child(group("Typing", render_terminal_typing(cx)))
+            .child(render_terminal_preview(cx).mt(rems_from_px(34.)))
+            .child(group(
+                tr("Text"),
+                self.render_terminal_text_rows(window, cx),
+            ))
+            .child(group(tr("Cursor"), self.render_terminal_cursor_rows(cx)))
+            .child(group(
+                tr("Behavior"),
+                self.render_terminal_behavior_rows(cx),
+            ))
+            .child(group(tr("Typing"), render_terminal_typing(cx)))
             .child(self.render_terminal_advanced(cx))
-            .child(group("", vec![render_reset_all(cx).into_any_element()]))
     }
 
     fn render_terminal_text_rows(
@@ -83,20 +94,10 @@ impl SettingsView {
         );
 
         vec![
+            row(tr("Font"), None, font_control).into_any_element(),
+            row(tr("Size"), zoom_hint(cx), size_control).into_any_element(),
             row(
-                "Font",
-                Some("Lists every installed family; pick a monospaced one.".into()),
-                font_control,
-            )
-            .into_any_element(),
-            row(
-                "Font size",
-                Some("Shared by every terminal. The zoom shortcuts change it too.".into()),
-                size_control,
-            )
-            .into_any_element(),
-            row(
-                "Color scheme",
+                tr("Colors"),
                 None,
                 with_reset(
                     "terminal-scheme-reset",
@@ -113,8 +114,8 @@ impl SettingsView {
     fn render_terminal_cursor_rows(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         vec![
             row(
-                "Cursor shape",
-                Some("Apps such as vim can ask for another shape while they run.".into()),
+                tr("Shape"),
+                None,
                 with_reset(
                     "terminal-cursor-shape-reset",
                     is_modified(cx, |p| p.terminal_cursor_shape),
@@ -129,8 +130,8 @@ impl SettingsView {
             )
             .into_any_element(),
             row(
-                "Blinking cursor",
-                Some("Only while the terminal has the keyboard".into()),
+                tr("Blinking"),
+                None,
                 with_reset(
                     "terminal-cursor-blink-reset",
                     is_modified(cx, |p| p.is_terminal_cursor_blinking),
@@ -160,27 +161,32 @@ impl SettingsView {
             &[TerminalBell::Off, TerminalBell::Visual],
             Preferences::terminal_bell(cx),
             |bell| match bell {
-                TerminalBell::Off => "Off".to_string(),
-                TerminalBell::Visual => "Flash".to_string(),
+                TerminalBell::Off => tr("Off").to_string(),
+                TerminalBell::Visual => tr("Flash").to_string(),
             },
             |prefs, bell| prefs.terminal_bell = bell,
         );
-        vec![row(
-            "Bell",
-            Some(
-                "Flash flashes the terminal, and puts a dot on its tab when it is out of \
-                 sight."
+        vec![
+            row(
+                tr("Bell"),
+                Some(
+                    tr(
+                        "Flash flashes the terminal, and puts a dot on its tab when it is out of \
+                 sight.",
+                    )
                     .into(),
-            ),
-            with_reset(
-                "terminal-bell-reset",
-                is_modified(cx, |p| p.terminal_bell),
-                |_, cx| reset_to_default(cx, |p, d| p.terminal_bell = d.terminal_bell),
-                self.dropdown("terminal-bell", bell_choices, cx),
-                cx,
-            ),
-        )
-        .into_any_element()]
+                ),
+                with_reset(
+                    "terminal-bell-reset",
+                    is_modified(cx, |p| p.terminal_bell),
+                    |_, cx| reset_to_default(cx, |p, d| p.terminal_bell = d.terminal_bell),
+                    self.dropdown("terminal-bell", bell_choices, cx),
+                    cx,
+                ),
+            )
+            .into_any_element(),
+            render_command_marks_row(cx).into_any_element(),
+        ]
     }
 
     fn render_terminal_advanced(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -200,22 +206,22 @@ impl SettingsView {
         let scrollback_choices = choices(
             &TERMINAL_SCROLLBACK_LINES,
             Preferences::terminal_scrollback_lines(cx),
-            |lines| format!("{} lines", group_thousands(lines)),
+            |lines| trf!("{lines} lines", lines = group_thousands(lines)),
             |prefs, lines| prefs.terminal_scrollback_lines = lines,
         );
         let keepalive_choices = choices(
             &TERMINAL_KEEPALIVE_SECS,
             Preferences::terminal_keepalive_secs(cx),
             |secs| match secs {
-                0 => "Off".to_string(),
-                secs => format!("Every {secs} s"),
+                0 => tr("Off").to_string(),
+                secs => trf!("Every {secs} s", secs = secs),
             },
             |prefs, secs| prefs.terminal_keepalive_secs = secs,
         );
         let mut rows = vec![
             row(
-                "Line height",
-                Some("Row height as a multiple of the font size".into()),
+                tr("Line height"),
+                None,
                 with_reset(
                     "terminal-line-height-reset",
                     is_modified(cx, |p| p.terminal_line_height),
@@ -228,8 +234,8 @@ impl SettingsView {
             )
             .into_any_element(),
             row(
-                "Padding",
-                Some("Space between the edges of the terminal and its text".into()),
+                tr("Padding"),
+                None,
                 with_reset(
                     "terminal-padding-reset",
                     is_modified(cx, |p| p.terminal_padding),
@@ -240,8 +246,8 @@ impl SettingsView {
             )
             .into_any_element(),
             row(
-                "Scrollback",
-                Some("Lines kept per terminal. Applies to new terminals.".into()),
+                tr("Scrollback"),
+                Some(tr("Lines kept per terminal. Applies to new terminals.").into()),
                 with_reset(
                     "terminal-scrollback-reset",
                     is_modified(cx, |p| p.terminal_scrollback_lines),
@@ -256,11 +262,13 @@ impl SettingsView {
             )
             .into_any_element(),
             row(
-                "Keepalive",
+                tr("Keepalive"),
                 Some(
-                    "How often flint checks that the server still answers. Applies to new \
-                     connections."
-                        .into(),
+                    tr(
+                        "How often flint checks that the server still answers. Applies to new \
+                     connections.",
+                    )
+                    .into(),
                 ),
                 with_reset(
                     "terminal-keepalive-reset",
@@ -279,10 +287,10 @@ impl SettingsView {
         if cfg!(target_os = "macos") {
             rows.push(
                 row(
-                    "Use Option as Meta",
+                    tr("Use Option as Meta"),
                     Some(
-                        "Option+key sends Esc+key instead of typing the character your keyboard \
-                         layout gives."
+                        tr("Option+key sends Esc+key instead of typing the character your keyboard \
+                         layout gives.")
                             .into(),
                     ),
                     with_reset(
@@ -303,8 +311,28 @@ impl SettingsView {
             );
         }
         let changed = advanced_changes(cx.global::<Preferences>());
-        self.advanced_group(SettingsSection::Terminal, changed, rows, cx)
+        self.advanced_group(
+            SettingsSection::Terminal,
+            changed,
+            rows,
+            render_reset_all(cx),
+            cx,
+        )
     }
+}
+
+/// The keys that change the size too, unless the user took one of them away.
+fn zoom_hint(cx: &App) -> Option<SharedString> {
+    let bigger = keymap::label("terminal.font_bigger", cx)?;
+    let smaller = keymap::label("terminal.font_smaller", cx)?;
+    Some(
+        trf!(
+            "{bigger} and {smaller} change it too",
+            bigger = bigger,
+            smaller = smaller
+        )
+        .into(),
+    )
 }
 
 /// How many values under "Advanced" differ from the defaults.
@@ -331,7 +359,7 @@ pub(crate) fn render_terminal_font_select(
     // The first entry is the font of the fixed list, used when no family is picked.
     let listed = Preferences::terminal_font(cx);
     let default_label = if listed == TerminalFont::CascadiaCode {
-        "Bundled (Cascadia Code)"
+        tr("Bundled (Cascadia Code)")
     } else {
         listed.family()
     };
@@ -340,13 +368,7 @@ pub(crate) fn render_terminal_font_select(
         .unwrap_or_default()
         .into();
     select.sync(font_items, &current_font, window, cx);
-    div().w(rems_from_px(controls::CONTROL_WIDTH)).child(
-        controls::styled_as_dropdown(Select::new(&select.state))
-            .id("terminal-font-select")
-            .small()
-            .menu_width(rems_from_px(280.))
-            .search_placeholder("Search fonts"),
-    )
+    controls::font_dropdown(select, "terminal-font-select", window, cx)
 }
 
 pub(crate) fn render_terminal_font_size(cx: &App) -> gpui::Div {
@@ -380,12 +402,8 @@ pub(crate) fn render_copy_on_select(cx: &App) -> gpui_component::switch::Switch 
 fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
     vec![
         row(
-            "Suggest commands from history",
-            Some(
-                "Shows matching commands as you type. Reads the host's shell history when a \
-                 session connects."
-                    .into(),
-            ),
+            tr("Suggest commands from history"),
+            Some(tr("Reads the host's shell history when a session connects").into()),
             with_reset(
                 "terminal-suggestions-reset",
                 is_modified(cx, |p| p.is_suggestions_enabled),
@@ -406,8 +424,8 @@ fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
         )
         .into_any_element(),
         row(
-            "Copy on select",
-            Some("Selecting text with the mouse copies it to the clipboard.".into()),
+            tr("Copy on select"),
+            None,
             with_reset(
                 "terminal-copy-on-select-reset",
                 is_modified(cx, |p| p.is_copy_on_select),
@@ -420,21 +438,47 @@ fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
     ]
 }
 
+/// flint installs nothing on a server, so the user adds the line.
+fn render_command_marks_row(cx: &App) -> gpui::Div {
+    let keys = ["terminal.previous_command", "terminal.next_command"]
+        .into_iter()
+        .filter_map(|id| keymap::label(id, cx));
+    let copy = |id: &'static str, label: &'static str, line: &'static str| {
+        controls::quiet_button(id, label)
+            .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.into())))
+    };
+    let label = tr("Jump between commands");
+    let content = wide_row(
+        controls::label_with_keys(label, keys),
+        tr(
+            "Add this line to the end of .bashrc (bash 4.4 or newer) or .zshrc on the host. \
+             fish 4 does it by itself.",
+        ),
+        h_flex()
+            .gap(rems_from_px(8.))
+            .child(copy("marks-bash", tr("Copy for bash"), BASH_COMMAND_MARKS))
+            .child(copy("marks-zsh", tr("Copy for zsh"), ZSH_COMMAND_MARKS)),
+    );
+    findable(label, content)
+}
+
 fn render_reset_all(cx: &App) -> gpui::Div {
-    let button = controls::danger_button("terminal-reset-all", "Reset all", true, cx).on_click(
+    let button = controls::danger_button("terminal-reset-all", tr("Reset all"), true, cx).on_click(
         |_, window, cx| {
             let question = Question {
-                title: "Reset all terminal settings?".into(),
-                message: "Text, cursor, behavior and typing settings go back to their defaults."
-                    .into(),
+                title: tr("Reset all terminal settings?").into(),
+                message: tr(
+                    "Text, cursor, behavior and typing settings go back to their defaults.",
+                )
+                .into(),
                 preview: None,
-                confirm_label: "Reset".into(),
+                confirm_label: tr("Reset").into(),
                 is_danger: true,
             };
             confirm_dialog::ask(question, window, cx, reset_terminal);
         },
     );
-    row("Reset all terminal settings", None, button)
+    row(tr("Reset all terminal settings"), None, button)
 }
 
 fn reset_terminal(_: &mut Window, cx: &mut App) {
@@ -458,13 +502,6 @@ fn reset_terminal(_: &mut Window, cx: &mut App) {
 
 /// A few made-up lines in the terminal's colours, font and size, so a change
 /// shows here at once.
-fn group_thousands(number: usize) -> String {
-    match number {
-        0..1_000 => number.to_string(),
-        _ => format!("{},{:03}", number / 1_000, number % 1_000),
-    }
-}
-
 pub(crate) fn render_terminal_preview(cx: &App) -> gpui::Div {
     let colors = TerminalColors::current(cx);
     let font = crate::ui::terminal_element::terminal_font_family(cx);
@@ -517,16 +554,6 @@ pub(crate) fn render_terminal_preview(cx: &App) -> gpui::Div {
         .text_size(rems_from_px(size))
         .line_height(rems_from_px(line_height))
         .text_color(fg)
-        .child(
-            div()
-                .absolute()
-                .top(rems_from_px(10.))
-                .right(rems_from_px(12.))
-                .font_family(crate::theme::ui_font())
-                .text_size(rems_from_px(11.))
-                .text_color(dim)
-                .child("Preview"),
-        )
         .child(prompt("ls -l /srv/app"))
         .child(line(vec![
             ("drwxr-xr-x  2 deploy deploy 4096 ", blue),

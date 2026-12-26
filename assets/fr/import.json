@@ -1,0 +1,166 @@
+{
+  "\"{name}\"": "« {name} »",
+  "A few basics": "Quelques réglages de base",
+  "All your computers": "Tous vos ordinateurs",
+  "Already use flint? Continue with GitHub and your hosts come back.": "Vous utilisez déjà flint ? Continuez avec GitHub pour retrouver vos hôtes.",
+  "Backup password": "Mot de passe de la sauvegarde",
+  "Check for updates": "Rechercher des mises à jour",
+  "Continue with GitHub": "Continuer avec GitHub",
+  "Could not find Termius data on this computer. Is Termius installed and signed in?": "Aucune donnée Termius trouvée sur cet ordinateur. Termius est-il installé et connecté ?",
+  "Could not open the backup: {error}.": "Impossible d’ouvrir la sauvegarde : {error}.",
+  "Could not read it: {error}": "Lecture impossible : {error}",
+  "Could not read the Termius database: {error}": "Impossible de lire la base de données de Termius : {error}",
+  "Could not read the Termius encryption key: {error}": "Impossible de lire la clé de chiffrement de Termius : {error}",
+  "Encrypted here, so our server can't read them": "Chiffrés ici, notre serveur ne peut donc pas les lire",
+  "Every feature except sync and teams": "Toutes les fonctions sauf la synchronisation et les équipes",
+  "Found the Termius database but could not read any hosts or snippets from it. This Termius version may store its data in a way flint cannot read yet.": "La base de données Termius a été trouvée, mais aucun hôte ni snippet n’a pu y être lu. Cette version de Termius stocke peut-être ses données d’une façon que flint ne sait pas encore lire.",
+  "Found {count} hosts. Hosts already in the vault are unchecked.": [
+    "{count} hôte trouvé. Les hôtes déjà dans le coffre sont décochés.",
+    "{count} hôtes trouvés. Les hôtes déjà dans le coffre sont décochés."
+  ],
+  "Found {hosts} and {snippets}. The ones already in the vault are unchecked.": "Trouvé : {hosts} et {snippets}. Les éléments déjà dans le coffre sont décochés.",
+  "Free, and lets you join teams": "Gratuit, et permet de rejoindre des équipes",
+  "From a file: flint backup, termius-export JSON, MobaXterm, Xshell, SecureCRT or CSV. From a folder: Xshell, SecureCRT or MobaXterm.": "Depuis un fichier : sauvegarde flint, JSON termius-export, MobaXterm, Xshell, SecureCRT ou CSV. Depuis un dossier : Xshell, SecureCRT ou MobaXterm.",
+  "From a file…": "Depuis un fichier…",
+  "From a folder…": "Depuis un dossier…",
+  "How much of the desktop shows through.": "La part du bureau visible à travers.",
+  "Import": "Importer",
+  "Import from Termius on this computer": "Importer depuis Termius sur cet ordinateur",
+  "Import {count}": "Importer {count}",
+  "Imported {count} hosts, but the vault could not be saved ({error}). They will be gone on restart.": [
+    "{count} hôte importé, mais le coffre n’a pas pu être enregistré ({error}). Il disparaîtra au redémarrage.",
+    "{count} hôtes importés, mais le coffre n’a pas pu être enregistré ({error}). Ils disparaîtront au redémarrage."
+  ],
+  "Imported {count} hosts.": [
+    "{count} hôte importé.",
+    "{count} hôtes importés."
+  ],
+  "Keep it local": "Rester en local",
+  "Looking for hosts in ~/.ssh/config and PuTTY sessions…": "Recherche d’hôtes dans ~/.ssh/config et les sessions PuTTY…",
+  "No account": "Sans compte",
+  "Not used by a host": "Non utilisées par un hôte",
+  "Nothing in ~/.ssh/config or PuTTY. You can still import from a file or a folder.": "Rien dans ~/.ssh/config ni dans PuTTY. Vous pouvez toujours importer depuis un fichier ou un dossier.",
+  "One encrypted file on your disk": "Un seul fichier chiffré sur votre disque",
+  "Only this computer": "Cet ordinateur seul",
+  "Other keys and proxies": "Autres clés et proxys",
+  "Pick a look. You can change it any time in Settings. No account needed.": "Choisissez une apparence. Vous pourrez la changer à tout moment dans les Réglages. Aucun compte requis.",
+  "RDP, not SSH": "RDP, pas SSH",
+  "Read the Termius installed here directly. Needs access to its data and the system keychain.": "Lit directement le Termius installé ici. Nécessite l’accès à ses données et au trousseau système.",
+  "SOCKS on the server": "SOCKS sur le serveur",
+  "SSH agent forwarding is now off for {count} hosts. Turn it on in the settings of a host you trust.": [
+    "Le transfert d’agent SSH est maintenant désactivé pour {count} hôte. Activez-le dans les réglages d’un hôte de confiance.",
+    "Le transfert d’agent SSH est maintenant désactivé pour {count} hôtes. Activez-le dans les réglages d’un hôte de confiance."
+  ],
+  "Same hosts, keys and snippets": "Les mêmes hôtes, clés et snippets",
+  "Saved passwords are not imported.": "Les mots de passe enregistrés ne sont pas importés.",
+  "Set up your terminal": "Configurez votre terminal",
+  "Skipped {count} records: {names}.": [
+    "{count} enregistrement ignoré : {names}.",
+    "{count} enregistrements ignorés : {names}."
+  ],
+  "Telnet, not SSH": "Telnet, pas SSH",
+  "Termius is running, so recent changes may be missing. Quit Termius and import again for a complete read.": "Termius est en cours d’exécution, des changements récents peuvent donc manquer. Quittez Termius et relancez l’importation pour une lecture complète.",
+  "The Sessions folder of Xshell or SecureCRT.": "Le dossier Sessions de Xshell ou SecureCRT.",
+  "The Termius key in the system keychain does not match its database ({count} encrypted fields could not be opened). Open Termius and sign in again, then retry.": [
+    "La clé Termius du trousseau système ne correspond pas à sa base de données ({count} champ chiffré n’a pas pu être ouvert). Ouvrez Termius, reconnectez-vous, puis réessayez.",
+    "La clé Termius du trousseau système ne correspond pas à sa base de données ({count} champs chiffrés n’ont pas pu être ouverts). Ouvrez Termius, reconnectez-vous, puis réessayez."
+  ],
+  "The backup holds nothing that is not here yet.": "La sauvegarde ne contient rien qui ne soit déjà ici.",
+  "The folder is too big, so only a part of it was read.": "Le dossier est trop volumineux, seule une partie a été lue.",
+  "The password column is not imported.": "La colonne des mots de passe n’est pas importée.",
+  "The vault is locked. Unlock it and try again.": "Le coffre est verrouillé. Déverrouillez-le et réessayez.",
+  "There are no hosts or snippets in it that can be imported.": "Il ne contient aucun hôte ni snippet importable.",
+  "There are no hosts or snippets in it.": "Il ne contient aucun hôte ni snippet.",
+  "There are {count} hosts. Only the first {limit} are listed.": [
+    "Il y a {count} hôte. Seuls les {limit} premiers sont listés.",
+    "Il y a {count} hôtes. Seuls les {limit} premiers sont listés."
+  ],
+  "Unix socket": "socket Unix",
+  "Use defaults": "Par défaut",
+  "VNC, not SSH": "VNC, pas SSH",
+  "Welcome to flint": "Bienvenue dans flint",
+  "Where should your hosts live?": "Où conserver vos hôtes ?",
+  "You can change these any time in Settings.": "Vous pouvez les changer à tout moment dans les Réglages.",
+  "You can turn sync on or off later in Settings.": "Vous pourrez activer ou désactiver la synchronisation plus tard dans les Réglages.",
+  "address not understood": "adresse non comprise",
+  "agent|import": "agent",
+  "bad port, now 22": "port incorrect, 22 utilisé",
+  "exists": "existe déjà",
+  "file \"{name}\" ({error})": "fichier « {name} » ({error})",
+  "firewall {firewall} not imported": "pare-feu {firewall} non importé",
+  "flint does not know this format. The first line of a CSV file must name its columns, and one of them host or address.": "flint ne reconnaît pas ce format. La première ligne d’un fichier CSV doit nommer ses colonnes, dont l’une host ou address.",
+  "folder \"{name}\" ({error})": "dossier « {name} » ({error})",
+  "forward skipped ({reason}): {value}": "redirection ignorée ({reason}) : {value}",
+  "forwards not imported": "redirections non importées",
+  "gateway {gateway} not imported": "passerelle {gateway} non importée",
+  "group {name} ({error})": "groupe {name} ({error})",
+  "host \"{label}\" (listed twice)": "hôte « {label} » (présent deux fois)",
+  "host \"{label}\" (no address)": "hôte « {label} » (sans adresse)",
+  "host \"{label}\" ({reason})": "hôte « {label} » ({reason})",
+  "host without a label (no address)": "hôte sans libellé (sans adresse)",
+  "host {name} ({error})": "hôte {name} ({error})",
+  "jump hosts too deep or in a loop": "hôtes de rebond trop imbriqués ou en boucle",
+  "jump not understood": "rebond non compris",
+  "key passphrase": "phrase secrète de la clé",
+  "key {name} ({error}; hosts that use it are imported without a key)": "clé {name} ({error} ; les hôtes qui l’utilisent sont importés sans clé)",
+  "key {name} not imported": "clé {name} non importée",
+  "key|import": "clé",
+  "larger than {size} MB": "plus de {size} Mo",
+  "no Termius key in Credential Manager": "aucune clé Termius dans le Gestionnaire d’informations d’identification",
+  "no address": "sans adresse",
+  "no user name for {login}": "aucun nom d’utilisateur pour {login}",
+  "not SSH": "pas SSH",
+  "not a file": "ce n’est pas un fichier",
+  "not a termius-export file ({error})": "ce n’est pas un fichier termius-export ({error})",
+  "not understood": "non compris",
+  "not valid JSON ({error})": "JSON non valide ({error})",
+  "proxy {proxy} not imported": "proxy {proxy} non importé",
+  "runs on this computer: {command}": "s’exécute sur cet ordinateur : {command}",
+  "snippet \"{name}\" (no name or no script)": "snippet « {name} » (sans nom ou sans script)",
+  "snippet {name} ({error})": "snippet {name} ({error})",
+  "ssh config": "config SSH",
+  "startup command not imported": "commande de démarrage non importée",
+  "startup: {command}": "démarrage : {command}",
+  "tag {name} ({error})": "étiquette {name} ({error})",
+  "the default proxy setting": "le réglage de proxy par défaut",
+  "too many jump hosts": "trop d’hôtes de rebond",
+  "unexpected format \"{format}\", expected a termius-export file": "format « {format} » inattendu, un fichier termius-export était attendu",
+  "unsupported termius-export version {version}": "version termius-export {version} non prise en charge",
+  "{count} ProxyJumps could not be linked. Those hosts connect directly.": "ProxyJump non liés : {count}. Ces hôtes se connectent directement.",
+  "{count} encrypted fields could not be decrypted and were left empty.": [
+    "{count} champ chiffré n’a pas pu être déchiffré et a été laissé vide.",
+    "{count} champs chiffrés n’ont pas pu être déchiffrés et ont été laissés vides."
+  ],
+  "{count} forwards set to be started by hand.": [
+    "{count} redirection réglée pour un démarrage manuel.",
+    "{count} redirections réglées pour un démarrage manuel."
+  ],
+  "{count} hosts came without their startup snippets, which were not selected.": [
+    "{count} hôte importé sans ses snippets de démarrage, qui n’étaient pas sélectionnés.",
+    "{count} hôtes importés sans leurs snippets de démarrage, qui n’étaient pas sélectionnés."
+  ],
+  "{count} hosts had a key that is not in the backup. Set the credentials by hand.": [
+    "{count} hôte avait une clé absente de la sauvegarde. Définissez les identifiants à la main.",
+    "{count} hôtes avaient une clé absente de la sauvegarde. Définissez les identifiants à la main."
+  ],
+  "{count} key files could not be read. Set the credentials by hand.": [
+    "{count} fichier de clé illisible. Définissez les identifiants à la main.",
+    "{count} fichiers de clé illisibles. Définissez les identifiants à la main."
+  ],
+  "{count} keys added.": [
+    "{count} clé ajoutée.",
+    "{count} clés ajoutées."
+  ],
+  "{count} proxies added.": "Proxys ajoutés : {count}.",
+  "{count} snippets": [
+    "{count} snippet",
+    "{count} snippets"
+  ],
+  "{count} snippets added.": [
+    "{count} snippet ajouté.",
+    "{count} snippets ajoutés."
+  ],
+  "{names}, and {rest} more": "{names}, et {rest} de plus",
+  "{name} is saved with another route": "{name} est enregistré avec une autre route",
+  "{protocol}, not SSH": "{protocol}, pas SSH"
+}

@@ -14,6 +14,8 @@ use gpui_component::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::i18n::tr;
+use crate::key;
 use crate::preferences::{Pane, Preferences, DEFAULT_EDITOR_COMMAND};
 use crate::ui::confirm_dialog;
 use crate::ui::sync_service::SyncService;
@@ -21,7 +23,8 @@ use crate::ui::update_service::UpdateService;
 use crate::ui::VaultState;
 use crate::vault::ProxyKind;
 
-use super::appearance::{pane_slider, PANES};
+use super::agents_pane::AgentsPane;
+use super::appearance::{pane_slider, transparency_slider, PANES};
 pub(crate) use super::common::back_button;
 use super::common::column_page;
 use super::keys::PemSource;
@@ -33,12 +36,14 @@ use super::sync_pane::SyncPane;
 use super::teams_pane::{OpenSync, TeamsPane};
 use super::vault_pane::{VaultPane, VaultPaneEvent};
 use super::SettingsSection;
-use crate::ui::controls::{ListSelect, OpenDropdown, SelectChoice, SelectList};
+use crate::ui::controls::{ListSelect, OpenDropdown, SelectChoice, SelectList, TrPlaceholder as _};
 
 actions!(settings, [CloseSettings]);
 
+pub(crate) const KEY_CONTEXT: &str = "Settings";
+
 pub fn init(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some("Settings"))]);
+    cx.bind_keys([KeyBinding::new("escape", CloseSettings, Some(KEY_CONTEXT))]);
     list_terminal_fonts(cx);
     Preferences::flush_on_quit(cx);
 }
@@ -85,6 +90,7 @@ pub enum SettingsViewEvent {
     AddKeyToHost(Uuid),
     /// Show the dialog of the newer build.
     ViewUpdate,
+    ShowWhatsNew,
 }
 
 #[derive(Clone, Copy)]
@@ -102,6 +108,7 @@ pub(super) enum SettingsMode {
     SnippetsList,
     ProxyList,
     ProxyEditor,
+    Agents,
     Trash,
     About,
 }
@@ -161,10 +168,12 @@ pub struct SettingsView {
     pub(super) sync_pane: Entity<SyncPane>,
     pub(super) teams_pane: Entity<TeamsPane>,
     pub(super) shortcuts_pane: Entity<ShortcutsPane>,
+    pub(super) agents_pane: Entity<AgentsPane>,
     pub(super) open_dropdown: OpenDropdown,
     pub(super) ui_font_select: ListSelect,
     pub(super) data_font_select: ListSelect,
     pub(super) terminal_font_select: ListSelect,
+    pub(super) transparency_slider: Entity<SliderState>,
     /// One slider per pane under "Adjust panes separately".
     pub(super) pane_sliders: Vec<(Pane, Entity<SliderState>)>,
     /// The pages whose "Advanced" rows are shown.
@@ -224,10 +233,12 @@ impl SettingsView {
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
 
-        let key_search = cx.new(|cx| InputState::new(window, cx).placeholder("Filter keys"));
+        let key_search = cx
+            .new(|cx| InputState::new(window, cx).tr_placeholder(key!("Filter keys"), window, cx));
 
-        let snippet_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Filter snippets"));
+        let snippet_search = cx.new(|cx| {
+            InputState::new(window, cx).tr_placeholder(key!("Filter snippets"), window, cx)
+        });
 
         let editor_command = cx.new(|cx| {
             InputState::new(window, cx)
@@ -254,6 +265,7 @@ impl SettingsView {
         .detach();
         let vault_pane = cx.new(|cx| VaultPane::new(vault_state.clone(), window, cx));
         let shortcuts_pane = cx.new(|cx| ShortcutsPane::new(window, cx));
+        let agents_pane = cx.new(|cx| AgentsPane::new(vault_state.clone(), cx));
         cx.subscribe(
             &vault_pane,
             |_, _, event: &VaultPaneEvent, cx| match event {
@@ -274,6 +286,7 @@ impl SettingsView {
         });
         let terminal_font_select = terminal_font_select_state(window, cx);
 
+        let transparency_slider = transparency_slider(window, cx);
         let pane_sliders = PANES
             .iter()
             .map(|(pane, _)| (*pane, pane_slider(*pane, cx)))
@@ -288,7 +301,9 @@ impl SettingsView {
             highlight_task: None,
             selected_key_id: None,
             key_search,
-            add_name: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Production key")),
+            add_name: cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(key!("e.g. Production key"), window, cx)
+            }),
             add_pem_source: PemSource::File,
             add_file_path: None,
             add_paste,
@@ -297,9 +312,16 @@ impl SettingsView {
             add_error: None,
             initial_editor: None,
             editing_snippet_id: None,
-            edit_name: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Restart nginx")),
-            edit_description: cx
-                .new(|cx| InputState::new(window, cx).placeholder("Optional one-line description")),
+            edit_name: cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(key!("e.g. Restart nginx"), window, cx)
+            }),
+            edit_description: cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(
+                    key!("Optional one-line description"),
+                    window,
+                    cx,
+                )
+            }),
             edit_content,
             edit_error: None,
             selected_snippet_id: None,
@@ -308,7 +330,9 @@ impl SettingsView {
             snippet_view_mode: SnippetEditMode::View,
             proxy_editor_mode: ProxyEditorMode::Add,
             proxy_kind: ProxyKind::Socks5,
-            proxy_name: cx.new(|cx| InputState::new(window, cx).placeholder("e.g. Office SOCKS")),
+            proxy_name: cx.new(|cx| {
+                InputState::new(window, cx).tr_placeholder(key!("e.g. Office SOCKS"), window, cx)
+            }),
             proxy_host: cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1")),
             proxy_port: cx.new(|cx| InputState::new(window, cx).placeholder("1080")),
             proxy_user: cx.new(|cx| InputState::new(window, cx)),
@@ -322,10 +346,12 @@ impl SettingsView {
             sync_pane,
             teams_pane,
             shortcuts_pane,
+            agents_pane,
             open_dropdown: OpenDropdown::default(),
             ui_font_select,
             data_font_select,
             terminal_font_select,
+            transparency_slider,
             pane_sliders,
             open_advanced: Vec::new(),
             is_every_theme_shown: false,
@@ -380,9 +406,9 @@ impl SettingsView {
     ) {
         let has_changes = self.has_unsaved_changes(cx);
         let message = if matches!(self.mode, SettingsMode::ProxyEditor) {
-            "This proxy has changes that are not saved. They will be lost."
+            tr("This proxy has changes that are not saved. They will be lost.")
         } else {
-            "This snippet has changes that are not saved. They will be lost."
+            tr("This snippet has changes that are not saved. They will be lost.")
         };
         confirm_dialog::ask_to_discard(self, has_changes, message, window, cx, action);
     }
@@ -441,6 +467,7 @@ impl SettingsView {
             SettingsSection::Keys => SettingsMode::KeysList,
             SettingsSection::Snippets => SettingsMode::SnippetsList,
             SettingsSection::Network => SettingsMode::ProxyList,
+            SettingsSection::Agents => SettingsMode::Agents,
             SettingsSection::Trash => SettingsMode::Trash,
             SettingsSection::About => SettingsMode::About,
         };
@@ -531,36 +558,49 @@ impl Render for SettingsView {
         let body: gpui::AnyElement = match self.mode {
             SettingsMode::Security => column_page(
                 "security-page",
-                "Security",
+                tr("Security"),
                 &scroll,
                 self.vault_pane.clone(),
             ),
-            SettingsMode::Sync => column_page("sync-page", "Sync", &scroll, self.sync_pane.clone()),
+            SettingsMode::Sync => {
+                column_page("sync-page", tr("Sync"), &scroll, self.sync_pane.clone())
+            }
             SettingsMode::Teams => {
-                column_page("teams-page", "Teams", &scroll, self.teams_pane.clone())
+                column_page("teams-page", tr("Teams"), &scroll, self.teams_pane.clone())
             }
             SettingsMode::SidebarPanels => {
                 let content = self.render_sidebar_panels(cx);
-                column_page("sidebar-panels-page", "Sidebar & panels", &scroll, content)
+                column_page(
+                    "sidebar-panels-page",
+                    tr("Sidebar & panels"),
+                    &scroll,
+                    content,
+                )
             }
             SettingsMode::Files => {
                 let content = self.render_files(cx);
-                column_page("files-page", "Files", &scroll, content)
+                column_page("files-page", tr("Files"), &scroll, content)
             }
             SettingsMode::Appearance => {
                 let content = self.render_appearance(window, cx);
-                column_page("appearance-page", "Appearance", &scroll, content)
+                column_page("appearance-page", tr("Appearance"), &scroll, content)
             }
             SettingsMode::Terminal => {
                 let content = self.render_terminal(window, cx);
-                column_page("terminal-page", "Terminal", &scroll, content)
+                column_page("terminal-page", tr("Terminal"), &scroll, content)
             }
             SettingsMode::About => {
                 let content = self.render_about(cx);
-                column_page("about-page", "About", &scroll, content)
+                column_page("about-page", tr("About"), &scroll, content)
             }
             SettingsMode::ProxyList => self.render_proxy(cx).into_any_element(),
             SettingsMode::ProxyEditor => self.render_proxy_editor(cx).into_any_element(),
+            SettingsMode::Agents => column_page(
+                "agents-page",
+                tr("AI agents"),
+                &scroll,
+                self.agents_pane.clone(),
+            ),
             SettingsMode::Trash => self.render_trash(cx).into_any_element(),
             SettingsMode::Shortcuts => self.shortcuts_pane.clone().into_any_element(),
             SettingsMode::KeysList => self.render_keys_list(window, cx),
@@ -570,7 +610,7 @@ impl Render for SettingsView {
 
         div()
             .size_full()
-            .key_context("Settings")
+            .key_context(KEY_CONTEXT)
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|_, _: &CloseSettings, _, cx| {
                 cx.emit(SettingsViewEvent::Close);

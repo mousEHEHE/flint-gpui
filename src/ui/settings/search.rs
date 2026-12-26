@@ -1,5 +1,7 @@
 //! What the search field above the settings sections finds.
 
+use crate::i18n::{tr, tr_known};
+use crate::key;
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
@@ -56,7 +58,7 @@ pub(super) fn reveal_found_row(
     let Some(row) = cx
         .try_global::<FoundRow>()
         .and_then(|found| found.highlighted.as_ref())
-        .filter(|row| row.label == label && Instant::now() < row.until)
+        .filter(|row| tr(row.label) == label && Instant::now() < row.until)
     else {
         return false;
     };
@@ -122,250 +124,445 @@ pub(super) fn is_advanced(section: SettingsSection, label: &str) -> bool {
 
 // shortcut: hand-kept list of the rows on each page; add a line with each new row.
 const ENTRIES: &[SearchEntry] = &[
-    entry(Appearance, "Theme", "dark light system mode"),
     entry(
         Appearance,
-        "Dark theme",
+        key!("Mode"),
+        "dark light system mode тёмная светлая системная режим оформление",
+    ),
+    entry(
+        Appearance,
+        key!("Dark theme"),
         "colors glass graphite midnight phosphor synthwave compact slate high contrast dracula \
          one tokyo night catppuccin mocha nord gruvbox solarized monokai github night owl ayu \
-         rosé rose pine kanagawa",
+         rosé rose pine kanagawa цвета темы стекло графит контраст",
     ),
     entry(
         Appearance,
-        "Light theme",
-        "colors glass paper catppuccin latte solarized github one",
+        key!("Light theme"),
+        "colors glass paper catppuccin latte solarized github one цвета темы стекло",
     ),
-    entry(Appearance, "App icon", "dock icon"),
+    entry(Appearance, key!("App icon"), "dock icon значок док"),
     entry(
         Appearance,
-        "Theme files",
-        "themes folder export import duplicate edit share",
+        key!("Your themes"),
+        "themes folder export import duplicate edit share папка тема дублировать поделиться",
     ),
     entry(
         Appearance,
-        "Translucency",
-        "blur transparent opacity window",
+        key!("Window transparency"),
+        "translucency blur transparent opacity размытие прозрачный фон окно",
     ),
     advanced(
         Appearance,
-        "Adjust panes separately",
-        "transparency translucency panes",
+        key!("Adjust panes separately"),
+        "transparency translucency panes прозрачность панелей",
     ),
-    entry(Appearance, "Interface size", "zoom scale ui"),
-    entry(Appearance, "Interface font", "ui font family typeface"),
-    entry(Appearance, "Interface font size", "text size"),
+    entry(
+        Appearance,
+        key!("Language"),
+        "english russian русский язык locale",
+    ),
+    entry(
+        Appearance,
+        key!("Scale"),
+        "interface size zoom ui размер интерфейса увеличить",
+    ),
+    entry(
+        Appearance,
+        key!("Font"),
+        "interface ui font family typeface интерфейс гарнитура семейство",
+    ),
+    entry(
+        Appearance,
+        key!("Text size"),
+        "interface font size кегль шрифт интерфейс",
+    ),
     advanced(
         Appearance,
-        "Monospaced font",
-        "data mono monospace addresses paths",
+        key!("Monospaced font"),
+        "data mono monospace addresses paths адреса пути размеры",
     ),
-    entry(Appearance, "Reset all appearance settings", "defaults"),
-    entry(SidebarPanels, "Show recent hosts", "sidebar recent"),
-    entry(SidebarPanels, "Recent hosts", "sidebar recent count limit"),
     entry(
-        SidebarPanels,
-        "Next to a host's name",
-        "sidebar subtitle address user",
-    ),
-    entry(SidebarPanels, "Compact rows", "sidebar density"),
-    entry(
-        SidebarPanels,
-        "Coloured host icons",
-        "sidebar colored distro",
-    ),
-    entry(SidebarPanels, "Show groups", "sidebar folders"),
-    entry(SidebarPanels, "Show pinned", "sidebar starred favorites"),
-    entry(
-        SidebarPanels,
-        "Show the feedback button",
-        "sidebar feedback",
+        Appearance,
+        key!("Reset all appearance settings"),
+        "defaults стандартные по умолчанию",
     ),
     entry(
         SidebarPanels,
-        "CPU",
-        "server panel section inspector processor load",
+        key!("Show recent hosts"),
+        "sidebar recent боковая панель последние",
     ),
     entry(
         SidebarPanels,
-        "Memory",
-        "server panel section inspector ram swap",
+        key!("Recent hosts"),
+        "sidebar recent count limit боковая панель последние количество",
     ),
     entry(
         SidebarPanels,
-        "Network",
-        "server panel section inspector traffic speed",
+        key!("Next to a host's name"),
+        "sidebar subtitle address user боковая панель подпись адрес логин",
     ),
     entry(
         SidebarPanels,
-        "Disks",
-        "server panel section inspector storage space",
+        key!("Compact rows"),
+        "sidebar density боковая панель плотность",
     ),
     entry(
         SidebarPanels,
-        "System info",
-        "server panel section inspector os kernel uptime",
+        key!("Coloured host icons"),
+        "sidebar colored distro боковая панель иконки дистрибутив",
     ),
     entry(
         SidebarPanels,
-        "IP addresses",
-        "server panel section inspector ip",
+        key!("Show groups"),
+        "sidebar folders боковая панель папки",
     ),
     entry(
         SidebarPanels,
-        "Connection",
-        "server panel section inspector ping",
+        key!("Show pinned"),
+        "sidebar starred favorites боковая панель избранное звёздочка",
     ),
     entry(
         SidebarPanels,
-        "Snippets tab",
-        "server panel section inspector commands",
+        key!("Show the feedback button"),
+        "sidebar feedback боковая панель обратная связь",
     ),
     entry(
         SidebarPanels,
-        "Reset all sidebar and panel settings",
-        "defaults",
+        key!("CPU"),
+        "server panel section inspector processor load панель сервера цп нагрузка",
     ),
-    entry(Terminal, "Font", "terminal font family monospace"),
-    entry(Terminal, "Font size", "terminal zoom text size"),
-    entry(Terminal, "Color scheme", "terminal colors palette colour"),
+    entry(
+        SidebarPanels,
+        key!("Memory"),
+        "server panel section inspector ram swap панель сервера озу подкачка",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Network"),
+        "server panel section inspector traffic speed панель сервера трафик скорость",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Disks"),
+        "server panel section inspector storage space панель сервера место накопитель",
+    ),
+    entry(
+        SidebarPanels,
+        key!("System info"),
+        "server panel section inspector os kernel uptime панель сервера ос ядро время работы",
+    ),
+    entry(
+        SidebarPanels,
+        key!("IP addresses"),
+        "server panel section inspector ip панель сервера айпи",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Connection"),
+        "server panel section inspector ping панель сервера соединение пинг",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Snippets tab"),
+        "server panel section inspector commands панель сервера команды",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Reset all sidebar and panel settings"),
+        "defaults стандартные по умолчанию боковая",
+    ),
     entry(
         Terminal,
-        "Suggest commands from history",
-        "autocomplete suggestions",
-    ),
-    entry(Terminal, "Copy on select", "clipboard selection"),
-    advanced(Terminal, "Use Option as Meta", "alt key meta"),
-    advanced(Terminal, "Line height", "terminal row spacing leading"),
-    advanced(Terminal, "Padding", "terminal margin space edges"),
-    entry(
-        Terminal,
-        "Cursor shape",
-        "terminal cursor block bar underline caret",
+        key!("Font"),
+        "terminal font family monospace терминал моноширинный",
     ),
     entry(
         Terminal,
-        "Blinking cursor",
-        "terminal cursor blinking caret",
+        key!("Size"),
+        "terminal font zoom text терминал шрифт масштаб текст",
     ),
-    entry(Terminal, "Bell", "terminal flash beep sound alert"),
-    advanced(Terminal, "Scrollback", "terminal history lines buffer"),
+    entry(
+        Terminal,
+        key!("Colors"),
+        "terminal color scheme palette colour терминал цветовая схема палитра",
+    ),
+    entry(
+        Terminal,
+        key!("Suggest commands from history"),
+        "autocomplete suggestions автодополнение подсказки",
+    ),
+    entry(
+        Terminal,
+        key!("Copy on select"),
+        "clipboard selection буфер обмена выделение",
+    ),
     advanced(
         Terminal,
-        "Keepalive",
-        "terminal connection timeout ping idle",
+        key!("Use Option as Meta"),
+        "alt key meta клавиша alt",
     ),
-    entry(Terminal, "Reset all terminal settings", "defaults"),
-    entry(Files, "Editor command", "vim nano edit remote files"),
-    entry(Files, "Common editors", "presets vim vi nvim nano"),
+    advanced(
+        Terminal,
+        key!("Line height"),
+        "terminal row spacing leading терминал межстрочный интервал",
+    ),
+    advanced(
+        Terminal,
+        key!("Padding"),
+        "terminal margin space edges терминал поля края",
+    ),
+    entry(
+        Terminal,
+        key!("Shape"),
+        "terminal cursor block bar underline caret терминал блок черта подчёркивание",
+    ),
+    entry(
+        Terminal,
+        key!("Blinking"),
+        "terminal cursor blinking caret терминал мигание",
+    ),
+    entry(
+        Terminal,
+        key!("Bell"),
+        "terminal flash beep sound alert терминал вспышка сигнал звук",
+    ),
+    entry(
+        Terminal,
+        key!("Jump between commands"),
+        "shell integration bash zsh fish prompt marks copy output failed exit code \
+         терминал команды переход вывод ошибка",
+    ),
+    advanced(
+        Terminal,
+        key!("Scrollback"),
+        "terminal history lines buffer терминал история буфер прокрутка строк",
+    ),
+    advanced(
+        Terminal,
+        key!("Keepalive"),
+        "terminal connection timeout ping idle терминал таймаут пинг простой",
+    ),
+    entry(
+        Terminal,
+        key!("Reset all terminal settings"),
+        "defaults стандартные по умолчанию",
+    ),
     entry(
         Files,
-        "Open files in this editor on double-click and Enter",
-        "editor default open",
+        key!("Editor command"),
+        "vim nano edit remote files правка файлов на хосте",
     ),
-    entry(Files, "Reset all file settings", "defaults"),
+    entry(
+        Files,
+        key!("Common editors"),
+        "presets vim vi nvim nano готовые варианты",
+    ),
+    entry(
+        Files,
+        key!("Open files in this editor on double-click and Enter"),
+        "editor default open открыть редактор по умолчанию",
+    ),
+    entry(
+        Files,
+        key!("Reset all file settings"),
+        "defaults стандартные по умолчанию",
+    ),
     entry(
         Shortcuts,
-        "Keyboard shortcuts",
-        "keys bindings keymap hotkeys",
-    ),
-    entry(Security, "Lock now", "lock vault"),
-    entry(
-        Security,
-        "Unlock with Touch ID",
-        "windows hello biometric fingerprint",
+        key!("Keyboard shortcuts"),
+        "keys bindings keymap hotkeys клавиши горячие хоткеи",
     ),
     entry(
         Security,
-        "Lock after",
-        "auto lock idle inactivity timeout minutes",
+        key!("Lock now"),
+        "lock vault блокировка хранилище",
     ),
     entry(
         Security,
-        "Lock when the computer sleeps",
-        "auto lock sleep lid suspend",
+        key!("Unlock with Touch ID"),
+        "windows hello biometric fingerprint отпечаток палец биометрия разблокировка",
     ),
     entry(
         Security,
-        "Remember unlock",
-        "stay unlocked password timeout",
+        key!("When idle"),
+        "auto lock after inactivity timeout minutes автоблокировка простой минуты",
     ),
-    entry(Security, "Master password", "change password"),
-    entry(Security, "Recovery phrase", "recovery words backup"),
     entry(
         Security,
-        "Export to a file",
-        "backup export vault hosts keys encrypted",
+        key!("When the computer sleeps"),
+        "auto lock lid suspend автоблокировка сон крышка",
     ),
-    entry(Security, "Delete vault", "erase remove reset"),
-    entry(Sync, "Sign in with GitHub", "account login cloud"),
-    entry(Sync, "Sync now", "status cloud"),
+    entry(
+        Security,
+        key!("Remember unlock"),
+        "stay unlocked password timeout оставаться разблокированным пароль",
+    ),
+    entry(
+        Security,
+        key!("Master password"),
+        "change password сменить пароль",
+    ),
+    entry(
+        Security,
+        key!("Recovery phrase"),
+        "recovery words backup слова восстановить",
+    ),
+    entry(
+        Security,
+        key!("Backup"),
+        "export to a file vault hosts keys encrypted экспорт в файл резервная копия бэкап хосты ключи",
+    ),
+    entry(
+        Security,
+        key!("Delete vault"),
+        "erase remove reset стереть сброс",
+    ),
     entry(
         Sync,
-        "Apply settings from other devices automatically",
-        "auto preferences",
+        key!("Sign in with GitHub"),
+        "account login cloud аккаунт вход облако",
     ),
-    entry(Sync, "Devices", "computers sign out"),
-    entry(Sync, "Delete account", "remove account"),
-    entry(Teams, "Create or join a team", "share invite members"),
-    entry(Teams, "Team vaults", "shared hosts who sees it"),
-    entry(Keys, "SSH keys", "private key identity"),
-    entry(Keys, "Add key", "import generate paste private key"),
+    entry(
+        Sync,
+        key!("Sync now"),
+        "status cloud синхронизировать состояние облако",
+    ),
+    entry(
+        Sync,
+        key!("Apply settings from other devices automatically"),
+        "auto preferences автоматически настройки",
+    ),
+    entry(Sync, key!("Devices"), "computers sign out компьютеры выйти"),
+    entry(
+        Sync,
+        key!("Delete account"),
+        "remove account удалить учётная запись",
+    ),
+    entry(
+        Teams,
+        key!("Create or join a team"),
+        "share invite members поделиться пригласить участники",
+    ),
+    entry(
+        Teams,
+        key!("Team vaults"),
+        "shared hosts who sees it общие хосты доступ",
+    ),
+    entry(Keys, key!("SSH keys"), "private key identity закрытый ключ"),
+    entry(
+        Keys,
+        key!("Add key"),
+        "import generate paste private key импорт создать вставить закрытый ключ",
+    ),
     #[cfg(unix)]
     entry(
         Keys,
-        "SSH agent",
-        "1password secretive bitwarden socket ssh_auth_sock forwarding",
+        key!("SSH agent"),
+        "1password secretive bitwarden socket ssh_auth_sock forwarding сокет проброс",
     ),
-    entry(Snippets, "Snippets", "commands scripts"),
-    entry(Network, "Proxies", "socks http jump"),
-    entry(Network, "Add proxy", "socks http"),
-    entry(Network, "Default proxy", "routing"),
-    entry(Network, "Use the default proxy for", "routing hosts"),
+    entry(
+        Snippets,
+        key!("Snippets"),
+        "commands scripts команды скрипты",
+    ),
+    entry(Network, key!("Proxies"), "socks http jump сокс"),
+    entry(Network, key!("Add proxy"), "socks http новый"),
+    entry(Network, key!("Default proxy"), "routing маршруты"),
+    entry(
+        Network,
+        key!("Use the default proxy for"),
+        "routing hosts маршруты",
+    ),
+    entry(
+        Agents,
+        key!("Let AI agents use hosts"),
+        "mcp claude code coding assistant enable ассистент ии включить",
+    ),
+    entry(
+        Agents,
+        key!("Connect an agent"),
+        "mcp claude setup command copy настройка команда скопировать",
+    ),
+    entry(
+        Agents,
+        key!("What each host allows"),
+        "permission ask allow deny agent разрешение спрашивать запретить",
+    ),
+    entry(
+        Agents,
+        key!("Last calls"),
+        "agent log history commands журнал история команд",
+    ),
     entry(
         Trash,
-        "Recently deleted",
-        "trash bin restore undo recover lost host key snippet",
+        key!("Recently deleted"),
+        "trash bin restore undo recover lost host key snippet корзина восстановить",
     ),
-    entry(About, "Version", "release build"),
-    entry(About, "License", "gpl"),
-    entry(About, "Log file", "logs debug diagnostics"),
-    entry(About, "Check for updates on start", "auto update"),
-    entry(About, "Updates", "check now new version"),
+    entry(About, key!("Version"), "release build сборка выпуск"),
+    entry(About, key!("License"), "gpl лицензия"),
     entry(
         About,
-        "Settings file",
-        "preferences json open reveal finder explorer",
+        key!("Log file"),
+        "logs debug diagnostics журнал лог диагностика",
     ),
     entry(
         About,
-        "Export or import",
-        "settings backup save restore load preferences",
+        key!("Check for updates on start"),
+        "auto update автообновление",
     ),
-    entry(About, "Help", "repository report issue diagnostics"),
+    entry(
+        About,
+        key!("Updates"),
+        "check now new version проверить новая версия",
+    ),
+    entry(
+        About,
+        key!("Settings file"),
+        "preferences json open reveal finder explorer настройки открыть показать",
+    ),
+    entry(
+        About,
+        key!("Export or import"),
+        "settings backup save restore load preferences настройки сохранить загрузить перенести",
+    ),
+    entry(
+        About,
+        key!("Help"),
+        "repository report issue diagnostics репозиторий сообщить ошибка диагностика",
+    ),
 ];
 
+/// So that "черта" and "чёрта" are the same word, whatever the case.
+fn folded(text: &str) -> String {
+    text.to_lowercase().replace('ё', "е")
+}
+
 /// Entries whose label, keywords or section name hold every word of `query`,
-/// one with exactly that label first.
+/// one with exactly that label first. English names are found in every language, and
+/// languages other than English and Russian keep their keywords as `label|search`.
 pub(crate) fn search(query: &str) -> Vec<&'static SearchEntry> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    let words: Vec<String> = query.split_whitespace().map(folded).collect();
     if words.is_empty() {
         return Vec::new();
     }
     let mut found: Vec<_> = ENTRIES
         .iter()
         .filter(|entry| {
-            let text = format!(
-                "{} {} {}",
+            let texts = [
                 entry.label,
+                tr(entry.label),
                 entry.keywords,
-                entry.section.label()
-            )
-            .to_lowercase();
+                tr_known(&format!("{}|search", entry.label)).unwrap_or_default(),
+                entry.section.name(),
+                entry.section.label(),
+            ];
+            let text = folded(&texts.join(" "));
             words.iter().all(|word| text.contains(word.as_str()))
         })
         .collect();
     let name = words.join(" ");
-    found.sort_by_key(|entry| entry.label.to_lowercase() != name);
+    found.sort_by_key(|entry| folded(entry.label) != name && folded(tr(entry.label)) != name);
     found
 }
 
@@ -417,7 +614,7 @@ mod tests {
         ] {
             assert!(advanced(Terminal, query), "{query}");
         }
-        for query in ["translucency", "interface font", "interface size", "theme"] {
+        for query in ["translucency", "interface font", "interface size", "mode"] {
             assert!(!advanced(Appearance, query), "{query}");
         }
         assert!(!is_advanced(Appearance, "Padding"));
@@ -447,7 +644,7 @@ mod tests {
             assert!(
                 SECTION_GROUPS
                     .iter()
-                    .any(|(_, sections)| sections.contains(&entry.section)),
+                    .any(|sections| sections.contains(&entry.section)),
                 "{} is in a section the settings do not list",
                 entry.label
             );
@@ -460,11 +657,44 @@ mod tests {
         }
     }
 
+    /// A row is found on its page by the shown label, so no two of a page may share one.
+    #[test]
+    fn labels_are_unique_in_a_section_and_entries_have_keywords_in_every_language() {
+        for translation in &crate::i18n::TRANSLATIONS {
+            let code = translation.code;
+            let mut seen = std::collections::HashSet::new();
+            for entry in ENTRIES {
+                let label = translation.text(entry.label).unwrap();
+                assert!(
+                    seen.insert((entry.section as usize, label)),
+                    "{code}: {label} is listed twice in {}",
+                    entry.section.label()
+                );
+                let has_words = match code {
+                    "ru" => entry.keywords.contains(|c| ('а'..='я').contains(&c)),
+                    _ => translation
+                        .text(&format!("{}|search", entry.label))
+                        .is_some(),
+                };
+                assert!(has_words, "{code}: {}", entry.label);
+            }
+        }
+    }
+
+    #[test]
+    fn a_row_is_found_by_russian_words() {
+        let finds = |query, label| search(query).iter().any(|e| e.label == label);
+        assert!(finds("ОТПЕЧАТОК", "Unlock with Touch ID"));
+        assert!(finds("подчёркивание терминал", "Shape"));
+        assert!(finds("подчеркивание", "Shape"));
+        assert!(finds("корзина", "Recently deleted"));
+    }
+
     #[test]
     fn search_matches_every_word_in_any_order() {
         let labels = |query| search(query).iter().map(|e| e.label).collect::<Vec<_>>();
-        assert_eq!(labels("font size TERMINAL"), vec!["Font size"]);
-        assert!(labels("blur").contains(&"Translucency"));
+        assert_eq!(labels("font size TERMINAL"), vec!["Size"]);
+        assert!(labels("blur").contains(&"Window transparency"));
         assert!(labels("   ").is_empty());
         assert!(labels("nothing like this").is_empty());
     }

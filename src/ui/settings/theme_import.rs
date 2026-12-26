@@ -3,8 +3,11 @@ use std::path::Path;
 use gpui::prelude::*;
 use gpui::{Context, Window};
 
+use crate::core_errors::tr_error;
+use crate::i18n::tr;
 use crate::preferences::{Preferences, ThemePreference};
 use crate::theme::ThemeLibrary;
+use crate::{key, trf};
 
 use super::appearance::set_theme_preference;
 use super::view::SettingsView;
@@ -34,12 +37,18 @@ impl SettingsView {
                     Ok(theme) => {
                         let name = theme.name.clone();
                         tracing::info!(id = %theme.id, "theme imported");
-                        let mode = select_theme(theme, window, cx);
-                        Ok(format!("Imported \"{name}\". It is used in {mode} mode."))
+                        let mode_note = if theme.is_light {
+                            tr("It is used in light mode.")
+                        } else {
+                            tr("It is used in dark mode.")
+                        };
+                        select_theme(theme, window, cx);
+                        let imported = trf!("Imported \"{name}\".", name = name);
+                        Ok(format!("{imported} {mode_note}"))
                     }
                     Err(reason) => {
                         tracing::warn!(%reason, "theme import refused");
-                        Err(format!("Not imported: {reason}"))
+                        Err(trf!("Not imported: {reason}", reason = tr_error(&reason)))
                     }
                 });
                 cx.notify();
@@ -77,14 +86,15 @@ impl SettingsView {
                         let name = theme.name.clone();
                         select_theme(theme, window, cx);
                         cx.open_with_system(&path);
-                        Ok(format!(
-                            "\"{name}\" is now in use. Changes show when you save {}.",
-                            path.display()
+                        Ok(trf!(
+                            "\"{name}\" is now in use. Changes show when you save {path}.",
+                            name = name,
+                            path = path.display()
                         ))
                     }
                     Err(reason) => {
                         tracing::error!(%reason, "failed to duplicate the theme");
-                        Err(format!("Not duplicated: {reason}"))
+                        Err(trf!("Not duplicated: {reason}", reason = tr_error(&reason)))
                     }
                 });
                 cx.notify();
@@ -100,7 +110,8 @@ impl SettingsView {
             Ok(theme) => theme,
             Err(error) => {
                 tracing::error!(%error, "failed to share the theme");
-                self.theme_file_note = Some(Err(format!("Not saved: {error}")));
+                self.theme_file_note =
+                    Some(Err(trf!("Not saved: {error}", error = tr_error(&error))));
                 cx.notify();
                 return;
             }
@@ -122,13 +133,14 @@ impl SettingsView {
             let note = match written {
                 Ok(()) => {
                     tracing::info!(path = %shown, "theme shared");
-                    Ok(format!(
-                        "Saved to {shown}. Anyone can add it with Import theme…"
+                    Ok(trf!(
+                        "Saved to {shown}. Anyone can add it with Import…",
+                        shown = shown
                     ))
                 }
                 Err(e) => {
                     tracing::error!(?e, path = %shown, "failed to share the theme");
-                    Err(format!("Could not save the file: {e}"))
+                    Err(trf!("Could not save the file: {e}", e = tr_error(&e)))
                 }
             };
             this.update(cx, |this, cx| {
@@ -141,27 +153,21 @@ impl SettingsView {
     }
 }
 
-const NO_THEMES_FOLDER: &str = "there is no themes folder on this computer.";
+const NO_THEMES_FOLDER: &str = key!("there is no themes folder on this computer.");
 
 /// Puts the theme on screen, which can mean leaving a fixed dark or light mode.
-/// Gives the name of the mode that uses it.
-fn select_theme(
-    theme: ImportedTheme,
-    window: &mut Window,
-    cx: &mut Context<SettingsView>,
-) -> &'static str {
+fn select_theme(theme: ImportedTheme, window: &mut Window, cx: &mut Context<SettingsView>) {
     cx.set_global(theme.library);
     crate::theme::set_theme_choice(theme.is_light, theme.id, cx);
-    let (mode, mode_name) = if theme.is_light {
-        (ThemePreference::Light, "light")
+    let mode = if theme.is_light {
+        ThemePreference::Light
     } else {
-        (ThemePreference::Dark, "dark")
+        ThemePreference::Dark
     };
     let current = cx.global::<Preferences>().theme;
     if current != ThemePreference::System && current != mode {
         set_theme_preference(mode, window, cx);
     }
-    mode_name
 }
 
 /// The theme `id` of a library just read from disk, or why it is not usable.
@@ -183,7 +189,7 @@ fn find_theme(library: ThemeLibrary, id: String) -> Result<ImportedTheme, String
     let warning = library.warnings.iter().find(|w| w.file == file);
     Err(match warning {
         Some(warning) if warning.key.is_empty() => format!("the file {}.", warning.reason),
-        _ => "the theme it builds on (\"base\") is not installed.".into(),
+        _ => key!("the theme it builds on (\"base\") is not installed.").into(),
     })
 }
 
@@ -193,7 +199,7 @@ fn import_theme_file(source: &Path) -> Result<ImportedTheme, String> {
     let could_not_read = |e: std::io::Error| format!("the file could not be read ({e}).");
     // The limit the theme loader has too; checked first so a huge file is never read.
     if std::fs::metadata(source).map_err(could_not_read)?.len() > 256 * 1024 {
-        return Err("the file is larger than 256 KB.".into());
+        return Err(key!("the file is larger than 256 KB.").into());
     }
     let data = std::fs::read(source).map_err(could_not_read)?;
     check_is_theme(&data)?;
@@ -225,7 +231,7 @@ fn check_is_theme(data: &[u8]) -> Result<(), String> {
         .iter()
         .any(|key| json.get(key).is_some_and(|group| group.is_object()));
     if !is_theme {
-        return Err("this is not a theme file: it has no colors, sizes or fonts.".into());
+        return Err(key!("this is not a theme file: it has no colors, sizes or fonts.").into());
     }
     Ok(())
 }
@@ -271,7 +277,9 @@ fn copy_theme(
             Err(e) => return Err(e),
         }
     }
-    Err(std::io::Error::other("too many themes with this name"))
+    Err(std::io::Error::other(key!(
+        "too many themes with this name"
+    )))
 }
 
 #[cfg(test)]
