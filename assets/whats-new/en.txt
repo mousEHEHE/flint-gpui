@@ -27,7 +27,7 @@ Security
 Also new
 - AI agents: Claude Code can use the hosts you allow, through `flint mcp`
 - Import: MobaXterm, Xshell, SecureCRT and CSV
-- Russian interface
+- Interface in ten languages
 
 Fixed
 - Downloads over 1 GB no longer drop the connection
