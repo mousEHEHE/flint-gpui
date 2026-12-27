@@ -1,14 +1,10 @@
 use gpui::prelude::*;
-use gpui::{div, ClipboardItem, Context, SharedString, Window};
 #[cfg(unix)]
-use gpui::{App, Entity};
+use gpui::Entity;
+use gpui::{div, App, ClipboardItem, Context, SharedString, Window};
 #[cfg(unix)]
-use gpui_component::input::InputEvent;
-use gpui_component::{
-    h_flex,
-    input::{InputState, Textarea},
-    v_flex, Disableable as _, Icon, IconName,
-};
+use gpui_component::input::{InputEvent, InputState};
+use gpui_component::{h_flex, input::Textarea, v_flex, Disableable as _, Icon, IconName};
 use uuid::Uuid;
 
 use crate::core_errors::tr_error;

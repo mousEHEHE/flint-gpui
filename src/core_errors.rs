@@ -5,6 +5,7 @@ use std::fmt::Display;
 
 use crate::i18n::{fill, next_name, tr, tr_known};
 use crate::key;
+#[cfg(unix)]
 use crate::ssh_agents::CHOSEN_AGENT;
 use crate::ui::server_session::capitalize_first;
 
@@ -287,6 +288,7 @@ fn from_template(text: &str) -> Option<String> {
         .into_iter()
         .map(|(name, value)| match name {
             "reason" => (name, translate(value)),
+            #[cfg(unix)]
             "name" if value == CHOSEN_AGENT => (name, tr(CHOSEN_AGENT).to_string()),
             _ => (name, value.to_string()),
         })
