@@ -18,7 +18,7 @@ use super::common::{fmt_relative, list_title};
 use super::view::SettingsView;
 
 /// Added to a delete question whose record goes to the trash.
-pub(super) const KEPT_NOTE: &str = key!("It stays in Settings, Recently deleted for 30 days.");
+pub(crate) const KEPT_NOTE: &str = key!("It stays in Settings, Recently deleted for 30 days.");
 
 impl SettingsView {
     pub(super) fn render_trash(&mut self, cx: &mut Context<Self>) -> impl IntoElement {

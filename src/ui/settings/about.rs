@@ -47,7 +47,7 @@ impl SettingsView {
             div()
                 .max_w(rems_from_px(360.))
                 .text_right()
-                .text_size(rems_from_px(12.5))
+                .text_size(rems_from_px(13.))
                 .text_color(crate::theme::muted_gray())
                 .child(text)
         };

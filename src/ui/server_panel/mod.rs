@@ -289,6 +289,7 @@ impl ServerPanel {
         let trigger = Button::new("server-panel-sections")
             .ghost()
             .small()
+            .size(rems_from_px(24.))
             .icon(Icon::empty().path("icons/sliders-horizontal.svg"))
             .tooltip(tr("Choose what the panel shows"))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -360,14 +361,14 @@ impl ServerPanel {
 }
 
 impl Render for ServerPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.is_on_screen() {
             self.come_back_on_screen();
         }
         self.last_rendered = Some(Instant::now());
         let content = match self.visible_tab(cx) {
             Tab::Overview => self.render_overview(cx),
-            Tab::Snippets => self.render_snippets(cx),
+            Tab::Snippets => self.render_snippets(window, cx),
             Tab::Tools => vec![self.tools.clone().into_any_element()],
         };
         v_flex()
@@ -440,17 +441,17 @@ fn segment(
     is_active: bool,
     cx: &gpui::App,
 ) -> gpui::Stateful<Div> {
-    let hover_color = cx.theme().muted_foreground;
+    let hover_color = crate::theme::muted_gray();
     div()
         .id(id)
         .flex_1()
         .tab_button()
-        .h(rems_from_px(22.))
+        .h(rems_from_px(24.))
         .flex()
         .items_center()
         .justify_center()
         .rounded(rems_from_px(theme::row_radius()))
-        .text_size(rems_from_px(11.5))
+        .text_size(rems_from_px(12.))
         .cursor_pointer()
         .text_color(if is_active {
             cx.theme().foreground
@@ -475,13 +476,13 @@ fn row_button(
     div()
         .id(id)
         .flex_none()
-        .size(rems_from_px(26.))
+        .size(rems_from_px(24.))
         .tab_button()
         .flex()
         .items_center()
         .justify_center()
         .rounded(rems_from_px(theme::row_radius()))
-        .text_color(cx.theme().muted_foreground)
+        .text_color(crate::theme::muted_gray())
         .cursor_pointer()
         .hover(move |s| s.bg(theme::element_hover()).text_color(text))
         .active(|s| s.bg(theme::element_active()))
@@ -536,8 +537,8 @@ fn info_row(
         .child(
             div()
                 .flex_none()
-                .text_size(rems_from_px(11.5))
-                .text_color(cx.theme().muted_foreground)
+                .text_size(rems_from_px(12.))
+                .text_color(crate::theme::muted_gray())
                 .child(key),
         )
         .child(

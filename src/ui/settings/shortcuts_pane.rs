@@ -2,7 +2,7 @@
 //! its chord. Click a chord, then press the new keys.
 
 use gpui::prelude::*;
-use gpui::{div, Context, Entity, Keystroke, Subscription, Window};
+use gpui::{div, Context, Entity, Keystroke, ScrollHandle, Subscription, Window};
 use gpui_component::{
     h_flex,
     input::{InputEvent, InputState},
@@ -10,10 +10,12 @@ use gpui_component::{
 };
 
 use crate::i18n::tr;
+use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::keymap::{self, Clash, Command, Group, COMMANDS};
 use crate::ui::rems_from_px;
 use crate::{key, trf};
 
+use super::common::findable;
 use crate::ui::controls::{self, TabStop as _, TrPlaceholder as _};
 
 /// A recorded chord that is already taken, waiting for Replace or Cancel.
@@ -28,6 +30,7 @@ pub struct ShortcutsPane {
     /// The command whose chord the next key press sets.
     recording: Option<&'static str>,
     conflict: Option<Conflict>,
+    page_scroll: ScrollHandle,
     _keystrokes: Subscription,
 }
 
@@ -59,8 +62,22 @@ impl ShortcutsPane {
             search,
             recording: None,
             conflict: None,
+            page_scroll: ScrollHandle::new(),
             _keystrokes: keystrokes,
         }
+    }
+
+    /// The settings search opens the page at one command, which the filter must not hide.
+    pub(super) fn show_found(
+        &mut self,
+        page_scroll: ScrollHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.page_scroll = page_scroll;
+        self.search
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        cx.notify();
     }
 
     /// Called when the page is left: the key interceptor is app-wide.
@@ -127,6 +144,20 @@ impl ShortcutsPane {
         cx.notify();
     }
 
+    fn ask_to_reset_all(window: &mut Window, cx: &mut Context<Self>) {
+        let question = Question {
+            title: tr("Reset all shortcuts?").into(),
+            message: tr("Every shortcut you changed goes back to its default.").into(),
+            preview: None,
+            confirm_label: tr("Reset").into(),
+            is_danger: true,
+        };
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |_, cx| {
+            this.update(cx, |this, cx| this.reset(None, cx)).ok();
+        });
+    }
+
     fn render_group(
         &self,
         group: Group,
@@ -148,7 +179,7 @@ impl ShortcutsPane {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = command.id;
-        v_flex()
+        let content = v_flex()
             .min_h(rems_from_px(46.))
             .justify_center()
             .py(rems_from_px(8.))
@@ -175,7 +206,8 @@ impl ShortcutsPane {
                     })
                     .child(self.render_keys(command, cx)),
             )
-            .children(self.row_note(command, cx))
+            .children(self.row_note(command, cx));
+        findable(tr(command.label), content)
     }
 
     /// The chord as keycaps. The whole group starts the recording.
@@ -295,7 +327,7 @@ fn keycap(text: gpui::SharedString, color: gpui::Hsla, border: gpui::Hsla) -> gp
         .border_1()
         .border_color(border)
         .bg(crate::theme::element())
-        .text_size(rems_from_px(11.5))
+        .text_size(rems_from_px(12.))
         .text_color(color)
         .child(text)
 }
@@ -349,7 +381,7 @@ impl Render for ShortcutsPane {
             .child(
                 controls::quiet_button("shortcuts-reset-all", tr("Reset all"))
                     .disabled(!keymap::has_customized(cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.reset(None, cx))),
+                    .on_click(cx.listener(|_, _, window, cx| Self::ask_to_reset_all(window, cx))),
             );
 
         let groups: Vec<_> = Group::ALL
@@ -369,5 +401,6 @@ impl Render for ShortcutsPane {
         });
         let content = v_flex().children(nothing);
         controls::page("shortcuts-page", title_row, content.children(groups))
+            .track_scroll(&self.page_scroll)
     }
 }

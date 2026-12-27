@@ -14,6 +14,7 @@ use crate::i18n::tr;
 use crate::theme;
 use crate::trn;
 use crate::ui::name_dialog::{self, NameRequest};
+use crate::ui::rems_from_px;
 
 impl ServerTools {
     pub(super) fn render_tmux(&self, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -28,6 +29,7 @@ impl ServerTools {
         if listing.is_loaded {
             let new_session = Button::new("server-tmux-new")
                 .small()
+                .h(rems_from_px(24.))
                 .ghost()
                 .icon(IconName::Plus)
                 .child(tr("New session"))

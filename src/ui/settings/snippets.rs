@@ -1,21 +1,15 @@
 use gpui::prelude::*;
-use gpui::{div, px, App, Context, SharedString, Window};
-use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogFooter, DialogHeader, DialogTitle},
-    h_flex,
-    input::Textarea,
-    v_flex, Icon, IconName, WindowExt as _,
-};
+use gpui::{div, App, Context, SharedString, Window};
+use gpui_component::{h_flex, input::Textarea, v_flex, Icon, IconName};
 use uuid::Uuid;
 
 use crate::core_errors::tr_error;
 use crate::i18n::tr;
 use crate::trf;
-use crate::ui::dialog_chrome;
+use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::rems_from_px;
 use crate::ui::snippet_prompt::script_block;
-use crate::ui::{rems_from_px, scaled_px};
-use crate::vault::{Snippet, SnippetBody};
+use crate::vault::{Snippet, SnippetBody, VaultManager};
 use flint_core::snippet_variables::{Piece, Template};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
@@ -223,13 +217,13 @@ impl SettingsView {
         let in_edit = creating || self.snippet_view_mode == SnippetEditMode::Edit;
         let head = self.render_detail_head(&snippet, creating, cx);
         let body = if in_edit {
-            self.render_snippet_fields(cx).into_any_element()
+            self.render_snippet_fields().into_any_element()
         } else {
             render_snippet_view(&snippet, cx).into_any_element()
         };
-        let error = in_edit
-            .then(|| self.edit_error.clone())
-            .flatten()
+        let error = self
+            .edit_error
+            .clone()
             .map(|msg| controls::error_text(msg, cx).mt(rems_from_px(12.)));
         let foot = self.render_detail_foot(snippet.id, creating, cx);
         controls::page(
@@ -242,11 +236,11 @@ impl SettingsView {
         )
     }
 
-    fn render_snippet_fields(&self, cx: &App) -> impl IntoElement {
+    fn render_snippet_fields(&self) -> impl IntoElement {
         let field = |label: &'static str, input: gpui::AnyElement| {
             v_flex()
                 .gap(rems_from_px(6.))
-                .child(field_label(label, cx))
+                .child(field_label(label))
                 .child(input)
         };
         let fields = v_flex()
@@ -489,16 +483,13 @@ impl SettingsView {
     }
 
     fn duplicate_snippet(&mut self, id: Uuid, cx: &mut Context<Self>) {
-        let result = self.vault_state.update(cx, |vs, _| {
-            let vm = vs.manager_mut()?;
-            let original = vm.get_snippet(id).ok()?.clone();
+        let duplicate = |vm: &mut VaultManager| {
+            let original = vm.get_snippet(id)?.clone();
             let new_name = format!("{} (copy)", original.name);
-            Some(vm.add_snippet(new_name, original.description, original.body))
-        });
-
-        if let Some(Err(e)) = result {
-            tracing::error!(?e, ?id, "failed to duplicate snippet");
-        }
+            vm.add_snippet(new_name, original.description, original.body)?;
+            Ok(())
+        };
+        self.edit_error = self.change_vault("duplicate snippet", duplicate, cx);
         cx.notify();
     }
 
@@ -513,55 +504,21 @@ impl SettingsView {
 
         let question = trf!("Delete snippet \"{name}\"?", name = snippet_name);
         let msg = format!("{question} {}", tr(KEPT_NOTE));
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (w2, m2) = (weak.clone(), msg.clone());
-            dialog_chrome(dialog).w(scaled_px(px(380.), cx)).child(
-                v_flex()
-                    .p(rems_from_px(12.))
-                    .gap(rems_from_px(8.))
-                    .child(
-                        DialogHeader::new().child(DialogTitle::new().child(tr("Delete snippet"))),
-                    )
-                    .child(div().text_sm().child(m2))
-                    .child(
-                        DialogFooter::new().child(
-                            DialogAction::new().child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("snip-del-cancel")
-                                            .ghost()
-                                            .child(tr("Cancel"))
-                                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                                    )
-                                    .child(
-                                        Button::new("snip-del-confirm")
-                                            .danger()
-                                            .child(tr("Delete"))
-                                            .on_click(move |_, window, cx| {
-                                                w2.update(cx, |this, cx| {
-                                                    let result =
-                                                        this.vault_state.update(cx, |vs, _| {
-                                                            vs.manager_mut()
-                                                                .map(|vm| vm.delete_snippet(id))
-                                                        });
-                                                    if let Some(Err(e)) = result {
-                                                        tracing::error!(
-                                                            ?e,
-                                                            "failed to delete snippet"
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                })
-                                                .ok();
-                                                window.close_dialog(cx);
-                                            }),
-                                    ),
-                            ),
-                        ),
-                    ),
-            )
+        let question = Question {
+            title: tr("Delete snippet").into(),
+            message: msg.into(),
+            preview: None,
+            confirm_label: tr("Delete").into(),
+            is_danger: true,
+        };
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.edit_error =
+                    this.change_vault("delete snippet", |vm| vm.delete_snippet(id), cx);
+                cx.notify();
+            })
+            .ok();
         });
     }
 }

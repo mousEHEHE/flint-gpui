@@ -63,11 +63,43 @@ pub struct Container {
     /// The engine's own words, like "Up 2 hours (healthy)".
     pub status: String,
     pub state: ContainerState,
+    exit_code: Option<i64>,
     /// The compose project it belongs to.
     pub project: Option<String>,
 }
 
+/// 128 + SIGKILL: "docker stop" after its wait, but also the system out of memory.
+const KILLED: i64 = 137;
+/// 128 + SIGTERM, the normal end of a stopped program.
+const TERMINATED: i64 = 143;
+
 impl Container {
+    pub fn has_failed(&self) -> bool {
+        self.state == ContainerState::Stopped
+            && self
+                .exit_code
+                .is_some_and(|code| ![0, KILLED, TERMINATED].contains(&code))
+    }
+
+    /// The status, with a word for an end that was not a normal one.
+    pub fn status_text(&self) -> String {
+        let Some(code) = self.exit_code else {
+            return self.status.clone();
+        };
+        let end = if self.has_failed() {
+            trf!("Failed with code {code}", code = code)
+        } else if self.state == ContainerState::Stopped && code == KILLED {
+            trf!("Killed, code {code}", code = code)
+        } else {
+            return self.status.clone();
+        };
+        // "Exited (1) 2 hours ago": what is left is the time.
+        match self.status.split_once(')') {
+            Some((_, time)) if !time.trim().is_empty() => format!("{end} \u{b7} {}", time.trim()),
+            _ => end,
+        }
+    }
+
     pub fn is_unhealthy(&self) -> bool {
         self.status.contains("(unhealthy)")
     }
@@ -224,7 +256,9 @@ fn parse_container(line: &str) -> Option<Container> {
         name if name.is_empty() => id.0.clone(),
         name => name,
     };
+    let exit_code = status_exit_code(&status).or_else(|| row.get("ExitCode")?.as_i64());
     Some(Container {
+        exit_code,
         name,
         image: short_image(&text(&["Image"])),
         status: if status.is_empty() {
@@ -236,6 +270,12 @@ fn parse_container(line: &str) -> Option<Container> {
         project: row.get("Labels").and_then(compose_project),
         id,
     })
+}
+
+/// Docker says it only here: "Exited (137) 2 weeks ago".
+fn status_exit_code(status: &str) -> Option<i64> {
+    let (code, _) = status.strip_prefix("Exited (")?.split_once(')')?;
+    code.parse().ok()
 }
 
 fn parse_state(text: &str) -> ContainerState {
@@ -379,6 +419,34 @@ mod tests {
             let line = format!(r#"{{"ID":"{ID}","Names":"x","Status":"{status}"}}"#);
             assert_eq!(parse_containers(&line)[0].state, state, "{status}");
         }
+    }
+
+    #[test]
+    fn a_failed_container_is_told_from_a_stopped_one() {
+        for (status, has_failed, shown) in [
+            ("Exited (0) 2 days ago", false, "Exited (0) 2 days ago"),
+            ("Exited (143) 1 hour ago", false, "Exited (143) 1 hour ago"),
+            (
+                "Exited (137) 1 hour ago",
+                false,
+                "Killed, code 137 \u{b7} 1 hour ago",
+            ),
+            (
+                "Exited (1) 5 minutes ago",
+                true,
+                "Failed with code 1 \u{b7} 5 minutes ago",
+            ),
+            ("Created", false, "Created"),
+        ] {
+            let container = &parse_containers(&docker_line("db", "exited", status, ""))[0];
+            assert_eq!(container.has_failed(), has_failed, "{status}");
+            assert_eq!(container.status_text(), shown);
+        }
+        let podman = format!(r#"{{"Id":"{ID}","State":"exited","Status":"","ExitCode":2}}"#);
+        assert_eq!(
+            parse_containers(&podman)[0].status_text(),
+            "Failed with code 2"
+        );
     }
 
     #[test]

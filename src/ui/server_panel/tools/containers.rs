@@ -121,14 +121,18 @@ impl ServerTools {
         let busy = self.busy_action(&target);
         let details = match busy {
             Some(action) => action.progress().to_string(),
-            None => format!("{} \u{b7} {}", container.status, container.image),
+            None => format!("{} \u{b7} {}", container.status_text(), container.image),
+        };
+        let details_color = match container.has_failed() && busy.is_none() {
+            true => cx.theme().danger,
+            false => theme::text_dim(),
         };
         let tooltip: SharedString = format!("{}\n{details}", container.name).into();
         let row = self
             .target_row(group.clone(), target.clone(), cx)
             .child(status_dot(state_color(container, cx)))
             .child(
-                row_text(container.name.clone(), None, details, theme::text_dim(), cx)
+                row_text(container.name.clone(), None, details, details_color, cx)
                     .id("text")
                     .tooltip(controls::long_tooltip(tooltip)),
             )
@@ -235,6 +239,7 @@ fn state_color(container: &Container, cx: &gpui::App) -> Hsla {
         ContainerState::Running if container.is_unhealthy() => cx.theme().danger,
         ContainerState::Running => theme::status_online(),
         ContainerState::Paused | ContainerState::Restarting => theme::warning(),
+        ContainerState::Stopped if container.has_failed() => cx.theme().danger,
         ContainerState::Stopped => theme::text_dim(),
     }
 }

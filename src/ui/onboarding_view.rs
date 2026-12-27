@@ -2,7 +2,7 @@ use gpui::prelude::*;
 use gpui::{
     div, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Window,
 };
-use gpui_component::{button::Button, h_flex, v_flex, ActiveTheme as _, Icon, IconName};
+use gpui_component::{button::Button, h_flex, v_flex, Icon, IconName};
 
 use crate::i18n::tr;
 use crate::preferences::{Preferences, ThemePreference, UpdateChecks};
@@ -162,7 +162,6 @@ impl OnboardingView {
                 Some(tr(
                     "Pick a look. You can change it any time in Settings. No account needed.",
                 )),
-                cx,
             ))
             .child(mode_switch)
             .child(
@@ -209,7 +208,7 @@ impl OnboardingView {
             .child(controls::group_body(rows));
         page()
             .child(centred(
-                lock_screen::header(tr("Set up your terminal"), None, cx),
+                lock_screen::header(tr("Set up your terminal"), None),
                 lock_screen::scroll_area("onboarding-terminal", body),
             ))
             .child(self.continue_button(cx))
@@ -266,7 +265,6 @@ impl OnboardingView {
                 lock_screen::header(
                     tr("A few basics"),
                     Some(tr("You can change these any time in Settings.")),
-                    cx,
                 ),
                 lock_screen::scroll_area("onboarding-basics", body),
             ))
@@ -328,14 +326,13 @@ impl OnboardingView {
                 lock_screen::header(
                     tr("Where should your hosts live?"),
                     Some(tr("You can turn sync on or off later in Settings.")),
-                    cx,
                 ),
                 lock_screen::scroll_area("onboarding-storage", cards),
             ))
             .child(
                 lock_screen::note(
                     tr("Already use flint? Continue with GitHub and your hosts come back."),
-                    cx.theme().muted_foreground,
+                    crate::theme::muted_gray(),
                 )
                 .flex_none(),
             )

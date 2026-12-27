@@ -294,6 +294,7 @@ pub(crate) fn switch(
     gpui_component::switch::Switch::new(id)
         .small()
         .checked(is_on)
+        .color(flint_theme::switch_on())
         .on_click(move |is_on: &bool, window, cx| on_change(*is_on, window, cx))
 }
 
@@ -371,6 +372,7 @@ pub(crate) fn segmented_if<T: Copy + PartialEq + 'static>(
         .when(!is_enabled, |el| {
             el.opacity(flint_theme::disabled_opacity())
         })
+        .h(button_height())
         .p(px(1.))
         .gap(px(2.))
         .rounded(rems_from_px(flint_theme::control_radius() + 1.))
@@ -384,7 +386,7 @@ pub(crate) fn segmented_if<T: Copy + PartialEq + 'static>(
                 .id(ElementId::NamedInteger(id.clone(), ix as u64))
                 .focusable()
                 .tab_stop(is_enabled)
-                .h(rems_from_px(22.))
+                .h_full()
                 .px(rems_from_px(10.))
                 .flex()
                 .items_center()
@@ -433,7 +435,7 @@ pub(crate) fn stepper(
             .id((id, is_up as usize))
             .focusable()
             .tab_stop(true)
-            .size(rems_from_px(26.))
+            .size(button_height())
             .flex()
             .items_center()
             .justify_center()
@@ -453,11 +455,11 @@ pub(crate) fn stepper(
     };
     h_flex()
         .flex_none()
-        .h(rems_from_px(26.))
+        .h(button_height())
         .items_center()
         // The icon, not the edge of its button, ends the row.
         .relative()
-        .left(rems_from_px(6.))
+        .left(rems_from_px(7.))
         .child(button(false))
         .child(
             div()
@@ -535,11 +537,15 @@ pub(crate) fn danger_button(
         .child(label.into())
 }
 
+/// The height of a form field, and of a segmented control among fields.
+pub(crate) fn field_height() -> gpui::Rems {
+    rems_from_px(30.)
+}
+
 /// A 30px single-line field on the field fill.
 pub(crate) fn text_field(input: &Entity<InputState>) -> Input {
-    Input::new(input)
-        .small()
-        .h(rems_from_px(30.))
+    // `Input::h` is for multi-line fields only and does nothing here.
+    Styled::h(Input::new(input).small(), field_height())
         .bg(flint_theme::field())
         // Inside a group body the fill alone is too faint to read as a field.
         .border_1()
@@ -576,8 +582,7 @@ macro_rules! impl_tr_placeholder {
 }
 impl_tr_placeholder!(InputState, TextareaState);
 
-/// The filter box of a page's title row. The library input ignores a set
-/// height, so the box is drawn here around a bare input.
+/// The filter box of a page's title row, drawn here around a bare input.
 pub(crate) fn filter_field(input: &Entity<InputState>, window: &Window, cx: &App) -> Div {
     let is_focused = input.read(cx).focus_handle(cx).is_focused(window);
     h_flex()
@@ -773,7 +778,7 @@ pub(crate) fn dropdown_trigger(
         .focusable()
         .tab_stop(true)
         .flex_none()
-        .h(rems_from_px(26.))
+        .h(button_height())
         .max_w(rems_from_px(FONT_MENU_WIDTH))
         // The chevron ends the row; only the hover fill reaches past it.
         .relative()
@@ -821,12 +826,12 @@ pub(crate) fn font_dropdown(
     div()
         .relative()
         .w(rems_from_px(FONT_MENU_WIDTH))
-        .h(rems_from_px(26.))
+        .h(button_height())
         .child(
             Select::new(&select.state)
                 .id(id)
                 .small()
-                .h(rems_from_px(26.))
+                .h(button_height())
                 .opacity(0.)
                 .menu_width(rems_from_px(FONT_MENU_WIDTH))
                 .search_placeholder(tr("Search fonts")),

@@ -354,7 +354,7 @@ fn block(block: &Block) -> Div {
             .child(line(title).font_weight(FontWeight::MEDIUM))
             .child(
                 line(text)
-                    .text_size(rems_from_px(12.5))
+                    .text_size(rems_from_px(13.))
                     .text_color(theme::muted_gray()),
             ),
     };

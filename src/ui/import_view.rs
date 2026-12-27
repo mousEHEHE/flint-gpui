@@ -1372,7 +1372,7 @@ impl ImportView {
 
     /// The hosts by source, then the snippets, each source under its label.
     fn render_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
-        let muted = cx.theme().muted_foreground;
+        let muted = flint_theme::muted_gray();
         let warning = cx.theme().warning;
         let mut list_items: Vec<gpui::AnyElement> = Vec::new();
         let mut previous_source = None;
@@ -1609,7 +1609,7 @@ fn list_row(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(rems_from_px(11.5))
+                .text_size(rems_from_px(12.))
                 .text_color(flint_theme::text_dim())
                 .when(is_data, |el| el.font_family(flint_theme::mono_font()))
                 .truncate()

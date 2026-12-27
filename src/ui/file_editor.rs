@@ -395,12 +395,13 @@ impl FileEditor {
                     .truncate()
                     .font_family(theme::mono_font())
                     .text_size(rems_from_px(12.))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child(self.remote.clone()),
             )
             .child(
                 Button::new("editor-save")
-                    .xsmall()
+                    .small()
+                    .h(rems_from_px(24.))
                     .primary()
                     .child(tr("Save"))
                     .disabled(self.is_read_only() || !has_dot)
@@ -413,6 +414,7 @@ impl FileEditor {
                 Button::new("editor-close")
                     .ghost()
                     .small()
+                    .size(rems_from_px(24.))
                     .icon(IconName::Close)
                     .tooltip(tr("Close"))
                     .on_click(
@@ -437,7 +439,7 @@ impl FileEditor {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(rems_from_px(12.5))
+                        .text_size(rems_from_px(13.))
                         .text_color(theme::text())
                         .child(text),
                 )
@@ -486,8 +488,8 @@ impl FileEditor {
             .items_center()
             .border_t_1()
             .border_color(theme::border())
-            .text_size(rems_from_px(11.5))
-            .text_color(cx.theme().muted_foreground)
+            .text_size(rems_from_px(12.))
+            .text_color(crate::theme::muted_gray())
             .child(div().flex_none().child(trf!(
                 "Line {line}, column {column}",
                 line = position.line + 1,
@@ -560,7 +562,7 @@ impl Render for FileEditor {
                             .readonly(self.is_read_only())
                             .bordered(false)
                             .h_full()
-                            .text_size(rems_from_px(12.5))
+                            .text_size(rems_from_px(13.))
                     })),
             )
             .child(self.render_foot(is_changed, cx))

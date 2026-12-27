@@ -1,8 +1,9 @@
 //! "Export" on the Security page: the personal vault as one encrypted file.
 
 use gpui::prelude::*;
-use gpui::{Context, Entity, Window};
+use gpui::{Context, Entity, EventEmitter, Window};
 use gpui_component::{
+    h_flex,
     input::{InputEvent, InputState},
     v_flex, ActiveTheme as _, Disableable as _,
 };
@@ -49,6 +50,11 @@ pub struct BackupForm {
     can_use_touch_id: bool,
     status: Status,
 }
+
+/// The import dialog reads backups; the app opens it.
+pub(super) struct RestoreRequested;
+
+impl EventEmitter<RestoreRequested> for BackupForm {}
 
 impl BackupForm {
     pub fn new(
@@ -104,12 +110,25 @@ impl BackupForm {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for input in [&self.vault_password, &self.password, &self.confirmation] {
-            input.update(cx, |state, cx| state.set_value("", window, cx));
-        }
+        self.clear_passwords(window, cx);
         self.is_open = false;
         self.status = Status::Idle;
         cx.notify();
+    }
+
+    fn clear_passwords(&self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [&self.vault_password, &self.password, &self.confirmation] {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+    }
+
+    /// The page is left. A running export has its passwords and still says how it ended.
+    pub(super) fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Working) {
+            self.clear_passwords(window, cx);
+        } else if self.is_open {
+            self.close(window, cx);
+        }
     }
 
     /// Check who asks, ask where to, then write. The records are read from the vault last, so
@@ -220,6 +239,8 @@ impl BackupForm {
     fn render_row(&self, cx: &mut Context<Self>) -> gpui::Div {
         let open = controls::quiet_button("backup-open", tr("Export…"))
             .on_click(cx.listener(|this, _, window, cx| this.open(window, cx)));
+        let restore = controls::quiet_button("backup-restore", tr("Restore…"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(RestoreRequested)));
         let result = match &self.status {
             Status::Saved(note) => Some(controls::status_line(note.clone(), crate::theme::text())),
             Status::Failed(note) => Some(controls::status_line(note.clone(), cx.theme().danger)),
@@ -229,7 +250,7 @@ impl BackupForm {
             .child(controls::row(
                 tr("Backup"),
                 Some(tr("Hosts, keys, snippets and proxies in one encrypted file").into()),
-                open,
+                h_flex().gap(rems_from_px(6.)).child(open).child(restore),
             ))
             .children(result.map(|line| line.pb(rems_from_px(10.))))
     }

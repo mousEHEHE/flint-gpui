@@ -6,7 +6,7 @@ use gpui::{
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     spinner::Spinner,
     v_flex, ActiveTheme as _, Sizable as _,
 };
@@ -38,11 +38,11 @@ use crate::ui::file_pane::{
 };
 use crate::ui::file_pane_keys::{pane_command, PaneCommand, SwitchPane, KEY_CONTEXT};
 use crate::ui::file_text::{NotEditable, EDIT_MAX_BYTES};
-use crate::ui::rems_from_px;
 use crate::ui::server_session::capitalize_first;
 use crate::ui::transfer_conflict::{
     free_name, ConflictChoice, Endpoint, FileFacts, TransferConflict,
 };
+use crate::ui::{controls, rems_from_px};
 use crate::{key, trf, trn};
 
 const MAX_VISITED: usize = 50;
@@ -378,7 +378,7 @@ pub struct SftpBrowser {
     left_focus_before_change: Option<(FocusHandle, Option<Entity<InputState>>)>,
     /// Tracked transfers that are still running, by id.
     transfers: HashMap<u64, LiveTransfer>,
-    /// Failed and paused transfers that can be started again, by id.
+    /// Failed, canceled and paused transfers that can be started again, by id.
     stopped_transfers: HashMap<u64, LiveTransfer>,
     /// What Cmd+C took, and the pane it was shown in.
     copied: Option<(gpui::EntityId, Vec<EntryRef>)>,
@@ -1430,7 +1430,7 @@ impl SftpBrowser {
 
             SftpEvent::TransferFinished { id, name, outcome } => {
                 // The task is already closed, or it was never ours.
-                let Some(transfer) = self.transfers.remove(&id) else {
+                let Some(mut transfer) = self.transfers.remove(&id) else {
                     tracing::debug!(id, name, "the end of a transfer that is no longer tracked");
                     if self.ended_early.remove(&id) {
                         if let Some(remote) = self.side_mut(side) {
@@ -1462,16 +1462,14 @@ impl SftpBrowser {
                     // state.
                     TransferOutcome::Canceled | TransferOutcome::Failed(_) => {
                         if let TransferOutcome::Canceled = outcome {
-                            self.discard_part(&transfer);
+                            self.start_over(&mut transfer);
                             cx.emit(BrowserEvent::StatusChanged(trf!(
                                 "Canceled: {name}",
                                 name = name
                             )));
                         }
                         self.reload_after_stopped_transfer(side, &transfer, cx);
-                        if let TransferOutcome::Failed(_) = outcome {
-                            self.keep_stopped(id, transfer, false);
-                        }
+                        self.keep_stopped(id, transfer, false);
                     }
                 }
                 cx.emit(BrowserEvent::TransferFinished { id, outcome });
@@ -2247,11 +2245,32 @@ impl SftpBrowser {
             };
             let had_part = transfer.checkpoint.can_resume();
             self.discard_part(&transfer);
-            match transfer.to {
-                _ if !had_part => {}
-                Endpoint::Local => self.reload_local_dir(cx),
-                Endpoint::Server(side) => self.reload_after_stopped_transfer(side, &transfer, cx),
+            if had_part {
+                self.reload_target(&transfer, cx);
             }
+        }
+    }
+
+    /// A paused transfer is canceled. Like one canceled while it ran, it can start over.
+    pub(crate) fn cancel_paused(&mut self, id: u64, cx: &mut Context<Self>) {
+        let Some(mut transfer) = self.stopped_transfers.remove(&id) else {
+            return;
+        };
+        self.start_over(&mut transfer);
+        self.reload_target(&transfer, cx);
+        self.keep_stopped(id, transfer, false);
+    }
+
+    /// Remove what has arrived and forget it: a retry sends everything again.
+    fn start_over(&self, transfer: &mut LiveTransfer) {
+        self.discard_part(transfer);
+        transfer.checkpoint = TransferCheckpoint::default();
+    }
+
+    fn reload_target(&mut self, transfer: &LiveTransfer, cx: &mut Context<Self>) {
+        match transfer.to {
+            Endpoint::Local => self.reload_local_dir(cx),
+            Endpoint::Server(side) => self.reload_after_stopped_transfer(side, transfer, cx),
         }
     }
 
@@ -4002,7 +4021,7 @@ impl SftpBrowser {
         };
         let theme = cx.theme();
         let name = slot.connection.display_name().to_string();
-        let muted = theme.muted_foreground;
+        let muted = crate::theme::muted_gray();
 
         let pick_source: SourcePillClick = Box::new(cx.listener(|_, _, _, cx| {
             cx.emit(BrowserEvent::LeftSourcePickerRequested);
@@ -4024,6 +4043,7 @@ impl SftpBrowser {
         let use_local = Button::new("peer-use-local")
             .ghost()
             .small()
+            .h(controls::button_height())
             .child(tr("Use local"))
             .on_click(cx.listener(|_, _, _, cx| cx.emit(BrowserEvent::UseLocalRequested)));
 
@@ -4043,6 +4063,7 @@ impl SftpBrowser {
                     div()
                         .w_full()
                         .text_center()
+                        .text_size(rems_from_px(13.))
                         .text_color(theme.danger)
                         .child(peer_failure_title(*was_connected, &name)),
                 )
@@ -4050,7 +4071,7 @@ impl SftpBrowser {
                     div()
                         .w_full()
                         .text_center()
-                        .text_sm()
+                        .text_size(rems_from_px(13.))
                         .text_color(muted)
                         .child(capitalize_first(&tr_error(message))),
                 )
@@ -4059,13 +4080,14 @@ impl SftpBrowser {
                         div()
                             .w_full()
                             .max_w(rems_from_px(260.))
-                            .child(Input::new(input).small()),
+                            .child(controls::text_field(input)),
                     )
                 })
                 .child(
                     h_flex().gap_2().child(use_local).child(
                         Button::new("peer-retry")
                             .small()
+                            .h(controls::button_height())
                             .child(if *was_connected {
                                 tr("Reconnect")
                             } else {
@@ -4081,7 +4103,7 @@ impl SftpBrowser {
                     div()
                         .w_full()
                         .text_center()
-                        .text_sm()
+                        .text_size(rems_from_px(13.))
                         .text_color(muted)
                         .child(trf!("Connecting to {name}\u{2026}", name = name)),
                 )

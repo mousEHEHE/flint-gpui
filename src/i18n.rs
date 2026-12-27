@@ -254,7 +254,7 @@ macro_rules! key {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::{BTreeSet, HashMap};
     use std::path::Path;
 
@@ -287,7 +287,7 @@ mod tests {
     }
 
     /// The code without its tests and comments.
-    fn shown_code(path: &Path) -> String {
+    pub(crate) fn shown_code(path: &Path) -> String {
         let code = std::fs::read_to_string(path).unwrap();
         let code = code.split("\n#[cfg(test)]\nmod ").next().unwrap();
         let lines = code
@@ -296,7 +296,7 @@ mod tests {
         lines.collect::<Vec<_>>().join("\n")
     }
 
-    fn rust_files(folder: &Path, files: &mut Vec<std::path::PathBuf>) {
+    pub(crate) fn rust_files(folder: &Path, files: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(folder).unwrap() {
             let path = entry.unwrap().path();
             match path.is_dir() {

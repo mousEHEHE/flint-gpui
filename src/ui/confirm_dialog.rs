@@ -54,8 +54,18 @@ pub enum UnsavedAnswer {
     Discard,
 }
 
+/// Whether Enter was meant for a button reached with Tab. It is passed on then, so the button
+/// gets its own click; otherwise the dialog would take Enter on Cancel for a yes.
+fn is_enter_for_button(window: &Window, cx: &mut App) -> bool {
+    let is_on_button = window.focused(cx).is_some_and(|focus| focus.tab_stop);
+    if is_on_button {
+        cx.propagate();
+    }
+    is_on_button
+}
+
 /// Ask what to do with the unsaved text of the file `name`. Cancel, Escape and
-/// a click outside answer nothing.
+/// a click outside answer nothing; Enter saves.
 pub fn ask_to_save(
     name: &str,
     window: &mut Window,
@@ -79,7 +89,16 @@ pub fn ask_to_save(
         );
         let cancel = controls::quiet_button("unsaved-cancel", tr("Cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
-        dialog_chrome(dialog).w(scaled_px(DIALOG_WIDE, cx)).child(
+        let on_enter = on_answer.clone();
+        let dialog = dialog_chrome(dialog).on_ok(move |_, window, cx| {
+            if !is_enter_for_button(window, cx) {
+                window.close_dialog(cx);
+                on_enter(UnsavedAnswer::Save, window, cx);
+            }
+            // Closed by hand above: the answer may have opened another dialog.
+            false
+        });
+        dialog.w(scaled_px(DIALOG_WIDE, cx)).child(
             v_flex()
                 .gap(rems_from_px(10.))
                 .child(controls::dialog_title(tr("Save changes?")))
@@ -97,6 +116,7 @@ pub fn ask_to_save(
     });
 }
 
+/// Enter confirms, but not a dangerous question: that one needs its button.
 pub fn ask(
     question: Question,
     window: &mut Window,
@@ -106,7 +126,8 @@ pub fn ask(
     let on_confirm = Rc::new(on_confirm);
     let question = Rc::new(question);
     window.open_dialog(cx, move |dialog, _, cx| {
-        let on_confirm = on_confirm.clone();
+        let (on_confirm, on_enter) = (on_confirm.clone(), on_confirm.clone());
+        let is_danger = question.is_danger;
         let confirm = Button::new("confirm-ok")
             .small()
             .h(controls::button_height())
@@ -122,7 +143,15 @@ pub fn ask(
         };
         let cancel = controls::quiet_button("confirm-cancel", tr("Cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
-        dialog_chrome(dialog).w(scaled_px(DIALOG_WIDE, cx)).child(
+        let dialog = dialog_chrome(dialog).on_ok(move |_, window, cx| {
+            if !is_enter_for_button(window, cx) && !is_danger {
+                window.close_dialog(cx);
+                on_enter(window, cx);
+            }
+            // Closed by hand above: the action may have opened another dialog.
+            false
+        });
+        dialog.w(scaled_px(DIALOG_WIDE, cx)).child(
             v_flex()
                 .gap(rems_from_px(10.))
                 .child(controls::dialog_title(question.title.clone()))

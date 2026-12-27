@@ -587,6 +587,7 @@ impl ServerTools {
             .child(
                 Button::new("server-tools-retry")
                     .small()
+                    .h(controls::button_height())
                     .child(tr("Try again"))
                     .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
             )
@@ -703,7 +704,7 @@ impl ServerTools {
                     .pb(rems_from_px(6.))
                     .gap(rems_from_px(6.))
                     .items_start()
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .text_color(cx.theme().danger)
                     .child(
                         h_flex()
@@ -1030,7 +1031,7 @@ fn row_text(
                     div()
                         .min_w_0()
                         .truncate()
-                        .text_size(rems_from_px(12.5))
+                        .text_size(rems_from_px(13.))
                         .text_color(cx.theme().foreground)
                         .child(name),
                 )

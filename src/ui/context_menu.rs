@@ -447,7 +447,7 @@ fn menu_rows(
 ) -> Vec<gpui::Stateful<gpui::Div>> {
     let fg = cx.theme().foreground;
     let danger = cx.theme().danger;
-    let muted = cx.theme().muted_foreground;
+    let muted = crate::theme::muted_gray();
     let highlight_bg = crate::theme::row_hover();
     let active_bg = crate::theme::row_selected();
     let has_icons = items.iter().any(|item| item.icon.is_some());
@@ -577,7 +577,7 @@ fn menu_rows(
                     div()
                         .ml_auto()
                         .pl(rems_from_px(16.))
-                        .text_size(rems_from_px(11.5))
+                        .text_size(rems_from_px(12.))
                         .text_color(crate::theme::text_dim())
                         .child(shortcut)
                 }))
@@ -650,8 +650,10 @@ type DismissHandler = Box<dyn Fn(&(), &mut Window, &mut App) + 'static>;
 ///
 /// ```ignore
 /// PopoverMenu::new(("host-more", ix), is_open, trigger_button)
-///     .item(ContextMenuItem::new("edit", "Edit", on_edit).icon("icons/pen-line.svg"))
-///     .item(ContextMenuItem::new("del", "Delete", on_del).icon("icons/trash.svg").danger())
+///     .items([
+///         ContextMenuItem::new("edit", "Edit", on_edit).icon("icons/pen-line.svg"),
+///         ContextMenuItem::new("del", "Delete", on_del).icon("icons/trash.svg").danger(),
+///     ])
 ///     .on_dismiss(cx.listener(|this, _, _, cx| { this.close_menu(); cx.notify() }))
 /// ```
 #[derive(IntoElement)]
@@ -664,6 +666,8 @@ pub struct PopoverMenu {
     anchor: Anchor,
     /// A fixed menu width, in the px that `rems_from_px` takes.
     width: Option<f32>,
+    /// Opens here, not at the trigger: where a right click on the row was.
+    position: Option<Point<Pixels>>,
     items: Vec<ContextMenuItem>,
     on_dismiss: DismissHandler,
 }
@@ -676,6 +680,7 @@ impl PopoverMenu {
             trigger: trigger.into_any_element(),
             anchor: Anchor::TopRight,
             width: None,
+            position: None,
             items: Vec::new(),
             on_dismiss: Box::new(|_, _, _| {}),
         }
@@ -691,8 +696,20 @@ impl PopoverMenu {
         self
     }
 
-    pub fn item(mut self, item: ContextMenuItem) -> Self {
-        self.items.push(item);
+    pub fn position(mut self, position: Option<Point<Pixels>>) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Adds the groups with a line between them; an empty one leaves no line.
+    pub fn groups(mut self, groups: impl IntoIterator<Item = Vec<ContextMenuItem>>) -> Self {
+        for (ix, group) in groups.into_iter().enumerate() {
+            if !group.is_empty() && !self.items.is_empty() {
+                self.items
+                    .push(ContextMenuItem::separator(("menu-separator", ix)));
+            }
+            self.items.extend(group);
+        }
         self
     }
 
@@ -758,6 +775,10 @@ impl RenderOnce for PopoverMenu {
                 cx,
             )
             .when_some(self.width, |panel, width| panel.w(rems_from_px(width)));
+            let (anchor, anchor_point) = match self.position {
+                Some(position) => (Anchor::TopLeft, Rc::new(Cell::new(position))),
+                None => (anchor, anchor_point),
+            };
             wrapper = wrapper.child(deferred(AnchoredToTrigger {
                 anchor,
                 anchor_point,

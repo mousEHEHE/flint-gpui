@@ -159,7 +159,7 @@ impl ServerSession {
         });
 
         Some(
-            header_button("forward-chip", cx)
+            header_button("forward-chip")
                 .gap(rems_from_px(4.))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_forwards(cx)))
                 .child(tr("Forwards"))
@@ -225,6 +225,7 @@ impl ServerSession {
             .child(
                 Button::new("forwards-add")
                     .small()
+                    .h(controls::button_height())
                     .child(tr("Add forward\u{2026}"))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.close_forwards(cx);
@@ -258,6 +259,7 @@ impl ServerSession {
                     .ghost()
                     .icon(IconName::Close)
                     .small()
+                    .size(rems_from_px(24.))
                     .on_click(cx.listener(|this, _, _, cx| this.close_forwards(cx))),
             )
             .into_any_element()
@@ -331,7 +333,7 @@ impl ServerSession {
                                     .flex_shrink_0()
                                     .max_w(rems_from_px(140.))
                                     .truncate()
-                                    .text_size(rems_from_px(11.5))
+                                    .text_size(rems_from_px(12.))
                                     .text_color(state_color(&forward.state))
                                     .tooltip(controls::long_tooltip(tooltip_text))
                                     .child(label)
@@ -340,7 +342,7 @@ impl ServerSession {
                     .child(
                         div()
                             .font_family(theme::mono_font())
-                            .text_size(rems_from_px(11.5))
+                            .text_size(rems_from_px(12.))
                             .text_color(theme::text_dim())
                             .truncate()
                             .child(SharedString::from(forward.spec.route_label())),
@@ -350,6 +352,7 @@ impl ServerSession {
                 Button::new(SharedString::from(format!("forward-toggle-{id}")))
                     .ghost()
                     .small()
+                    .h(rems_from_px(24.))
                     .child(if is_bound { tr("Stop") } else { tr("Start") })
                     .when(!is_live, |b| b.disabled(true))
                     .on_click(cx.listener(move |this, _, _, cx| {

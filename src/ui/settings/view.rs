@@ -14,14 +14,15 @@ use gpui_component::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
+use crate::core_errors::tr_error;
 use crate::i18n::tr;
-use crate::key;
 use crate::preferences::{Pane, Preferences, DEFAULT_EDITOR_COMMAND};
 use crate::ui::confirm_dialog;
 use crate::ui::sync_service::SyncService;
 use crate::ui::update_service::UpdateService;
 use crate::ui::VaultState;
-use crate::vault::ProxyKind;
+use crate::vault::{ProxyKind, VaultError, VaultManager};
+use crate::{key, trf};
 
 use super::agents_pane::AgentsPane;
 use super::appearance::{pane_slider, transparency_slider, PANES};
@@ -85,6 +86,7 @@ pub enum SettingsViewEvent {
     /// The page in front changed; the sidebar marks its row.
     SectionShown(SettingsSection),
     LockRequested,
+    RestoreRequested,
     RunSnippet(Uuid),
     /// Put this key's public half into `authorized_keys` on a host the user picks.
     AddKeyToHost(Uuid),
@@ -270,6 +272,7 @@ impl SettingsView {
             &vault_pane,
             |_, _, event: &VaultPaneEvent, cx| match event {
                 VaultPaneEvent::LockRequested => cx.emit(SettingsViewEvent::LockRequested),
+                VaultPaneEvent::RestoreRequested => cx.emit(SettingsViewEvent::RestoreRequested),
             },
         )
         .detach();
@@ -364,6 +367,21 @@ impl SettingsView {
         self.active_section
     }
 
+    /// Changes the open vault. `None` once saved, else the text to show.
+    pub(super) fn change_vault(
+        &self,
+        action: &'static str,
+        change: impl FnOnce(&mut VaultManager) -> Result<(), VaultError>,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let changed = self
+            .vault_state
+            .update(cx, |vault_state, _| vault_state.manager_mut().map(change));
+        let error = changed?.err()?;
+        tracing::error!(?error, action, "failed to change the vault");
+        Some(trf!("Failed to save: {e}", e = tr_error(&error)))
+    }
+
     /// The fields of the snippet or proxy editor on screen.
     pub(super) fn editor_values(&self, cx: &App) -> Option<Vec<Zeroizing<String>>> {
         let text = |value: gpui::SharedString| Zeroizing::new(value.to_string());
@@ -453,8 +471,13 @@ impl SettingsView {
             })
         });
         self.active_section = section;
-        self.shortcuts_pane
-            .update(cx, |pane, cx| pane.stop_recording(cx));
+        let page_scroll = self.page_scroll.clone();
+        self.shortcuts_pane.update(cx, |pane, cx| {
+            pane.stop_recording(cx);
+            if found_row.is_some() {
+                pane.show_found(page_scroll, window, cx);
+            }
+        });
         self.mode = match section {
             SettingsSection::SidebarPanels => SettingsMode::SidebarPanels,
             SettingsSection::Files => SettingsMode::Files,
@@ -482,8 +505,8 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Drops half-filled forms on leaving a page, so a pasted private key and
-    /// its passphrase do not wait in memory and on screen.
+    /// Drops half-filled forms on leaving a page, so a pasted private key or a
+    /// typed password does not wait in memory and on screen.
     fn clear_editors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [
             &self.add_name,
@@ -509,6 +532,12 @@ impl SettingsView {
         self.snippet_view_mode = SnippetEditMode::View;
         self.proxy_error = None;
         self.initial_editor = None;
+        self.vault_pane
+            .update(cx, |pane, cx| pane.close_forms(window, cx));
+        self.sync_pane
+            .update(cx, |pane, cx| pane.close_forms(window, cx));
+        self.teams_pane
+            .update(cx, |pane, cx| pane.close_forms(window, cx));
     }
 }
 

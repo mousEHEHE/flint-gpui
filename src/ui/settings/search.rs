@@ -3,11 +3,13 @@
 use crate::i18n::{tr, tr_known};
 use crate::key;
 use std::cell::Cell;
+use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui::{App, Bounds, Pixels, ScrollHandle, Window};
 
 use super::SettingsSection;
+use crate::ui::keymap::COMMANDS;
 use SettingsSection::*;
 
 pub(crate) const HIGHLIGHT_TIME: Duration = Duration::from_millis(1500);
@@ -471,8 +473,8 @@ const ENTRIES: &[SearchEntry] = &[
     entry(Network, key!("Default proxy"), "routing маршруты"),
     entry(
         Network,
-        key!("Use the default proxy for"),
-        "routing hosts маршруты",
+        key!("Hosts without their own choice"),
+        "proxy routing direct rule маршруты прокси напрямую правило",
     ),
     entry(
         Agents,
@@ -533,6 +535,18 @@ const ENTRIES: &[SearchEntry] = &[
     ),
 ];
 
+/// Every command a shortcut can run. "Select all" is in two groups and leads to both.
+static SHORTCUTS: LazyLock<Vec<SearchEntry>> = LazyLock::new(|| {
+    let mut labels: Vec<&'static str> = Vec::new();
+    for command in COMMANDS {
+        if !labels.contains(&command.label) {
+            labels.push(command.label);
+        }
+    }
+    let entries = labels.into_iter().map(|label| entry(Shortcuts, label, ""));
+    entries.collect()
+});
+
 /// So that "черта" and "чёрта" are the same word, whatever the case.
 fn folded(text: &str) -> String {
     text.to_lowercase().replace('ё', "е")
@@ -541,6 +555,7 @@ fn folded(text: &str) -> String {
 /// Entries whose label, keywords or section name hold every word of `query`,
 /// one with exactly that label first. English names are found in every language, and
 /// languages other than English and Russian keep their keywords as `label|search`.
+/// Shortcuts stand last, and "shortcuts" alone does not list them all.
 pub(crate) fn search(query: &str) -> Vec<&'static SearchEntry> {
     let words: Vec<String> = query.split_whitespace().map(folded).collect();
     if words.is_empty() {
@@ -561,6 +576,14 @@ pub(crate) fn search(query: &str) -> Vec<&'static SearchEntry> {
             words.iter().all(|word| text.contains(word.as_str()))
         })
         .collect();
+    found.extend(SHORTCUTS.iter().filter(|entry| {
+        let label = folded(&[entry.label, tr(entry.label)].join(" "));
+        let section = folded(&[Shortcuts.name(), Shortcuts.label()].join(" "));
+        words.iter().any(|word| label.contains(word.as_str()))
+            && words
+                .iter()
+                .all(|word| label.contains(word.as_str()) || section.contains(word.as_str()))
+    }));
     let name = words.join(" ");
     found.sort_by_key(|entry| folded(entry.label) != name && folded(tr(entry.label)) != name);
     found
@@ -688,6 +711,16 @@ mod tests {
         assert!(finds("подчёркивание терминал", "Shape"));
         assert!(finds("подчеркивание", "Shape"));
         assert!(finds("корзина", "Recently deleted"));
+    }
+
+    #[test]
+    fn single_shortcuts_are_found_but_not_all_by_the_word_shortcuts() {
+        let labels = |query| search(query).iter().map(|e| e.label).collect::<Vec<_>>();
+        assert!(labels("split").contains(&"Split or join terminals"));
+        assert!(labels("shortcut split").contains(&"Split or join terminals"));
+        assert_eq!(labels("shortcuts"), ["Keyboard shortcuts"]);
+        let all: Vec<_> = labels("select all");
+        assert_eq!(all.iter().filter(|l| **l == "Select all").count(), 1);
     }
 
     #[test]

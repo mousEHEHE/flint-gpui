@@ -274,8 +274,8 @@ fn identity_row(
                 .child(
                     div()
                         .truncate()
-                        .text_size(rems_from_px(11.5))
-                        .text_color(cx.theme().muted_foreground)
+                        .text_size(rems_from_px(11.))
+                        .text_color(crate::theme::muted_gray())
                         .child(subtitle.unwrap_or_else(|| BLANK.to_string())),
                 ),
         )
@@ -438,8 +438,8 @@ fn disk_row(mount: &str, used: u64, size: u64, cx: &Context<ServerPanel>) -> Div
                 .child(
                     div()
                         .flex_none()
-                        .text_size(rems_from_px(11.5))
-                        .text_color(cx.theme().muted_foreground)
+                        .text_size(rems_from_px(12.))
+                        .text_color(crate::theme::muted_gray())
                         .child(format!("{} / {}", format_bytes(used), format_bytes(size))),
                 ),
         )

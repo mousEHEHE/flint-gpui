@@ -11,9 +11,9 @@ use crate::ui::{rems_from_px, scaled_px};
 use crate::{key, trf, trn};
 use gpui::prelude::*;
 use gpui::{
-    actions, div, px, Anchor, App, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity,
-    EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Window,
+    actions, canvas, div, px, Anchor, App, Bounds, ClickEvent, ClipboardItem, Context, Div,
+    ElementId, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window,
 };
 use gpui_component::{
     h_flex,
@@ -62,10 +62,10 @@ const SERVER_ROW_GROUP: &str = "server-row";
 const ROW_TILE: f32 = 22.;
 /// The row's columns, from the design. Name and address give way first.
 const NAME_WIDTH: f32 = 200.;
-const ADDRESS_WIDTH: f32 = 224.;
+const ADDRESS_WIDTH: f32 = 240.;
 /// A wide window lets both columns grow this far before the rest goes empty.
 const MAX_NAME_WIDTH: f32 = 300.;
-const MAX_ADDRESS_WIDTH: f32 = 340.;
+const MAX_ADDRESS_WIDTH: f32 = 360.;
 const END_WIDTH: f32 = 88.;
 /// A row's own left padding; group labels start there too.
 const ROW_INSET: f32 = 12.;
@@ -152,6 +152,8 @@ pub enum ServersViewEvent {
     ConnectInNewTab(Uuid),
     /// Show the host's files beside the session in front.
     OpenInSplit(Uuid),
+    /// Open the host in its own tab with the keys on its files.
+    OpenFiles(Uuid),
     ChangeLabels {
         hosts: Vec<Uuid>,
         change: LabelChange,
@@ -176,7 +178,7 @@ impl Render for DraggedHostsPreview {
             .border_color(flint_theme::border())
             .shadow_md()
             .font_family(flint_theme::ui_font())
-            .text_size(rems_from_px(12.5))
+            .text_size(rems_from_px(13.))
             .text_color(cx.theme().foreground)
             .child(self.0.clone())
     }
@@ -210,12 +212,29 @@ fn keep_visible(selected: &mut Vec<Uuid>, visible: &[Uuid]) {
     selected.retain(|id| visible.contains(id));
 }
 
+/// The scroll offset that brings `row` into `list`, moved no further than needed.
+fn offset_showing(row: Bounds<Pixels>, list: Bounds<Pixels>, offset: Pixels) -> Pixels {
+    if row.top() < list.top() {
+        offset + list.top() - row.top()
+    } else if row.bottom() > list.bottom() {
+        offset + list.bottom() - row.bottom()
+    } else {
+        offset
+    }
+}
+
 pub struct ServersView {
     focus_handle: FocusHandle,
     vault_state: Entity<VaultState>,
     /// Picked with the keys or Cmd/Shift+click. The last one is where the
     /// arrow keys move from.
     selected: Vec<Uuid>,
+    list_scroll: ScrollHandle,
+    tab_scroll: ScrollHandle,
+    /// The scope and the width the filter tabs last scrolled to the picked one for.
+    tabs_shown_for: Option<(HostScope, Pixels)>,
+    /// The next draw scrolls the list to this host if it is not in full view.
+    host_to_show: Option<Uuid>,
     /// Which menu of the selection bar is open, by its id.
     open_selection_menu: Option<&'static str>,
     /// The group whose heading was right-clicked, and where.
@@ -228,6 +247,8 @@ pub struct ServersView {
     form: Option<Entity<ServerFormView>>,
     /// Which row's "more" menu is open (at most one).
     open_menu_for: Option<Uuid>,
+    /// Where that row was right-clicked; `None` opens the menu at its button.
+    row_menu_at: Option<Point<Pixels>>,
     /// Guards the capture-phase dismiss vs. bubble-phase toggle race. See the
     /// matching field in `Sidebar` and the trigger handler below.
     menu_dismissed_at: Option<(Uuid, Instant)>,
@@ -322,6 +343,10 @@ impl ServersView {
             focus_handle: cx.focus_handle().tab_stop(true),
             vault_state,
             selected: Vec::new(),
+            list_scroll: ScrollHandle::new(),
+            tab_scroll: ScrollHandle::new(),
+            tabs_shown_for: None,
+            host_to_show: None,
             open_selection_menu: None,
             group_menu_at: None,
             search_input,
@@ -329,6 +354,7 @@ impl ServersView {
             is_search_open: false,
             form: None,
             open_menu_for: None,
+            row_menu_at: None,
             menu_dismissed_at: None,
             is_inspector_menu_open: false,
             connected_ids: std::collections::HashSet::new(),
@@ -389,6 +415,7 @@ impl ServersView {
             self.pick_scope(HostScope::All, cx);
         }
         self.selected = vec![id];
+        self.host_to_show = Some(id);
         cx.notify();
     }
 
@@ -444,6 +471,7 @@ impl ServersView {
 
     fn close_menus(&mut self) {
         self.open_menu_for = None;
+        self.row_menu_at = None;
         self.is_inspector_menu_open = false;
         self.open_selection_menu = None;
         self.group_menu_at = None;
@@ -555,7 +583,8 @@ impl ServersView {
         if search.is_focused(window) {
             if keystroke.key == "down" && !keystroke.modifiers.modified() {
                 window.focus(&self.focus_handle, cx);
-                self.selected = self.host_order(cx).first().copied().into_iter().collect();
+                self.host_to_show = self.host_order(cx).first().copied();
+                self.selected = self.host_to_show.into_iter().collect();
                 cx.stop_propagation();
                 cx.notify();
             }
@@ -568,12 +597,12 @@ impl ServersView {
         keep_visible(&mut self.selected, &order);
         match keystroke.key.as_str() {
             "up" | "down" => {
-                let next = step_host(
+                self.host_to_show = step_host(
                     &order,
                     self.selected.last().copied(),
                     keystroke.key == "down",
                 );
-                self.selected = next.into_iter().collect();
+                self.selected = self.host_to_show.into_iter().collect();
             }
             "enter" => {
                 let Some(id) = self.selected.last().copied() else {
@@ -643,7 +672,7 @@ impl ServersView {
                 .border_1()
                 .border_color(flint_theme::border())
                 .bg(flint_theme::field())
-                .text_size(rems_from_px(12.5))
+                .text_size(rems_from_px(13.))
                 .cursor_pointer()
                 .hover(|s| s.bg(flint_theme::element_hover()))
                 .child(label)
@@ -688,8 +717,8 @@ impl ServersView {
             .items_center()
             .child(
                 div()
-                    .text_size(rems_from_px(12.5))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_size(rems_from_px(13.))
+                    .text_color(flint_theme::muted_gray())
                     .child(trf!("{count} selected", count = self.selected.len())),
             )
             .children(menus)
@@ -792,9 +821,9 @@ impl ServersView {
                     ContextMenuItem::new(
                         ("row-menu-share", choice_ix),
                         label,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.close_menus();
-                            host_sharing::set_shared(&this.vault_state, id, target, cx);
+                            host_sharing::set_shared(&this.vault_state, id, target, window, cx);
                             cx.notify();
                         }),
                     )
@@ -821,9 +850,8 @@ impl ServersView {
         } else {
             ("server-row-more", ix).into()
         };
-        PopoverMenu::new(menu_id, is_menu_open, trigger)
-            .anchor(Anchor::TopRight)
-            .item(ContextMenuItem::new(
+        let open_items = vec![
+            ContextMenuItem::new(
                 "row-menu-new-tab",
                 tr("Connect in new tab"),
                 cx.listener(move |this, _, _, cx| {
@@ -831,8 +859,8 @@ impl ServersView {
                     cx.emit(ServersViewEvent::ConnectInNewTab(id));
                     cx.notify();
                 }),
-            ))
-            .item(ContextMenuItem::new(
+            ),
+            ContextMenuItem::new(
                 "row-menu-split",
                 tr("Open in split"),
                 cx.listener(move |this, _, _, cx| {
@@ -840,8 +868,10 @@ impl ServersView {
                     cx.emit(ServersViewEvent::OpenInSplit(id));
                     cx.notify();
                 }),
-            ))
-            .item(ContextMenuItem::new(
+            ),
+        ];
+        let edit_items = vec![
+            ContextMenuItem::new(
                 "row-menu-edit",
                 tr("Edit"),
                 cx.listener(move |this, _, _, cx| {
@@ -849,8 +879,8 @@ impl ServersView {
                     cx.emit(ServersViewEvent::EditServerRequested(id));
                     cx.notify();
                 }),
-            ))
-            .item(ContextMenuItem::new(
+            ),
+            ContextMenuItem::new(
                 "row-menu-pin",
                 if is_pinned { tr("Unpin") } else { tr("Pin") },
                 cx.listener(move |this, _, _, cx| {
@@ -858,8 +888,8 @@ impl ServersView {
                     Preferences::set_pinned(id, !is_pinned, cx);
                     cx.notify();
                 }),
-            ))
-            .item(ContextMenuItem::new(
+            ),
+            ContextMenuItem::new(
                 "row-menu-duplicate",
                 tr("Duplicate"),
                 cx.listener(move |this, _, _, cx| {
@@ -867,8 +897,8 @@ impl ServersView {
                     cx.emit(ServersViewEvent::DuplicateServerRequested(id));
                     cx.notify();
                 }),
-            ))
-            .item(ContextMenuItem::new(
+            ),
+            ContextMenuItem::new(
                 "row-menu-copy-ssh",
                 tr("Copy SSH command"),
                 cx.listener(move |this, _, _, cx| {
@@ -876,31 +906,36 @@ impl ServersView {
                     this.copy_ssh_command(id, cx);
                     cx.notify();
                 }),
-            ))
-            .item(move_to_group)
-            .item(add_tag)
-            .items(export_key)
-            .items(sharing_items)
-            .item(
-                ContextMenuItem::new(
-                    "row-menu-delete",
-                    if delete_hosts.len() > 1 {
-                        tr("Delete selected")
-                    } else {
-                        tr("Delete")
-                    },
-                    cx.listener(move |this, _, _, cx| {
-                        this.close_menus();
-                        this.selected.clear();
-                        cx.emit(ServersViewEvent::DeleteServersRequested(
-                            delete_hosts.clone(),
-                        ));
-                        cx.notify();
-                    }),
-                )
-                .bound_shortcut(keymap::label("hosts.delete", cx))
-                .danger(),
-            )
+            ),
+        ];
+        let delete_item = ContextMenuItem::new(
+            "row-menu-delete",
+            if delete_hosts.len() > 1 {
+                tr("Delete selected")
+            } else {
+                tr("Delete")
+            },
+            cx.listener(move |this, _, _, cx| {
+                this.close_menus();
+                this.selected.clear();
+                cx.emit(ServersViewEvent::DeleteServersRequested(
+                    delete_hosts.clone(),
+                ));
+                cx.notify();
+            }),
+        )
+        .bound_shortcut(keymap::label("hosts.delete", cx))
+        .danger();
+        PopoverMenu::new(menu_id, is_menu_open, trigger)
+            .anchor(Anchor::TopRight)
+            .position(self.row_menu_at.filter(|_| !in_inspector))
+            .groups([
+                open_items,
+                edit_items,
+                vec![move_to_group, add_tag],
+                export_key.into_iter().chain(sharing_items).collect(),
+                vec![delete_item],
+            ])
             .on_dismiss(cx.listener(move |this, _, _, cx| {
                 this.menu_dismissed_at = Some((id, Instant::now()));
                 this.close_menus();
@@ -1041,7 +1076,7 @@ impl ServersView {
                 div()
                     .text_size(rems_from_px(11.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(flint_theme::muted_gray())
                     .child(name.to_uppercase()),
             )
             // A folder only the draft row is in has no hosts to count yet.
@@ -1083,7 +1118,7 @@ impl ServersView {
             .into_any_element()
     }
 
-    /// One host: its system's mark, the name with a dot while connected, the
+    /// One host: its system's mark with a dot while connected, the name, the
     /// address, the tags and when it was last opened. The row's actions take
     /// the place of the time while it is hovered.
     fn server_row(
@@ -1097,6 +1132,7 @@ impl ServersView {
         let name = host_name(&entry);
         let is_menu_open = self.open_menu_for == Some(id);
         let is_selected = self.selected.contains(&id);
+        let is_connected = self.is_connected(id);
         let last_opened = entry
             .last_opened_at
             .map(|at| crate::ui::sidebar::relative_time(at, now))
@@ -1131,16 +1167,20 @@ impl ServersView {
             .rounded(rems_from_px(flint_theme::row_radius()))
             .cursor_pointer()
             .when_some(fill, |row, fill| row.bg(fill))
+            .when(self.host_to_show == Some(id), |row| {
+                row.child(scroll_into_view(self.list_scroll.clone()))
+            })
             .hover(move |s| s.bg(hover_fill))
             .on_drag(dragged, move |_, _, _, cx| {
                 cx.new(|_| DraggedHostsPreview(drag_label.clone()))
             })
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.close_menus();
                     this.open_menu_for = Some(id);
+                    this.row_menu_at = Some(event.position);
                     cx.notify();
                 }),
             )
@@ -1153,14 +1193,22 @@ impl ServersView {
                     .and_then(|index| flint_theme::host_color(*index))
                     .map(crate::ui::host_color::row_mark),
             )
-            .child(host_icon(
-                open_entry.os.as_deref(),
-                false,
-                gpui::transparent_black(),
-                ROW_TILE,
-            ))
+            .child(
+                div()
+                    .id(("srow-icon", ix))
+                    .flex_none()
+                    .when(is_connected, |el| {
+                        el.tooltip(|window, cx| Tooltip::new(tr("Connected")).build(window, cx))
+                    })
+                    .child(host_icon(
+                        open_entry.os.as_deref(),
+                        is_connected,
+                        flint_theme::list_background(),
+                        ROW_TILE,
+                    )),
+            )
             .child(row_name(ix, &open_entry, is_selected, cx))
-            .child(row_address(&open_entry, cx))
+            .child(row_address(&open_entry))
             .child(row_tags(&open_entry.tag_names, is_selected))
             // The time and the actions share one slot, so nothing shifts.
             .child(
@@ -1207,7 +1255,7 @@ impl ServersView {
                                 row_action(("row-files", ix), "icons/folder.svg", tr("Open files"))
                                     .on_click(cx.listener(move |_, _, _, cx| {
                                         cx.stop_propagation();
-                                        cx.emit(ServersViewEvent::OpenInSplit(id));
+                                        cx.emit(ServersViewEvent::OpenFiles(id));
                                     })),
                             )
                             .child(self.row_more_menu(ix, id, false, cx)),
@@ -1313,8 +1361,41 @@ fn has_room_for_pane(pane_width: f32, window: &Window, cx: &App) -> bool {
     window_width - sidebar_width >= MIN_LIST_WIDTH + pane_width
 }
 
+/// A child of the row that scrolls `list` to it.
+fn scroll_into_view(list: ScrollHandle) -> impl IntoElement {
+    canvas(
+        move |row, window, _| {
+            let mut offset = list.offset();
+            let shown = offset_showing(row, list.bounds(), offset.y);
+            if shown != offset.y {
+                offset.y = shown;
+                list.set_offset(offset);
+                // The rows of this frame are placed already.
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .size_full()
+}
+
+/// `list` knows its size only once drawn, and what is drawn beside it depends on that.
+fn redraw_when_scroll_area_changes(list: ScrollHandle) -> impl IntoElement {
+    let drawn_for = (list.bounds().size, list.max_offset());
+    canvas(
+        move |_, window, _| {
+            if (list.bounds().size, list.max_offset()) != drawn_for {
+                window.on_next_frame(|window, _| window.refresh());
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+}
+
 /// An imported host can have an empty label; its address stands in.
-fn host_name(entry: &ServerEntrySummary) -> String {
+pub(crate) fn host_name(entry: &ServerEntrySummary) -> String {
     if entry.label.is_empty() {
         entry.host.clone()
     } else {
@@ -1369,7 +1450,7 @@ fn row_name(ix: usize, entry: &ServerEntrySummary, is_selected: bool, cx: &App) 
         .max_w(rems_from_px(MAX_NAME_WIDTH))
         // Names are short, addresses are not: the name gives way first.
         .flex_shrink(2.)
-        .min_w(rems_from_px(80.))
+        .min_w(rems_from_px(72.))
         .gap(rems_from_px(8.))
         .items_center()
         .child(
@@ -1401,8 +1482,8 @@ pub(crate) fn online_dot() -> Div {
         .bg(flint_theme::status_online())
 }
 
-fn row_address(entry: &ServerEntrySummary, cx: &App) -> Div {
-    address_line(&entry.username, &entry.host, entry.port, cx)
+fn row_address(entry: &ServerEntrySummary) -> Div {
+    address_line(&entry.username, &entry.host, entry.port)
         .w(rems_from_px(ADDRESS_WIDTH))
         .flex_grow(3.)
         .max_w(rems_from_px(MAX_ADDRESS_WIDTH))
@@ -1410,7 +1491,7 @@ fn row_address(entry: &ServerEntrySummary, cx: &App) -> Div {
 }
 
 /// `user@host:port` in regular-weight mono, the user and the port dimmer.
-pub(crate) fn address_line(username: &str, host: &str, port: u16, cx: &App) -> Div {
+pub(crate) fn address_line(username: &str, host: &str, port: u16) -> Div {
     let text_dim = flint_theme::text_dim();
     let host = crate::ui::bracket_ipv6(host);
     // A long user name gives way first, so the host stays readable. Both can
@@ -1422,8 +1503,8 @@ pub(crate) fn address_line(username: &str, host: &str, port: u16, cx: &App) -> D
         .whitespace_nowrap()
         .font_family(flint_theme::mono_font())
         .font_weight(gpui::FontWeight::NORMAL)
-        .text_size(rems_from_px(11.5))
-        .text_color(cx.theme().muted_foreground)
+        .text_size(rems_from_px(12.))
+        .text_color(flint_theme::muted_gray())
         .when(!username.is_empty(), |el| {
             el.child(
                 div()
@@ -1456,7 +1537,7 @@ pub(crate) fn address_line(username: &str, host: &str, port: u16, cx: &App) -> D
 /// far. Only shows; it cannot be dragged, opened or picked.
 fn draft_row(draft: &ServerEntrySummary, cx: &App) -> gpui::AnyElement {
     let (name, color) = if draft.label.is_empty() {
-        (tr("New host").to_string(), cx.theme().muted_foreground)
+        (tr("New host").to_string(), flint_theme::muted_gray())
     } else {
         (draft.label.clone(), cx.theme().foreground)
     };
@@ -1488,9 +1569,7 @@ fn draft_row(draft: &ServerEntrySummary, cx: &App) -> gpui::AnyElement {
                 .text_color(color)
                 .child(name),
         )
-        .when(!draft.host.is_empty(), |row| {
-            row.child(row_address(draft, cx))
-        })
+        .when(!draft.host.is_empty(), |row| row.child(row_address(draft)))
         .into_any_element()
 }
 
@@ -1591,7 +1670,7 @@ pub(crate) fn key_chip(keys: impl Into<SharedString>, fill: gpui::Hsla, text: gp
         .px(rems_from_px(5.))
         .rounded(rems_from_px(4.))
         .bg(fill)
-        .text_size(rems_from_px(10.5))
+        .text_size(rems_from_px(11.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .text_color(text)
         .child(keys.into())
@@ -1627,7 +1706,8 @@ impl ServersView {
         let search_field = is_search_shown.then(|| {
             h_flex()
                 .w(rems_from_px(180.))
-                .flex_shrink(1.)
+                // Gives way before the tabs do.
+                .flex_shrink(10.)
                 .min_w(rems_from_px(100.))
                 .h(rems_from_px(28.))
                 .pl(rems_from_px(8.))
@@ -1729,7 +1809,7 @@ impl ServersView {
                     .child(
                         Icon::new(IconName::Plus)
                             .size(rems_from_px(14.))
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(flint_theme::muted_gray()),
                     )
                     .child(tr("New host"))
                     .children(new_host_chip)
@@ -1748,7 +1828,7 @@ impl ServersView {
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let fg = cx.theme().foreground;
-        let muted_fg = cx.theme().muted_foreground;
+        let muted_fg = flint_theme::muted_gray();
         let tab = move |is_on: bool| {
             h_flex()
                 .flex_none()
@@ -1776,6 +1856,7 @@ impl ServersView {
             .min_w_0()
             .gap(rems_from_px(2.))
             .overflow_x_scroll()
+            .track_scroll(&self.tab_scroll)
             .child(
                 tab(is_all)
                     .id("filter-all")
@@ -1809,6 +1890,7 @@ impl ServersView {
         for (ix, tag) in all_tags.iter().enumerate() {
             let is_on = self.tag_filter.contains(tag);
             let value = tag.clone();
+            let tab_ix = 1 + all_groups.len() + ix;
             tabs = tabs.child(
                 tab(is_on)
                     .id(("filter-tag", ix))
@@ -1817,13 +1899,67 @@ impl ServersView {
                         if !this.tag_filter.remove(&value) {
                             this.tag_filter.insert(value.clone());
                         }
+                        this.tab_scroll.scroll_to_item(tab_ix);
                         cx.notify();
                     }))
                     .child(div().text_color(flint_theme::text_dim()).child("#"))
                     .child(tag.clone()),
             );
         }
-        tabs.into_any_element()
+        h_flex()
+            .flex_1()
+            .flex_basis(rems_from_px(120.))
+            .min_w_0()
+            .gap(rems_from_px(4.))
+            .child(tabs)
+            .child(redraw_when_scroll_area_changes(self.tab_scroll.clone()))
+            .children(self.tab_scroll_buttons(cx))
+            .into_any_element()
+    }
+
+    /// Only while some tabs do not fit. Always both, so the tabs keep their width.
+    fn tab_scroll_buttons(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let max_offset = self.tab_scroll.max_offset().x;
+        if max_offset <= px(0.) {
+            return None;
+        }
+        let offset = self.tab_scroll.offset().x;
+        let button = |id: &'static str, icon: IconName, to: Pixels| {
+            quiet_icon_button_with(id, Icon::new(icon), tr("More groups and tags"))
+                .w(rems_from_px(20.))
+                .when(to == offset, |el| el.opacity(0.3))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.tab_scroll.set_offset(gpui::point(to, px(0.)));
+                    cx.notify();
+                }))
+        };
+        let step = self.tab_scroll.bounds().size.width * 0.8;
+        let left = (offset + step).min(px(0.));
+        let right = (offset - step).max(-max_offset);
+        Some(
+            h_flex()
+                .flex_none()
+                .child(button("tabs-left", IconName::ChevronLeft, left))
+                .child(button("tabs-right", IconName::ChevronRight, right)),
+        )
+    }
+
+    /// Brings the picked tab into view when the pick or the room for the tabs changes.
+    fn show_picked_tab(&mut self, all_groups: &[String], all_tags: &[String]) {
+        let shown_for = (self.scope.clone(), self.tab_scroll.bounds().size.width);
+        if self.tabs_shown_for.as_ref() == Some(&shown_for) {
+            return;
+        }
+        self.tabs_shown_for = Some(shown_for);
+        let picked = match &self.scope {
+            HostScope::Group(group) => all_groups.iter().position(|name| name == group),
+            HostScope::All => all_tags
+                .iter()
+                .position(|tag| self.tag_filter.contains(tag))
+                .map(|ix| all_groups.len() + ix),
+        };
+        self.tab_scroll
+            .scroll_to_item(picked.map_or(0, |ix| ix + 1));
     }
 
     /// The near-white (dark) or near-black (light) button of the empty list.
@@ -1863,7 +1999,7 @@ impl ServersView {
 
     fn empty_list(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let fg = cx.theme().foreground;
-        let muted_fg = cx.theme().muted_foreground;
+        let muted_fg = flint_theme::muted_gray();
         let offer = ssh_config_offer(self.ssh_config_host_count);
         let import_label = if offer.is_some() {
             tr("Import them")
@@ -1938,6 +2074,7 @@ impl ServersView {
         &self,
         filtered: Vec<ServerEntrySummary>,
         draft: Option<ServerEntrySummary>,
+        footer: Option<Div>,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let mut grouped: BTreeMap<String, Vec<ServerEntrySummary>> = BTreeMap::new();
@@ -1994,10 +2131,15 @@ impl ServersView {
             let draft_here = draft.as_ref().filter(|_| is_draft_ungrouped);
             content.push(self.host_rows(ungrouped, ix, now, draft_here, cx));
         }
+        content.extend(footer.map(|footer| {
+            let footer = footer.px(rems_from_px(ROW_INSET)).mt(rems_from_px(8.));
+            footer.into_any_element()
+        }));
         // The padding is on the inner column, so the row plates keep off
         // the pane's edges whatever the scroll container does with its own.
         div()
             .id("servers-list")
+            .track_scroll(&self.list_scroll)
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
@@ -2011,6 +2153,56 @@ impl ServersView {
             .into_any_element()
     }
 
+    /// What the group and tags in force leave out: "Berlin, #prod".
+    fn filter_label(&self) -> String {
+        let group = match &self.scope {
+            HostScope::All => None,
+            HostScope::Group(group) => Some(group.clone()),
+        };
+        let mut tags: Vec<String> = self.tag_filter.iter().map(|t| format!("#{t}")).collect();
+        tags.sort();
+        group.into_iter().chain(tags).collect::<Vec<_>>().join(", ")
+    }
+
+    /// Says that the search also matches hosts the group or tags hide.
+    fn matches_outside(&self, shown_count: usize, cx: &mut Context<Self>) -> Option<Div> {
+        let search = self.search.trim().to_lowercase();
+        if search.is_empty() {
+            return None;
+        }
+        let all_count = self
+            .all_entries(cx)
+            .iter()
+            .filter(|entry| crate::ui::command_palette::host_matches(entry, &search))
+            .count();
+        let outside = all_count - shown_count;
+        if outside == 0 {
+            return None;
+        }
+        let text = trn!(
+            outside,
+            "{count} more outside {place}",
+            "{count} more outside {place}",
+            place = self.filter_label()
+        );
+        let line = h_flex()
+            .gap(rems_from_px(8.))
+            .items_center()
+            .text_size(rems_from_px(13.))
+            .text_color(flint_theme::muted_gray())
+            .child(div().min_w_0().truncate().child(text))
+            .child(
+                controls::quiet_button("search-all-hosts", tr("Search all")).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.tag_filter.clear();
+                        this.pick_scope(HostScope::All, cx);
+                        cx.notify();
+                    },
+                )),
+            );
+        Some(line)
+    }
+
     fn list_body(
         &self,
         filtered: Vec<ServerEntrySummary>,
@@ -2019,34 +2211,52 @@ impl ServersView {
     ) -> gpui::AnyElement {
         let draft = self.form.as_ref().and_then(|form| form.read(cx).draft(cx));
         if draft.is_some() {
-            return self.host_list(filtered, draft, cx);
+            return self.host_list(filtered, draft, None, cx);
         }
+        let outside = self.matches_outside(filtered.len(), cx);
         let is_search_empty = self.search.trim().is_empty();
         let is_list_empty = filtered.is_empty() && is_search_empty && !has_filters;
-        let quiet_line = |text: String, cx: &App| {
+        let quiet_line = |text: String| {
             div()
                 .flex_1()
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_size(rems_from_px(13.))
-                .text_color(cx.theme().muted_foreground)
+                .text_color(flint_theme::muted_gray())
                 .child(text)
                 .into_any_element()
         };
         if is_list_empty && self.is_loading_hosts(cx) {
-            return quiet_line(tr("Loading your hosts…").to_string(), cx);
+            return quiet_line(tr("Loading your hosts…").to_string());
         }
         if is_list_empty {
             return self.empty_list(cx);
         }
         if filtered.is_empty() && is_search_empty {
-            return quiet_line(tr("No hosts match the current filters").to_string(), cx);
+            return quiet_line(tr("No hosts match the current filters").to_string());
+        }
+        if filtered.is_empty() && outside.is_some() {
+            let text = trf!(
+                "No hosts in {place} match \"{query}\"",
+                place = self.filter_label(),
+                query = self.search
+            );
+            return v_flex()
+                .flex_1()
+                .items_center()
+                .justify_center()
+                .gap(rems_from_px(8.))
+                .text_size(rems_from_px(13.))
+                .text_color(flint_theme::muted_gray())
+                .child(text)
+                .children(outside)
+                .into_any_element();
         }
         if filtered.is_empty() {
-            return quiet_line(trf!("No hosts match \"{query}\"", query = self.search), cx);
+            return quiet_line(trf!("No hosts match \"{query}\"", query = self.search));
         }
-        self.host_list(filtered, None, cx)
+        self.host_list(filtered, None, outside, cx)
     }
 }
 
@@ -2081,10 +2291,12 @@ impl Render for ServersView {
         let visible: Vec<Uuid> = filtered.iter().map(|entry| entry.id).collect();
         keep_visible(&mut self.selected, &visible);
 
+        self.show_picked_tab(&all_groups, &all_tags);
         let title_row = self.title_row(window, cx);
         let toolbar = self.toolbar(host_count, &all_groups, &all_tags, window, cx);
         let selection_bar = self.selection_bar(cx);
         let body = self.list_body(filtered, has_filters, cx);
+        self.host_to_show = None;
         // The form takes the inspector's place, shown or not. Where the list
         // and the form do not both fit, the form covers the list.
         let is_form_covering =
@@ -2138,6 +2350,23 @@ mod tests {
         assert_eq!(step_host(&order, Some(a), false), Some(a));
         assert_eq!(step_host(&order, Some(Uuid::new_v4()), false), Some(a));
         assert_eq!(step_host(&[], None, true), None);
+    }
+
+    #[test]
+    fn the_list_scrolls_only_to_a_row_out_of_view_and_no_further() {
+        let bounds = |top: f32, height: f32| {
+            Bounds::new(
+                gpui::point(px(0.), px(top)),
+                gpui::size(px(300.), px(height)),
+            )
+        };
+        let list = bounds(100., 200.);
+        let offset_for = |top| offset_showing(bounds(top, 40.), list, px(-50.));
+        assert_eq!(offset_for(100.), px(-50.));
+        assert_eq!(offset_for(260.), px(-50.));
+        assert_eq!(offset_for(261.), px(-51.));
+        assert_eq!(offset_for(300.), px(-90.));
+        assert_eq!(offset_for(90.), px(-40.));
     }
 
     #[test]

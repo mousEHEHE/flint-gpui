@@ -145,6 +145,7 @@ fn kind_switch(selected: FeedbackKind, cx: &mut Context<FeedbackView>) -> impl I
             });
         },
     )
+    .h(controls::field_height())
 }
 
 /// What to write differs by kind, so the empty field asks for the right thing.

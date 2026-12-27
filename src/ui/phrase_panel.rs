@@ -1,6 +1,6 @@
+use gpui::div;
 use gpui::prelude::*;
-use gpui::{div, App};
-use gpui_component::{h_flex, theme::Theme, v_flex, ActiveTheme as _};
+use gpui_component::{h_flex, v_flex};
 
 use crate::ui::lock_screen;
 use crate::ui::rems_from_px;
@@ -21,7 +21,7 @@ pub(crate) fn phrase_file_text(phrase: &str) -> String {
     text
 }
 
-fn word_cell(number: usize, word: &str, theme: &Theme) -> impl IntoElement {
+fn word_cell(number: usize, word: &str) -> impl IntoElement {
     h_flex()
         .flex_1()
         .min_w_0()
@@ -32,7 +32,7 @@ fn word_cell(number: usize, word: &str, theme: &Theme) -> impl IntoElement {
                 .flex_none()
                 .text_size(rems_from_px(11.))
                 .text_right()
-                .text_color(theme.muted_foreground)
+                .text_color(crate::theme::muted_gray())
                 .child(number.to_string()),
         )
         .child(
@@ -42,13 +42,13 @@ fn word_cell(number: usize, word: &str, theme: &Theme) -> impl IntoElement {
         )
 }
 
-fn word_grid(phrase: &str, theme: &Theme) -> impl IntoElement {
+fn word_grid(phrase: &str) -> impl IntoElement {
     let words: Vec<&str> = phrase.split_whitespace().collect();
     let rows = words.chunks(GRID_COLUMNS).enumerate().map(|(row, chunk)| {
         let cells = chunk
             .iter()
             .enumerate()
-            .map(|(column, word)| word_cell(row * GRID_COLUMNS + column + 1, word, theme));
+            .map(|(column, word)| word_cell(row * GRID_COLUMNS + column + 1, word));
         // Empty cells keep a short last row aligned with the columns above it.
         let padding = (chunk.len()..GRID_COLUMNS).map(|_| div().flex_1().min_w_0());
         h_flex()
@@ -72,12 +72,11 @@ pub(crate) fn phrase_panel(
     phrase: &str,
     header: &'static str,
     subtitle: &'static str,
-    cx: &App,
 ) -> impl IntoElement {
     v_flex()
         .gap(rems_from_px(8.))
-        .child(lock_screen::header(header, Some(subtitle), cx))
-        .child(word_grid(phrase, cx.theme()))
+        .child(lock_screen::header(header, Some(subtitle)))
+        .child(word_grid(phrase))
 }
 
 #[cfg(test)]

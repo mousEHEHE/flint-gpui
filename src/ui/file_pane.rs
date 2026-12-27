@@ -28,7 +28,7 @@ use crate::file_open;
 use crate::preferences::{FolderOwner, Preferences, MAX_FOLDER_BOOKMARKS};
 use crate::shell;
 use crate::ssh::{EntryKind, FileEntry};
-use crate::ui::controls::{TabStop as _, TrPlaceholder as _};
+use crate::ui::controls::{self, TabStop as _, TrPlaceholder as _};
 use crate::ui::file_pane_keys::{
     self, command_for, hint, type_ahead_match, typed_text, PaneCommand, RowMove, SwitchPane,
     TypeAhead,
@@ -440,6 +440,30 @@ fn visible_entry_indices(entries: &[FileEntry], filter: &str, show_hidden: bool)
         .collect()
 }
 
+/// Why a listed folder shows no rows.
+#[derive(Debug, PartialEq, Eq)]
+enum NoRows {
+    EmptyFolder,
+    /// This many hidden files would show, also with the filter on.
+    Hidden(usize),
+    NoMatch,
+}
+
+fn why_no_rows(entries: &[FileEntry], filter: &str) -> NoRows {
+    if entries.is_empty() {
+        return NoRows::EmptyFolder;
+    }
+    match visible_entry_indices(entries, filter, true).len() {
+        0 => NoRows::NoMatch,
+        hidden => NoRows::Hidden(hidden),
+    }
+}
+
+/// How the local system and an SFTP server start this error.
+fn is_permission_denied(message: &str) -> bool {
+    message.starts_with("Permission denied")
+}
+
 /// A dragged entry looks like its row, lifted off the list. Several entries
 /// show the first one and how many there are.
 #[derive(Default)]
@@ -604,6 +628,8 @@ fn selection_bg(is_selected: bool, has_focus: bool) -> Option<Hsla> {
 
 pub struct FilePane {
     focus_handle: FocusHandle,
+    /// Around the buttons shown in place of the rows, so that Tab finds them.
+    message_focus: FocusHandle,
     pub kind: PaneKind,
     /// Name in the header: "Local" or the host's name.
     pub source_label: SharedString,
@@ -704,6 +730,7 @@ impl FilePane {
         let (sort_key, sort_dir) = Preferences::file_sort(cx);
         Self {
             focus_handle: cx.focus_handle(),
+            message_focus: cx.focus_handle(),
             kind,
             source_label: source_label.into(),
             transfer_label: transfer_label.into(),
@@ -755,7 +782,12 @@ impl FilePane {
     }
 
     pub fn set_root_mode(&mut self, mode: RootMode, cx: &mut Context<Self>) {
+        let has_become_root = mode == RootMode::On && self.root_mode != mode;
         self.root_mode = mode;
+        // The folder that did not open may open now.
+        if has_become_root {
+            self.retry_failed_list(cx);
+        }
         cx.notify();
     }
 
@@ -1265,6 +1297,11 @@ impl FilePane {
             self.toggle_filter(window, cx);
             return true;
         }
+        if self.is_other_folder_failed() {
+            window.focus(&self.focus_handle, cx);
+            self.go_back(cx);
+            return true;
+        }
         if self.focus_handle.is_focused(window) && !self.selection.is_empty() {
             self.selection.clear();
             cx.notify();
@@ -1274,14 +1311,26 @@ impl FilePane {
     }
 
     /// Tab moves to the other pane. From the path or the filter field it goes
-    /// to this pane's list first, and a dialog keeps it.
+    /// to this pane's list first, and a dialog keeps it. Buttons in place of
+    /// the rows come before the other pane.
     fn on_switch_pane(&mut self, _: &SwitchPane, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog.is_some() {
             return;
         }
-        if !self.focus_handle.is_focused(window) {
+        let is_in_message = self.message_focus.contains_focused(window, cx);
+        if !is_in_message && !self.focus_handle.is_focused(window) {
             window.focus(&self.focus_handle, cx);
             return;
+        }
+        if self.has_message_buttons() {
+            if !is_in_message {
+                window.focus(&self.message_focus, cx);
+            }
+            window.focus_next(cx);
+            if self.message_focus.contains_focused(window, cx) {
+                return;
+            }
+            window.focus(&self.focus_handle, cx);
         }
         if self.context_menu.take().is_some() {
             cx.notify();
@@ -1486,6 +1535,26 @@ impl FilePane {
         cx.notify();
     }
 
+    /// A folder other than the one the pane is still in could not be listed.
+    fn is_other_folder_failed(&self) -> bool {
+        let error = self.list_error.as_ref();
+        self.is_listed && error.is_some_and(|error| error.path != self.path)
+    }
+
+    fn can_go_back(&self) -> bool {
+        self.is_other_folder_failed() || self.history.can_go_back()
+    }
+
+    fn no_rows(&self) -> Option<NoRows> {
+        let is_shown = self.is_listed && !self.is_loading && self.list_error.is_none();
+        (is_shown && self.visible.is_empty()).then(|| why_no_rows(&self.entries, &self.filter))
+    }
+
+    fn has_message_buttons(&self) -> bool {
+        self.list_error.is_some()
+            || matches!(self.no_rows(), Some(NoRows::Hidden(_) | NoRows::NoMatch))
+    }
+
     fn retry_failed_list(&mut self, cx: &mut Context<Self>) {
         let Some(error) = self.list_error.take() else {
             return;
@@ -1530,6 +1599,11 @@ impl FilePane {
     }
 
     fn go_back(&mut self, cx: &mut Context<Self>) {
+        // The folder that failed was never entered, so the one before it is still `path`.
+        if self.is_other_folder_failed() {
+            self.refresh(cx);
+            return;
+        }
         if let Some(path) = self.history.go_back(&self.path) {
             self.begin_load(cx);
             cx.emit(FilePaneEvent::NavigateTo(path));
@@ -2304,7 +2378,7 @@ impl FilePane {
             .rounded(rems_from_px(crate::theme::row_radius()))
             .border_1()
             .border_color(crate::theme::warning())
-            .text_size(rems_from_px(11.5))
+            .text_size(rems_from_px(12.))
             .text_color(crate::theme::warning())
             .cursor_pointer()
             .hover(|s| s.bg(crate::theme::element_hover()))
@@ -2312,6 +2386,137 @@ impl FilePane {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(FilePaneEvent::LeaveRootRequested)))
             .child("root");
         Some(badge.into_any_element())
+    }
+
+    /// In place of the rows: what happened, a second line, and what can be done.
+    fn render_message(
+        &self,
+        text: String,
+        detail: Option<String>,
+        buttons: Vec<Button>,
+        cx: &App,
+    ) -> gpui::Div {
+        v_flex()
+            .items_center()
+            .justify_center()
+            .gap(rems_from_px(6.))
+            .px(rems_from_px(16.))
+            .overflow_hidden()
+            .text_center()
+            .child(
+                div()
+                    .max_w_full()
+                    .text_size(rems_from_px(13.))
+                    .text_color(cx.theme().foreground)
+                    .child(text),
+            )
+            .children(detail.map(|detail| {
+                div()
+                    .max_w_full()
+                    .text_size(rems_from_px(12.))
+                    .text_color(crate::theme::muted_gray())
+                    .child(detail)
+            }))
+            .child(
+                h_flex()
+                    .track_focus(&self.message_focus)
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(rems_from_px(6.))
+                    .children(buttons),
+            )
+    }
+
+    /// A button of the message. The click takes it away, so the keys go back to the list.
+    fn message_button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Button {
+        Button::new(id)
+            .small()
+            .h(controls::button_height())
+            .child(label)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                window.focus(&this.focus_handle, cx);
+                on_click(this, window, cx);
+            }))
+    }
+
+    fn render_list_error(&self, error: &ListError, cx: &mut Context<Self>) -> gpui::Div {
+        let is_denied = is_permission_denied(&error.message);
+        let text = match is_denied {
+            true => tr("You do not have permission to open this folder.").to_string(),
+            false => tr_error(&error.message),
+        };
+        let mut buttons = Vec::new();
+        if self.can_go_back() {
+            buttons.push(self.message_button(
+                "back-from-error",
+                tr("Back"),
+                |this, _, cx| this.go_back(cx),
+                cx,
+            ));
+        }
+        if is_denied && self.root_mode == RootMode::Off {
+            buttons.push(self.message_button(
+                "root-from-error",
+                tr("Open as root"),
+                |_, _, cx| cx.emit(FilePaneEvent::OpenAsRootRequested),
+                cx,
+            ));
+        }
+        buttons.push(self.message_button(
+            "retry-list",
+            tr("Retry"),
+            |this, _, cx| this.retry_failed_list(cx),
+            cx,
+        ));
+        self.render_message(text, Some(error.path.clone()), buttons, cx)
+    }
+
+    /// Lies over the list, which keeps its menu, its drops and the way up.
+    fn render_no_rows(&self, cx: &mut Context<Self>) -> Option<gpui::Div> {
+        let (text, button) = match self.no_rows()? {
+            NoRows::EmptyFolder => (tr("This folder is empty.").to_string(), None),
+            NoRows::Hidden(count) => (
+                trn!(
+                    count,
+                    "{count} hidden file is not shown.",
+                    "{count} hidden files are not shown."
+                ),
+                Some(self.message_button(
+                    "show-hidden-here",
+                    tr("Show hidden files"),
+                    |this, _, cx| this.toggle_hidden(cx),
+                    cx,
+                )),
+            ),
+            NoRows::NoMatch => (
+                trf!(
+                    "Nothing here matches \u{201C}{filter}\u{201D}.",
+                    filter = self.filter
+                ),
+                Some(self.message_button(
+                    "clear-filter",
+                    tr("Clear filter"),
+                    |this, window, cx| this.toggle_filter(window, cx),
+                    cx,
+                )),
+            ),
+        };
+        let top = match is_at_root(&self.path) {
+            true => 0.,
+            false => crate::theme::row_height_compact(),
+        };
+        Some(
+            self.render_message(text, None, button.into_iter().collect(), cx)
+                .absolute()
+                .inset_0()
+                .top(rems_from_px(top)),
+        )
     }
 
     /// Covers the whole pane, so nothing behind it can be clicked or dropped on.
@@ -2330,13 +2535,14 @@ impl FilePane {
                 .child(
                     div()
                         .absolute()
-                        .top(rems_from_px(7.))
+                        .top(rems_from_px(6.))
                         .right(rems_from_px(6.))
                         .child(
                             Button::new("close-preview")
                                 .ghost()
                                 .icon(Icon::empty().path("icons/x.svg"))
                                 .small()
+                                .size(rems_from_px(24.))
                                 .tooltip(tr("Close preview (Space)"))
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.close_preview(window, cx)
@@ -2363,11 +2569,11 @@ impl FilePane {
                         .child(
                             div()
                                 .text_size(rems_from_px(12.))
-                                .text_color(theme.muted_foreground)
+                                .text_color(crate::theme::muted_gray())
                                 .truncate()
                                 .child(trf!("in {path}", path = self.path)),
                         )
-                        .child(Input::new(input).small())
+                        .child(controls::text_field(input))
                         .into_any_element(),
                     tr("Create"),
                     false,
@@ -2379,11 +2585,11 @@ impl FilePane {
                         .child(
                             div()
                                 .text_size(rems_from_px(12.))
-                                .text_color(theme.muted_foreground)
+                                .text_color(crate::theme::muted_gray())
                                 .truncate()
                                 .child(trf!("in {path}", path = self.path)),
                         )
-                        .child(Input::new(input).small())
+                        .child(controls::text_field(input))
                         .into_any_element(),
                     tr("Create"),
                     false,
@@ -2399,14 +2605,14 @@ impl FilePane {
                         .gap_2()
                         .child(
                             div()
-                                .text_sm()
+                                .text_size(rems_from_px(13.))
                                 .text_color(theme.foreground)
                                 .child(question.clone()),
                         )
                         .child(
                             div()
                                 .text_size(rems_from_px(12.))
-                                .text_color(theme.muted_foreground)
+                                .text_color(crate::theme::muted_gray())
                                 .truncate()
                                 .child(detail.clone()),
                         )
@@ -2435,15 +2641,15 @@ impl FilePane {
                             .child(
                                 div()
                                     .text_size(rems_from_px(12.))
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(crate::theme::muted_gray())
                                     .child(tr("Octal mode (e.g. 644, 755):")),
                             )
-                            .child(Input::new(input).small())
+                            .child(controls::text_field(input))
                             .child(
                                 div()
                                     .font_family(crate::theme::mono_font())
                                     .text_size(rems_from_px(12.))
-                                    .text_color(theme.muted_foreground)
+                                    .text_color(crate::theme::muted_gray())
                                     .child(preview),
                             )
                             .into_any_element(),
@@ -2488,9 +2694,12 @@ impl FilePane {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel_dialog(window, cx);
                                 })),
-                            confirm.small().on_click(cx.listener(|this, _, window, cx| {
-                                this.commit_dialog(window, cx);
-                            })),
+                            confirm
+                                .small()
+                                .h(controls::button_height())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.commit_dialog(window, cx);
+                                })),
                         )),
                 )
                 .into_any_element(),
@@ -2548,6 +2757,7 @@ impl FilePane {
         let star = Button::new("bookmark")
             .ghost()
             .small()
+            .size(rems_from_px(24.))
             .icon(Icon::empty().path(if is_marked {
                 "icons/star-filled.svg"
             } else {
@@ -2578,6 +2788,7 @@ impl FilePane {
         let trigger = Button::new("bookmarks")
             .ghost()
             .small()
+            .size(rems_from_px(24.))
             .icon(IconName::ChevronDown)
             .tooltip(tr("Bookmarks"))
             .on_click(cx.listener(|this, _, _, cx| {
@@ -2663,7 +2874,7 @@ impl FilePane {
             "/"
         };
         let last = crumbs.len().saturating_sub(1);
-        let muted_fg = cx.theme().muted_foreground;
+        let muted_fg = crate::theme::muted_gray();
         let fg = cx.theme().foreground;
         let mut row = h_flex()
             .min_w_0()
@@ -2681,7 +2892,7 @@ impl FilePane {
             let is_current = ix == last;
             let crumb = div()
                 .id(("crumb", ix))
-                .h(rems_from_px(22.))
+                .h(rems_from_px(24.))
                 .px(rems_from_px(4.))
                 .flex()
                 .items_center()
@@ -2770,8 +2981,7 @@ impl Render for FilePane {
             )
         });
 
-        let muted_fg = cx.theme().muted_foreground;
-        let fg = cx.theme().foreground;
+        let muted_fg = crate::theme::muted_gray();
         // The pane the keys go to shows it with an accent icon in its header
         // and an accent selection.
         let has_focus = self.focus_handle.contains_focused(window, cx);
@@ -2907,7 +3117,6 @@ impl Render for FilePane {
                     .flex_none()
                     .pl(rems_from_px(LIST_INSET + ROW_PADDING - 6.))
                     .pr(rems_from_px(10.))
-                    .gap(rems_from_px(2.))
                     .items_center()
                     .children((!is_path_alone).then_some(pill))
                     .children(self.render_root_badge(cx))
@@ -2923,7 +3132,8 @@ impl Render for FilePane {
                             .ghost()
                             .icon(Icon::empty().path("icons/arrow-left.svg"))
                             .small()
-                            .disabled(!self.history.can_go_back())
+                            .size(rems_from_px(24.))
+                            .disabled(!self.can_go_back())
                             .tooltip(keymap::with_label(tr("Back"), "files.back", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
                     }))
@@ -2932,6 +3142,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(Icon::empty().path("icons/arrow-right.svg"))
                             .small()
+                            .size(rems_from_px(24.))
                             .disabled(!self.history.can_go_forward())
                             .tooltip(keymap::with_label(tr("Forward"), "files.forward", cx))
                             .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
@@ -2941,6 +3152,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(IconName::Search)
                             .small()
+                            .size(rems_from_px(24.))
                             .selected(self.is_filtering)
                             .tooltip(tr("Filter files"))
                             .on_click(
@@ -2952,6 +3164,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(IconName::Eye)
                             .small()
+                            .size(rems_from_px(24.))
                             .selected(self.show_hidden)
                             .tooltip(if self.show_hidden {
                                 tr("Hide hidden files")
@@ -2965,6 +3178,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(Icon::empty().path("icons/folder-plus.svg"))
                             .small()
+                            .size(rems_from_px(24.))
                             .tooltip(tr("New folder"))
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_new_folder_dialog(window, cx)
@@ -2975,6 +3189,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(Icon::empty().path("icons/folder-symlink.svg"))
                             .small()
+                            .size(rems_from_px(24.))
                             .tooltip(keymap::with_label(
                                 tr(GO_TO_TERMINAL_FOLDER),
                                 "tabs.terminal_folder",
@@ -2989,6 +3204,7 @@ impl Render for FilePane {
                             .ghost()
                             .icon(Icon::empty().path("icons/arrow-up.svg"))
                             .small()
+                            .size(rems_from_px(24.))
                             .tooltip(tr("Parent folder"))
                             .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
                     }))
@@ -2999,18 +3215,19 @@ impl Render for FilePane {
                             .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
                             .loading(self.is_animating)
                             .small()
+                            .size(rems_from_px(24.))
                             .tooltip(tr("Refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
                     })),
             )
             .child(
                 h_flex()
-                    .h(rems_from_px(26.))
+                    .h(rems_from_px(24.))
                     .flex_none()
                     .px(rems_from_px(LIST_INSET + ROW_PADDING))
                     .gap(rems_from_px(COLUMN_GAP))
                     .items_center()
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     // The icon's column, so "Name" sits over the names.
                     .child(div().w(rems_from_px(ICON_SIZE)).flex_shrink_0())
@@ -3050,33 +3267,8 @@ impl Render for FilePane {
                     }),
             )
             .child(if let Some(error) = &self.list_error {
-                v_flex()
+                self.render_list_error(error, cx)
                     .flex_1()
-                    .items_center()
-                    .justify_center()
-                    .gap(rems_from_px(6.))
-                    .px(rems_from_px(16.))
-                    .overflow_hidden()
-                    .child(
-                        div()
-                            .max_w_full()
-                            .text_size(rems_from_px(12.5))
-                            .text_color(fg)
-                            .child(tr_error(&error.message)),
-                    )
-                    .child(
-                        div()
-                            .max_w_full()
-                            .text_size(rems_from_px(12.))
-                            .text_color(muted_fg)
-                            .child(error.path.clone()),
-                    )
-                    .child(
-                        Button::new("retry-list")
-                            .small()
-                            .child(tr("Retry"))
-                            .on_click(cx.listener(|this, _, _, cx| this.retry_failed_list(cx))),
-                    )
                     .into_any_element()
             } else if self.is_loading && self.entries.is_empty() {
                 div()
@@ -3102,7 +3294,7 @@ impl Render for FilePane {
                 // whole selection, and the list calls back more than once.
                 let selected_items: Option<Rc<[EntryRef]>> =
                     (self.selection.len() > 1).then(|| self.selected_items().into());
-                uniform_list(list_id, item_count, move |range, window, app| {
+                let list = uniform_list(list_id, item_count, move |range, window, app| {
                     let selected_items = selected_items.clone();
                     view.update(app, |this, cx| {
                         let has_focus = this.focus_handle.contains_focused(window, cx);
@@ -3204,8 +3396,14 @@ impl Render for FilePane {
                         });
                         cx.notify();
                     }),
-                )
-                .into_any_element()
+                );
+                v_flex()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(list)
+                    .children(self.render_no_rows(cx))
+                    .into_any_element()
             })
             .children(self.render_preview(cx))
             .children(popup)
@@ -3235,7 +3433,7 @@ pub fn source_pill(
 ) -> gpui::Stateful<gpui::Div> {
     let theme = cx.theme();
     let fg = theme.foreground;
-    let muted_fg = theme.muted_foreground;
+    let muted_fg = crate::theme::muted_gray();
     let icon_color = if has_focus {
         crate::theme::accent()
     } else {
@@ -3297,7 +3495,7 @@ fn render_parent_row(
     cols: VisibleColumns,
     cx: &mut Context<FilePane>,
 ) -> gpui::AnyElement {
-    let muted_fg = cx.theme().muted_foreground;
+    let muted_fg = crate::theme::muted_gray();
 
     let row = h_flex().id("entry-parent");
     move_drop_target(row, parent, cx)
@@ -3441,7 +3639,7 @@ fn entry_row(
     cols: VisibleColumns,
     cx: &App,
 ) -> gpui::Div {
-    let muted_fg = cx.theme().muted_foreground;
+    let muted_fg = crate::theme::muted_gray();
     let dim_fg = crate::theme::text_dim();
     let fg = cx.theme().foreground;
     let danger = cx.theme().danger;
@@ -3503,7 +3701,7 @@ fn entry_row(
             .whitespace_nowrap()
             .font_family(crate::theme::mono_font())
             .font_weight(gpui::FontWeight::NORMAL)
-            .text_size(rems_from_px(11.5))
+            .text_size(rems_from_px(12.))
             .text_color(color)
             .child(text)
     };
@@ -4204,6 +4402,18 @@ mod tests {
         assert_eq!(visible_entry_indices(&entries, "", false), [1, 2]);
         assert_eq!(visible_entry_indices(&entries, "", true), [0, 1, 2]);
         assert_eq!(visible_entry_indices(&entries, "app", true), [1]);
+    }
+
+    #[test]
+    fn a_folder_without_rows_says_why() {
+        let hidden = [
+            entry(".git", true, 0, 0, EntryKind::Folder),
+            entry(".env", false, 1, 0, EntryKind::File),
+        ];
+        assert_eq!(why_no_rows(&[], "x"), NoRows::EmptyFolder);
+        assert_eq!(why_no_rows(&hidden, ""), NoRows::Hidden(2));
+        assert_eq!(why_no_rows(&hidden, "env"), NoRows::Hidden(1));
+        assert_eq!(why_no_rows(&hidden, "x"), NoRows::NoMatch);
     }
 
     #[test]

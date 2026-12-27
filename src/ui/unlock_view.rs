@@ -92,7 +92,7 @@ pub struct UnlockView {
     confirm_password: Entity<InputState>,
     delete_word: Entity<InputState>,
     error: Option<String>,
-    /// The wrong password shows as a red field border, not as text.
+    /// Shown as a red field border and a text until the user types.
     is_password_wrong: bool,
     /// Asked of the system each time the screen shows, not on every frame.
     is_touch_id_available: bool,
@@ -574,7 +574,7 @@ impl UnlockView {
         let is_ready = !self.password.read(cx).value().is_empty();
         let danger = cx.theme().danger;
         lock_screen::column()
-            .child(lock_screen::header(tr("Welcome back"), None, cx))
+            .child(lock_screen::header(tr("Welcome back"), None))
             .child(
                 h_flex()
                     .gap(rems_from_px(6.))
@@ -614,6 +614,10 @@ impl UnlockView {
                     }),
             )
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
+            .children(
+                self.is_password_wrong
+                    .then(|| lock_screen::error(tr("Wrong password."), cx)),
+            )
             .child(
                 lock_screen::submit_button("unlock-vault", is_ready)
                     .child(lock_screen::enter_label(tr("Unlock")))
@@ -687,7 +691,7 @@ impl UnlockView {
         let word_count_color = if word_count == RECOVERY_WORD_COUNT {
             theme.success
         } else {
-            theme.muted_foreground
+            crate::theme::muted_gray()
         };
         // The red error line already says it after a blocked Enter.
         let hint = problem
@@ -701,7 +705,6 @@ impl UnlockView {
                 Some(tr(
                     "Enter your 24-word recovery phrase and choose a new password.",
                 )),
-                cx,
             ))
             .child(
                 lock_screen::field_box(&self.phrase_input, window, cx)
@@ -725,7 +728,7 @@ impl UnlockView {
             .child(lock_screen::field(&self.new_password, true, window, cx))
             .child(lock_screen::field(&self.confirm_password, true, window, cx))
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
-            .children(hint.map(|hint| lock_screen::note(hint, theme.muted_foreground)))
+            .children(hint.map(|hint| lock_screen::note(hint, crate::theme::muted_gray())))
             .child(
                 lock_screen::submit_button("recover", is_ready)
                     .child(lock_screen::enter_label(tr("Recover")))
@@ -736,7 +739,7 @@ impl UnlockView {
     }
 
     fn render_delete_form(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = crate::theme::muted_gray();
         let is_confirmed = is_delete_confirmed(self.delete_word.read(cx).value().as_ref());
 
         lock_screen::column()
@@ -747,7 +750,6 @@ impl UnlockView {
                      Deleting it removes its hosts, keys and snippets from this device and \
                      closes open sessions.",
                 )),
-                cx,
             ))
             .child(lock_screen::note(
                 tr(
@@ -778,17 +780,14 @@ impl Render for UnlockView {
         let footer = self.footer(cx);
         let content = match self.step {
             Step::PasswordForm => self.render_password_form(window, cx),
-            Step::PasswordWorking => lock_screen::working(tr("Unlocking\u{2026}"), cx),
-            Step::TouchIdWorking => lock_screen::working(
-                trf!(
-                    "Waiting for {METHOD_NAME}\u{2026}",
-                    METHOD_NAME = METHOD_NAME
-                ),
-                cx,
-            ),
-            Step::RememberedWorking => lock_screen::working(tr("Unlocking\u{2026}"), cx),
+            Step::PasswordWorking => lock_screen::working(tr("Unlocking\u{2026}")),
+            Step::TouchIdWorking => lock_screen::working(trf!(
+                "Waiting for {METHOD_NAME}\u{2026}",
+                METHOD_NAME = METHOD_NAME
+            )),
+            Step::RememberedWorking => lock_screen::working(tr("Unlocking\u{2026}")),
             Step::RecoveryForm => self.render_recovery_form(window, cx),
-            Step::RecoveryWorking => lock_screen::working(tr("Recovering\u{2026}"), cx),
+            Step::RecoveryWorking => lock_screen::working(tr("Recovering\u{2026}")),
             Step::DeleteForm => self.render_delete_form(window, cx),
         };
 

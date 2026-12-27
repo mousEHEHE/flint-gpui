@@ -27,6 +27,7 @@ pub(crate) use terminal::{
     cursor_shape_choices, render_copy_on_select, render_terminal_font_select,
     render_terminal_font_size, render_terminal_preview,
 };
+pub(crate) use trash_pane::KEPT_NOTE;
 pub(crate) use view::{terminal_font_select_state, InstalledTerminalFonts};
 pub use view::{SettingsView, SettingsViewEvent};
 

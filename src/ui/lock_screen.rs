@@ -69,7 +69,7 @@ pub fn column() -> Div {
     v_flex().w(rems_from_px(COLUMN_WIDTH)).gap(rems_from_px(8.))
 }
 
-pub fn header(title: impl Into<SharedString>, subtitle: Option<&'static str>, cx: &App) -> Div {
+pub fn header(title: impl Into<SharedString>, subtitle: Option<&'static str>) -> Div {
     v_flex()
         .gap(rems_from_px(4.))
         .pb(rems_from_px(4.))
@@ -82,7 +82,7 @@ pub fn header(title: impl Into<SharedString>, subtitle: Option<&'static str>, cx
                 .child(title.into()),
         )
         .when_some(subtitle, |el, subtitle| {
-            el.child(note(subtitle, cx.theme().muted_foreground))
+            el.child(note(subtitle, crate::theme::muted_gray()))
         })
 }
 
@@ -217,11 +217,11 @@ pub fn submit_button(id: impl Into<ElementId>, is_ready: bool) -> Button {
 }
 
 /// What shows while the vault is being created or opened.
-pub fn working(label: impl Into<SharedString>, cx: &App) -> AnyElement {
+pub fn working(label: impl Into<SharedString>) -> AnyElement {
     v_flex()
         .gap(rems_from_px(8.))
         .items_center()
         .child(Spinner::new())
-        .child(note(label, cx.theme().muted_foreground))
+        .child(note(label, crate::theme::muted_gray()))
         .into_any_element()
 }

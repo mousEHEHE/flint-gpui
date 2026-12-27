@@ -981,8 +981,10 @@ impl SyncService {
                 Some(Err(_)) => return Err(tr("Wrong master password.").to_string()),
                 None => None,
             };
-            run_team_action(&Api::shared(), &context, auth_key, action)
-                .map_err(|e| team_problem(&e))
+            run_team_action(&Api::shared(), &context, auth_key, action).map_err(|e| {
+                tracing::warn!(error = %e, "a team action failed");
+                team_problem(&e)
+            })
         });
         let generation = self.generation;
         cx.spawn(async move |this, cx| {

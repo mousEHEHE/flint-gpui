@@ -2,16 +2,16 @@
 //! menus of the main list and the sidebar offer them.
 
 use gpui::{App, ClickEvent, Entity, Window};
-use gpui_component::WindowExt as _;
 use uuid::Uuid;
 
 use crate::i18n::tr;
 use crate::trf;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::ContextMenuItem;
+use crate::ui::servers_view::host_name;
 use crate::ui::sync_service::SyncService;
 use crate::ui::VaultState;
-use crate::vault::{AuthMethod, VaultManager};
+use crate::vault::{AuthMethod, ServerEntry, VaultManager};
 
 /// The sharing entries of a host's menu, each with the vault the host goes
 /// to, or `None` for back to personal.
@@ -26,88 +26,111 @@ pub fn menu_choices(
     sharing_choices(vault.vault_of(id), &vault.sharing_targets())
 }
 
-/// Put a host into a team vault, or with `None` take it back out of its team. Asks first
-/// when the host loses its code secret that way.
+/// Put a host into a team vault, after a question, or with `None` take it back out of its team.
 pub fn set_shared(
     vault_state: &Entity<VaultState>,
     id: Uuid,
     vault_id: Option<Uuid>,
+    window: &mut Window,
     cx: &mut App,
 ) {
-    let vault = vault_state.read(cx).manager();
-    let loses_code_secret =
-        vault_id.is_some() && vault.is_some_and(|vault| has_code_secret(vault, id));
-    if !loses_code_secret {
-        share_now(vault_state, id, vault_id, cx);
+    let Some(vault_id) = vault_id else {
+        share_now(vault_state, id, None, cx);
         return;
-    }
-    let Some(window) = cx.active_window() else {
+    };
+    let vault = vault_state.read(cx).manager();
+    let Some(question) = vault.and_then(|vault| share_question(vault, id, vault_id)) else {
         return;
     };
     let vault_state = vault_state.clone();
-    // The menu click still holds the window, so wait until it lets go.
-    cx.defer(move |cx| {
-        let asked = window.update(cx, |_, window, cx| {
-            let question = Question {
-                title: tr("Share without the one-time code secret?").into(),
-                message: tr(
-                    "The code secret of this host does not go to the team, and it is \
-                          removed here too. After that the code has to be typed at every sign-in.",
-                )
-                .into(),
-                preview: None,
-                confirm_label: tr("Share").into(),
-                is_danger: true,
-            };
-            confirm_dialog::ask(question, window, cx, move |_, cx| {
-                share_now(&vault_state, id, vault_id, cx)
-            });
-        });
-        if let Err(e) = asked {
-            tracing::warn!(%e, "could not ask before sharing a host");
-        }
+    confirm_dialog::ask(question, window, cx, move |_, cx| {
+        share_now(&vault_state, id, Some(vault_id), cx)
     });
 }
 
-fn has_code_secret(vault: &VaultManager, id: Uuid) -> bool {
-    vault.get_entry(id).is_ok_and(|entry| entry.totp.is_some())
+fn share_question(vault: &VaultManager, id: Uuid, vault_id: Uuid) -> Option<Question> {
+    let entry = vault.get_entry(id).ok()?;
+    let targets = vault.sharing_targets();
+    let (_, _, label) = targets.iter().find(|(_, target, _)| *target == vault_id)?;
+    let key_name = match entry.auth {
+        AuthMethod::PrivateKey { key_id } => vault.get_key(key_id).ok().map(|key| key.name.clone()),
+        _ => None,
+    };
+    let host = host_name(&(&entry).into());
+    let (title, confirm_label) = if vault.vault_of(id).is_some() {
+        let title = trf!("Move {host} to {vault}?", host = host, vault = label);
+        (title, tr("Move"))
+    } else {
+        let title = trf!("Share {host} with {vault}?", host = host, vault = label);
+        (title, tr("Share"))
+    };
+    Some(Question {
+        title: title.into(),
+        message: share_message(&entry, key_name.as_deref(), label).into(),
+        preview: None,
+        confirm_label: confirm_label.into(),
+        is_danger: true,
+    })
+}
+
+/// Who gets the host and what `VaultManager::share_entry` sends along, a sentence per line.
+fn share_message(entry: &ServerEntry, key_name: Option<&str>, vault: &str) -> String {
+    let mut lines = vec![trf!(
+        "Everyone with access to {vault} gets this host with its notes and snippets, and can edit it.",
+        vault = vault
+    )];
+    match &entry.auth {
+        AuthMethod::Password(password) if password.is_empty() => {}
+        AuthMethod::Password(_) => lines.push(tr("They also get its saved password.").into()),
+        AuthMethod::PrivateKey { .. } => lines.extend(key_name.map(|key_name| {
+            trf!(
+                "They can also use its login key \"{key_name}\".",
+                key_name = key_name
+            )
+        })),
+        AuthMethod::Agent => lines
+            .push(tr("It signs in with the SSH agent, so no password or key goes along.").into()),
+    }
+    if entry.totp.is_some() {
+        lines.push(
+            tr(
+                "The code secret of this host does not go to the team, and it is \
+                 removed here too. After that the code has to be typed at every sign-in.",
+            )
+            .into(),
+        );
+    }
+    // Behind a jump host its ProxyCommand is not used anyway.
+    let has_command = |command: &String| !command.trim().is_empty();
+    if entry.jump_host.is_none() && entry.proxy_command.as_ref().is_some_and(has_command) {
+        lines.push(
+            tr(
+                "It connects through a ProxyCommand. flint never runs one for a team host, \
+                 so the host will not connect while it is shared.",
+            )
+            .into(),
+        );
+    }
+    lines.join("\n")
 }
 
 fn share_now(vault_state: &Entity<VaultState>, id: Uuid, vault_id: Option<Uuid>, cx: &mut App) {
-    let outcome = vault_state.update(cx, |vault_state, cx| {
-        let vault = vault_state.manager_mut()?;
-        let key_name = vault_id.and_then(|vault_id| key_taken_along(vault, id, vault_id));
-        let (key_before, keys_before) = (login_key(vault, id), key_count(vault));
+    let is_saved = vault_state.update(cx, |vault_state, cx| {
+        let Some(vault) = vault_state.manager_mut() else {
+            return false;
+        };
         let saved = match vault_id {
             Some(vault_id) => vault.share_entry(id, vault_id),
             None => vault.unshare_entry(id),
         };
-        // A host switched to a copy the vault already held gives the team no new key.
-        let is_copy_reused = login_key(vault, id) != key_before && key_count(vault) == keys_before;
-        let key_name = key_name.filter(|_| !is_copy_reused);
         cx.notify();
         saved
             .inspect_err(|e| tracing::error!(?e, "failed to save the vault after sharing a host"))
-            .ok()?;
-        let team = vault.sharing_label(id);
-        Some(key_name.zip(team))
+            .is_ok()
     });
     // Nothing changed, so there is nothing to send.
-    let Some(shared_key) = outcome else {
-        return;
-    };
-    SyncService::global(cx).update(cx, |service, cx| service.sync_now(cx));
-    if let (Some((key_name, team)), Some(window)) = (shared_key, cx.active_window()) {
-        let message = trf!(
-            "The key \"{key_name}\" is now shared with {team} too: every member who sees the \
-             host can use it.",
-            key_name = key_name,
-            team = team
-        );
-        // The menu click still holds the window, so wait until it lets go.
-        cx.defer(move |cx| {
-            let _ = window.update(cx, |_, window, cx| window.push_notification(message, cx));
-        });
+    if is_saved {
+        SyncService::global(cx).update(cx, |service, cx| service.sync_now(cx));
     }
 }
 
@@ -158,26 +181,6 @@ fn export_key_menu(
     Some(ContextMenuItem::new(id, tr("Export key to host"), |_, _, _| {}).submenu(items))
 }
 
-/// The name of the login key that sharing a host into `vault_id` gives the team as well.
-fn key_taken_along(vault: &VaultManager, id: Uuid, vault_id: Uuid) -> Option<String> {
-    let key_id = login_key(vault, id)?;
-    if vault.vault_of(key_id) == Some(vault_id) {
-        return None;
-    }
-    Some(vault.get_key(key_id).ok()?.name.clone())
-}
-
-fn login_key(vault: &VaultManager, id: Uuid) -> Option<Uuid> {
-    match vault.get_entry(id).ok()?.auth {
-        AuthMethod::PrivateKey { key_id } => Some(key_id),
-        _ => None,
-    }
-}
-
-fn key_count(vault: &VaultManager) -> usize {
-    vault.list_keys().map(|keys| keys.len()).unwrap_or_default()
-}
-
 /// A personal host can go into any team vault. A shared one can come back,
 /// or move to another vault of its team.
 fn sharing_choices(
@@ -205,8 +208,89 @@ fn sharing_choices(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
+
+    pub(crate) fn entry(auth: AuthMethod) -> ServerEntry {
+        ServerEntry {
+            id: Uuid::new_v4(),
+            label: "web-1".into(),
+            host: "10.0.1.11".into(),
+            port: 22,
+            username: "deploy".into(),
+            auth,
+            notes: None,
+            os: None,
+            last_opened_at: None,
+            host_key_fingerprint: None,
+            last_remote_dir: None,
+            last_local_dir: None,
+            group: None,
+            tags: Vec::new(),
+            proxy: Default::default(),
+            jump_host: None,
+            forwards: Vec::new(),
+            startup_snippet: None,
+            snippets: Vec::new(),
+            forward_agent: false,
+            proxy_command: None,
+            color: None,
+            totp: None,
+            is_tmux: false,
+            had_extras: false,
+            created_at: 0,
+            updated_at: 0,
+        }
+    }
+
+    #[test]
+    fn the_share_question_says_which_secrets_go_along() {
+        let lines = |auth, key_name| {
+            let message = share_message(&entry(auth), key_name, "ops / Servers");
+            let lines: Vec<String> = message.lines().map(str::to_string).collect();
+            assert!(lines[0].starts_with("Everyone with access to ops / Servers gets this host"));
+            lines[1..].to_vec()
+        };
+        let password = AuthMethod::Password("secret".into());
+        assert_eq!(lines(password, None), ["They also get its saved password."]);
+        let nothing_saved = AuthMethod::Password(String::new());
+        assert!(lines(nothing_saved, None).is_empty());
+
+        let key = AuthMethod::PrivateKey {
+            key_id: Uuid::new_v4(),
+        };
+        assert_eq!(
+            lines(key.clone(), Some("deploy")),
+            ["They can also use its login key \"deploy\"."]
+        );
+        // The key was deleted: nothing goes along.
+        assert!(lines(key, None).is_empty());
+        assert_eq!(
+            lines(AuthMethod::Agent, None),
+            ["It signs in with the SSH agent, so no password or key goes along."]
+        );
+    }
+
+    #[test]
+    fn the_share_question_says_that_the_code_secret_is_removed() {
+        let mut host = entry(AuthMethod::Password("secret".into()));
+        host.totp = Some("JBSWY3DPEHPK3PXP".into());
+        let message = share_message(&host, None, "ops");
+        assert!(message.contains("They also get its saved password."));
+        assert!(message.contains("code secret of this host does not go to the team"));
+        assert!(!message.contains("JBSWY3DPEHPK3PXP"));
+    }
+
+    #[test]
+    fn the_share_question_says_that_a_proxy_command_no_longer_runs() {
+        let mut host = entry(AuthMethod::Agent);
+        host.proxy_command = Some("cloudflared access ssh --hostname %h".into());
+        let warns = |host: &ServerEntry| share_message(host, None, "ops").contains("ProxyCommand");
+        assert!(warns(&host));
+        host.jump_host = Some(Uuid::new_v4());
+        assert!(!warns(&host));
+        assert!(!warns(&entry(AuthMethod::Agent)));
+    }
 
     #[test]
     fn one_key_gets_a_plain_export_entry_and_several_go_in_a_submenu() {

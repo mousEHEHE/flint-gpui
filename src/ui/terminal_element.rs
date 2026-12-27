@@ -422,7 +422,8 @@ enum BgKey {
 struct TextStyleKey {
     // ColorKey of the effective fg after inverse swap.
     fg_source: ColorKey,
-    is_darkened: bool,
+    // The ground that `fg` was changed for.
+    changed_for: Option<ColorKey>,
     // Reverse video with default colours has the same `fg_source` as plain
     // text next to it, and would be drawn in that text's colour: light on
     // light. Text pasted into bash or zsh is highlighted exactly this way.
@@ -580,12 +581,13 @@ fn layout_grid(
             if cell.inverse {
                 std::mem::swap(&mut fg, &mut bg);
             }
-            // Only over the pane itself: a program that sets a ground picks its own pair.
-            let readable = (!cell.inverse
-                && matches!(cell.bg, SnapshotColor::Default)
-                && !matches!(cell.fg, SnapshotColor::Default))
-            .then(|| colors.readable(fg, cell.c))
-            .flatten();
+            let is_own_pair = matches!(
+                (&cell.fg, &cell.bg),
+                (SnapshotColor::Default, SnapshotColor::Default)
+            );
+            let readable = (!cell.inverse && !is_own_pair)
+                .then(|| colors.readable(fg, &cell.bg, cell.c))
+                .flatten();
             fg = readable.unwrap_or(fg);
             if cell.dim {
                 fg.a *= 0.7;
@@ -602,7 +604,7 @@ fn layout_grid(
                 } else {
                     terminal_palette::color_key(&cell.fg)
                 },
-                is_darkened: readable.is_some(),
+                changed_for: readable.map(|_| terminal_palette::color_key(&cell.bg)),
                 inverse: cell.inverse,
                 bold: cell.bold,
                 italic: cell.italic,

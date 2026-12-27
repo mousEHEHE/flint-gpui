@@ -122,6 +122,7 @@ impl ServerTools {
                     Button::new("forward")
                         .ghost()
                         .small()
+                        .h(rems_from_px(24.))
                         .child(tr_in("ports", "Forward"))
                         .tooltip(tr("Open it on this computer until you disconnect"))
                         .on_click(cx.listener(move |this, _, _, cx| {

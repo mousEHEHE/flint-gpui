@@ -20,7 +20,7 @@ use zeroize::Zeroizing;
 use crate::core_errors::tr_error;
 use crate::i18n::{tr, tr_in};
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
-use crate::ui::controls::{OpenDropdown, TabStop as _, TrPlaceholder as _};
+use crate::ui::controls::{self, OpenDropdown, TabStop as _, TrPlaceholder as _};
 use crate::{key, trf, trn};
 
 gpui::actions!(server_form, [SaveForm]);
@@ -995,6 +995,10 @@ impl ServerFormView {
         parse_host_field(self.host_input.read(cx).value().trim())
     }
 
+    fn bad_address_port(&self, cx: &App) -> Option<String> {
+        bad_address_port(self.host_input.read(cx).value().trim()).map(str::to_string)
+    }
+
     /// Enter: "Save & connect" for a new host, "Save" for an edited one.
     fn submit_primary(&mut self, cx: &mut Context<Self>) {
         let should_connect = !self.is_edit();
@@ -1311,7 +1315,7 @@ impl Render for ServerFormView {
 
         let theme = cx.theme();
         let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
+        let muted_fg = crate::theme::muted_gray();
         let danger = theme.danger;
         let list_hover = crate::theme::field();
         let inner_radius = rems_from_px(6.);
@@ -1435,7 +1439,7 @@ impl Render for ServerFormView {
                     .border_1()
                     .border_color(crate::theme::border())
                     .bg(crate::theme::field())
-                    .text_size(rems_from_px(12.5))
+                    .text_size(rems_from_px(13.))
                     .text_color(fg)
                     .child(format!("#{name}"))
                     .child(
@@ -1598,6 +1602,7 @@ impl Render for ServerFormView {
                                 Button::new("add-new-key-link")
                                     .ghost()
                                     .small()
+                                    .h(controls::button_height())
                                     .icon(IconName::Plus)
                                     .child(tr("New key"))
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1653,14 +1658,20 @@ impl Render for ServerFormView {
         let port_error = (!port_text.is_empty()
             && port_text.parse::<u16>().map(|p| p < 1).unwrap_or(true))
         .then_some(tr("The port is a number from 1 to 65535."));
+        // A port not typed yet is only a hint in the footer.
+        let is_address_port_bad = self
+            .bad_address_port(cx)
+            .is_some_and(|port| !port.is_empty());
+        let is_port_bad = port_error.is_some();
+        let port_error = port_error
+            .or(is_address_port_bad.then_some(tr("The port is a number from 1 to 65535.")));
         // Host first: a pasted `ssh user@host -p 2222` there is split across the three.
         let address_field = |label: &'static str, input: &Entity<InputState>, is_error: bool| {
             labeled(
                 label,
-                cx,
                 field_box(is_focused(input, cx), is_error, cx)
                     .font_family(crate::theme::mono_font())
-                    .text_size(rems_from_px(12.5))
+                    .text_size(rems_from_px(13.))
                     .font_weight(gpui::FontWeight::NORMAL)
                     .child(Input::new(input).appearance(false).px_0()),
             )
@@ -1672,12 +1683,12 @@ impl Render for ServerFormView {
                     .gap(rems_from_px(8.))
                     .items_start()
                     .child(
-                        address_field(tr("Host"), &self.host_input, false)
+                        address_field(tr("Host"), &self.host_input, is_address_port_bad)
                             .flex_1()
                             .min_w_0(),
                     )
                     .child(
-                        address_field(tr("Port"), &self.port_input, port_error.is_some())
+                        address_field(tr("Port"), &self.port_input, is_port_bad)
                             .w(rems_from_px(64.))
                             .flex_none(),
                     )
@@ -1690,7 +1701,7 @@ impl Render for ServerFormView {
             .child(
                 div()
                     .mt(rems_from_px(6.))
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .text_color(port_error.map_or(crate::theme::text_dim(), |_| danger))
                     .child(
                         port_error
@@ -1710,7 +1721,6 @@ impl Render for ServerFormView {
             .child(section_label(tr("Details"), false))
             .child(labeled(
                 tr("Name"),
-                cx,
                 field_box(is_focused(&self.name_input, cx), false, cx)
                     .child(Input::new(&self.name_input).appearance(false).px_0()),
             ))
@@ -1719,14 +1729,13 @@ impl Render for ServerFormView {
                     .mt(rems_from_px(12.))
                     .gap(rems_from_px(8.))
                     .items_start()
-                    .child(labeled(tr("Group"), cx, group_field).flex_1().min_w_0())
-                    .child(labeled(tr("Tags"), cx, tags_field).flex_1().min_w_0()),
+                    .child(labeled(tr("Group"), group_field).flex_1().min_w_0())
+                    .child(labeled(tr("Tags"), tags_field).flex_1().min_w_0()),
             )
-            .child(labeled(tr("Color"), cx, color_field).mt(rems_from_px(12.)))
+            .child(labeled(tr("Color"), color_field).mt(rems_from_px(12.)))
             .child(
                 labeled(
                     tr("Notes"),
-                    cx,
                     Textarea::new(&self.notes_input).h(rems_from_px(76.)),
                 )
                 .mt(rems_from_px(12.)),
@@ -1816,7 +1825,7 @@ impl Render for ServerFormView {
                                 .child(div().flex_1().min_w_0().child(startup_field)),
                         )
                         .when(self.startup == Startup::Command, |el| {
-                            el.child(self.render_startup_command(cx))
+                            el.child(self.render_startup_command())
                         })
                         .children(proxy_field)
                         .child(self.render_proxy_command(cx))
@@ -1969,7 +1978,7 @@ impl ServerFormView {
             .id((id, 0usize))
             .tab_stop_ring()
             .w_full()
-            .h_8()
+            .h(controls::field_height())
             .flex()
             .items_center()
             .px(rems_from_px(10.))
@@ -1994,7 +2003,7 @@ impl ServerFormView {
                     .child(
                         Icon::new(IconName::ChevronDown)
                             .size(rems_from_px(14.))
-                            .text_color(cx.theme().muted_foreground),
+                            .text_color(crate::theme::muted_gray()),
                     ),
             );
         let items = choices.into_iter().enumerate().map(|(ix, (value, label))| {
@@ -2100,13 +2109,12 @@ impl ServerFormView {
             .gap_1()
             .child(labeled(
                 "ProxyCommand",
-                cx,
-                Input::new(&self.proxy_command_input),
+                controls::text_field(&self.proxy_command_input),
             ))
             .child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child(note),
             )
     }
@@ -2166,13 +2174,12 @@ impl ServerFormView {
             .gap_1()
             .child(labeled(
                 tr("One-time code secret"),
-                cx,
                 h_flex().gap(rems_from_px(10.)).child(field).children(code),
             ))
             .child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child(tr(
                         "Fills in the code at sign-in. The password and the second factor then \
                          live in one vault.",
@@ -2195,7 +2202,7 @@ impl ServerFormView {
             .child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child(tr(
                         "Programs in the terminal go on when the connection drops or you close \
                          the tab. Needs tmux on the host.",
@@ -2232,7 +2239,7 @@ impl ServerFormView {
             .child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child(note),
             )
     }
@@ -2247,7 +2254,8 @@ impl ServerFormView {
             return Some(tr("Enter the user."));
         }
         let port = strip_whitespace(&self.port_input.read(cx).value());
-        if port.parse::<u16>().map(|p| p < 1).unwrap_or(true) {
+        let is_port_bad = port.parse::<u16>().map(|p| p < 1).unwrap_or(true);
+        if is_port_bad || self.bad_address_port(cx).is_some() {
             return Some(tr("The port is a number from 1 to 65535."));
         }
         match self.auth_mode {
@@ -2261,7 +2269,7 @@ impl ServerFormView {
     // Mirrors `SettingsView::render_add_key`.
     fn render_add_key_inline(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let muted_fg = theme.muted_foreground;
+        let muted_fg = crate::theme::muted_gray();
 
         let is_file = self.addkey_pem_source == PemSource::File;
         let source_idx = if is_file { 0usize } else { 1usize };
@@ -2347,42 +2355,39 @@ impl ServerFormView {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label(tr("Name"), cx))
-                    .child(Input::new(&self.addkey_name)),
+                    .child(field_label(tr("Name")))
+                    .child(controls::text_field(&self.addkey_name)),
             )
             .child(
-                v_flex()
-                    .gap_1()
-                    .child(field_label(tr("Key source"), cx))
-                    .child(
-                        RadioGroup::horizontal("addkey-source")
-                            .selected_index(Some(source_idx))
-                            .on_click(cx.listener(|this, ix: &usize, window, cx| {
-                                if *ix == 0 && this.addkey_pem_source != PemSource::File {
-                                    this.addkey_pem_source = PemSource::File;
-                                    this.addkey_paste
-                                        .update(cx, |s, cx| s.set_value("", window, cx));
-                                    this.refresh_addkey_encrypted(cx);
-                                    cx.notify();
-                                }
-                                if *ix == 1 && this.addkey_pem_source != PemSource::Paste {
-                                    this.addkey_pem_source = PemSource::Paste;
-                                    this.addkey_file_path = None;
-                                    this.refresh_addkey_encrypted(cx);
-                                    cx.notify();
-                                }
-                            }))
-                            .child(Radio::new("addkey-src-file").label(tr("From file")))
-                            .child(Radio::new("addkey-src-paste").label(tr("Paste"))),
-                    ),
+                v_flex().gap_1().child(field_label(tr("Key source"))).child(
+                    RadioGroup::horizontal("addkey-source")
+                        .selected_index(Some(source_idx))
+                        .on_click(cx.listener(|this, ix: &usize, window, cx| {
+                            if *ix == 0 && this.addkey_pem_source != PemSource::File {
+                                this.addkey_pem_source = PemSource::File;
+                                this.addkey_paste
+                                    .update(cx, |s, cx| s.set_value("", window, cx));
+                                this.refresh_addkey_encrypted(cx);
+                                cx.notify();
+                            }
+                            if *ix == 1 && this.addkey_pem_source != PemSource::Paste {
+                                this.addkey_pem_source = PemSource::Paste;
+                                this.addkey_file_path = None;
+                                this.refresh_addkey_encrypted(cx);
+                                cx.notify();
+                            }
+                        }))
+                        .child(Radio::new("addkey-src-file").label(tr("From file")))
+                        .child(Radio::new("addkey-src-paste").label(tr("Paste"))),
+                ),
             )
             .child(pem_section)
             .when(self.addkey_encrypted, |el| {
                 el.child(
                     v_flex()
                         .gap_1()
-                        .child(field_label(tr("Passphrase (key is encrypted)"), cx))
-                        .child(Input::new(&self.addkey_passphrase).mask_toggle()),
+                        .child(field_label(tr("Passphrase (key is encrypted)")))
+                        .child(controls::text_field(&self.addkey_passphrase).mask_toggle()),
                 )
             })
             .children(self.addkey_error.as_ref().map(|msg| {
@@ -2556,7 +2561,7 @@ impl ServerFormView {
     fn render_jump_picker(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
+        let muted_fg = crate::theme::muted_gray();
         let danger = theme.danger;
 
         // Every host that can sit in front of this one. The vault drops the
@@ -2609,7 +2614,7 @@ impl ServerFormView {
 
         v_flex()
             .gap(rems_from_px(6.))
-            .child(field_label(tr("Jump host"), cx))
+            .child(field_label(tr("Jump host")))
             .child(self.dropdown(
                 "jump-dropdown",
                 jump_label,
@@ -2657,7 +2662,7 @@ impl ServerFormView {
         }
 
         let theme = cx.theme();
-        let (fg, muted_fg, danger) = (theme.foreground, theme.muted_foreground, theme.danger);
+        let (fg, muted_fg, danger) = (theme.foreground, crate::theme::muted_gray(), theme.danger);
         // A new host is in no list of the rule yet, like the nil id.
         let host = match self.mode {
             FormMode::Edit { id, .. } => id,
@@ -2690,7 +2695,7 @@ impl ServerFormView {
 
         let field = v_flex()
             .gap(rems_from_px(6.))
-            .child(field_label(tr("Proxy"), cx))
+            .child(field_label(tr("Proxy")))
             .child(self.dropdown(
                 "proxy-dropdown",
                 label,
@@ -2714,7 +2719,7 @@ impl ServerFormView {
     fn render_startup_snippet_picker(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
+        let muted_fg = crate::theme::muted_gray();
         let danger = theme.danger;
 
         let mut snippets = self
@@ -2748,7 +2753,7 @@ impl ServerFormView {
 
         v_flex()
             .gap(rems_from_px(6.))
-            .child(field_label(tr("Run on connect"), cx))
+            .child(field_label(tr("Run on connect")))
             .child(self.dropdown(
                 "startup-dropdown",
                 label,
@@ -2780,14 +2785,14 @@ impl ServerFormView {
     }
 
     /// The command box under the run-on-connect field.
-    fn render_startup_command(&self, cx: &Context<Self>) -> impl IntoElement {
+    fn render_startup_command(&self) -> impl IntoElement {
         v_flex()
             .gap(rems_from_px(6.))
             .child(Textarea::new(&self.startup_command).h(rems_from_px(76.)))
             .child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child(tr(
                         "Sent to the terminal after every connect. It belongs to this host \
                          and also shows under Snippets in the server panel.",
@@ -2799,7 +2804,7 @@ impl ServerFormView {
     fn render_forwards_section(&self, cx: &Context<Self>) -> gpui::AnyElement {
         let theme = cx.theme();
         let fg = theme.foreground;
-        let muted_fg = theme.muted_foreground;
+        let muted_fg = crate::theme::muted_gray();
         let count = self.forwards.len();
         let inner_radius = rems_from_px(8.);
 
@@ -2848,7 +2853,7 @@ impl ServerFormView {
                                 .when(!is_loopback_bind(&forward.bind_address), |el| {
                                     el.child(
                                         div()
-                                            .text_size(rems_from_px(11.5))
+                                            .text_size(rems_from_px(12.))
                                             .text_color(crate::theme::warning())
                                             .child(tr("public")),
                                     )
@@ -2856,7 +2861,7 @@ impl ServerFormView {
                                 .when(forward.auto_start, |el| {
                                     el.child(
                                         div()
-                                            .text_size(rems_from_px(11.5))
+                                            .text_size(rems_from_px(12.))
                                             .text_color(muted_fg)
                                             .child(tr("auto")),
                                     )
@@ -2865,7 +2870,7 @@ impl ServerFormView {
                         .child(
                             div()
                                 .font_family(crate::theme::mono_font())
-                                .text_size(rems_from_px(11.5))
+                                .text_size(rems_from_px(12.))
                                 .text_color(crate::theme::text_dim())
                                 .truncate()
                                 .child(SharedString::from(route)),
@@ -2875,6 +2880,7 @@ impl ServerFormView {
                     Button::new(("forward-edit", index))
                         .ghost()
                         .small()
+                        .h(rems_from_px(24.))
                         .child(tr("Edit"))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.enter_edit_forward(index, window, cx);
@@ -2884,6 +2890,7 @@ impl ServerFormView {
                     Button::new(("forward-delete", index))
                         .ghost()
                         .small()
+                        .h(rems_from_px(24.))
                         .child(tr("Delete"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.delete_forward(index, cx);
@@ -2897,11 +2904,11 @@ impl ServerFormView {
                 h_flex()
                     .justify_between()
                     .items_center()
-                    .child(field_label(tr("Port forwarding"), cx))
+                    .child(field_label(tr("Port forwarding")))
                     .child(
                         Button::new("forward-add-link")
                             .ghost()
-                            .small()
+                            .small().h(controls::button_height())
                             .icon(IconName::Plus)
                             .child(tr("Add forward"))
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2933,7 +2940,7 @@ impl ServerFormView {
     /// Full-panel editor for one forward, in place of the main form.
     fn render_forward_editor(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let muted_fg = theme.muted_foreground;
+        let muted_fg = crate::theme::muted_gray();
         let danger = theme.danger;
 
         let kind = self.forward_kind;
@@ -3012,26 +3019,23 @@ impl ServerFormView {
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label(tr("Name"), cx))
-                    .child(Input::new(&self.forward_name)),
+                    .child(field_label(tr("Name")))
+                    .child(controls::text_field(&self.forward_name)),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label(tr("Direction"), cx))
+                    .child(field_label(tr("Direction")))
                     .child(kind_row),
             )
             .child(
                 v_flex()
                     .gap_1()
-                    .child(field_label(
-                        if is_remote {
-                            tr("Host listens on")
-                        } else {
-                            tr("Listen on")
-                        },
-                        cx,
-                    ))
+                    .child(field_label(if is_remote {
+                        tr("Host listens on")
+                    } else {
+                        tr("Listen on")
+                    }))
                     .child(bind_row)
                     .when(is_public, |el| {
                         el.child(
@@ -3046,8 +3050,8 @@ impl ServerFormView {
                 v_flex()
                     .w(rems_from_px(80.))
                     .gap_1()
-                    .child(field_label(tr("Port"), cx))
-                    .child(Input::new(&self.forward_bind_port)),
+                    .child(field_label(tr("Port")))
+                    .child(controls::text_field(&self.forward_bind_port)),
             )
             .when(!is_dynamic, |el| {
                 el.child(
@@ -3057,22 +3061,19 @@ impl ServerFormView {
                             v_flex()
                                 .flex_1()
                                 .gap_1()
-                                .child(field_label(
-                                    if is_remote {
-                                        tr("Forward to (on this computer)")
-                                    } else {
-                                        tr("Forward to (from the host)")
-                                    },
-                                    cx,
-                                ))
-                                .child(Input::new(&self.forward_target_host)),
+                                .child(field_label(if is_remote {
+                                    tr("Forward to (on this computer)")
+                                } else {
+                                    tr("Forward to (from the host)")
+                                }))
+                                .child(controls::text_field(&self.forward_target_host)),
                         )
                         .child(
                             v_flex()
                                 .w(rems_from_px(80.))
                                 .gap_1()
-                                .child(field_label(tr("Port"), cx))
-                                .child(Input::new(&self.forward_target_port)),
+                                .child(field_label(tr("Port")))
+                                .child(controls::text_field(&self.forward_target_port)),
                         ),
                 )
             })
@@ -3215,23 +3216,23 @@ fn forward_kind_pill(kind: ForwardKind, cx: &App) -> impl IntoElement {
         .bg(crate::theme::element())
         .border_1()
         .border_color(theme.title_bar_border)
-        .text_size(rems_from_px(10.))
+        .text_size(rems_from_px(11.))
         .text_color(theme.foreground)
         .child(tr(kind.display_label()))
 }
 
 /// What the proxy field offers. `by_rule` is what "Default" gives the host now.
-fn proxy_choices(
+pub(crate) fn proxy_choices(
     by_rule: Option<&ProxyDefSummary>,
     proxies: &[ProxyDefSummary],
 ) -> Vec<(ProxyChoice, String)> {
-    let by_rule = by_rule.map_or(tr("direct connection"), |proxy| proxy.name.as_str());
+    let by_rule = by_rule.map_or(tr("direct"), |proxy| proxy.name.as_str());
     [
         (
             ProxyChoice::Default,
             trf!("Default ({by_rule})", by_rule = by_rule),
         ),
-        (ProxyChoice::Direct, tr("Direct connection").to_string()),
+        (ProxyChoice::Direct, tr("Direct").to_string()),
     ]
     .into_iter()
     .chain(
@@ -3255,6 +3256,20 @@ fn jump_option_label(candidate: &ServerEntrySummary) -> String {
     )
 }
 
+/// The port of an address `parse_host_field` cannot split because of it. A bare
+/// IPv6 address has no port.
+fn bad_address_port(address: &str) -> Option<&str> {
+    if parse_host_field(address).is_some() {
+        return None;
+    }
+    let host = address.rsplit_once('@').map_or(address, |(_, host)| host);
+    let port = match host.strip_prefix('[') {
+        Some(bracketed) => bracketed.split_once("]:")?.1,
+        None => host.split_once(':')?.1,
+    };
+    (!port.contains(':') && !port.parse::<u16>().is_ok_and(|port| port > 0)).then_some(port)
+}
+
 /// Remove every whitespace character (spaces, tabs, and stray \r / \n from
 /// pasted text). Used for fields that can never contain whitespace.
 fn strip_whitespace(s: &str) -> String {
@@ -3273,20 +3288,20 @@ fn usual_user(entries: &[ServerEntrySummary]) -> Option<String> {
         .cloned()
 }
 
-fn field_label(text: &'static str, cx: &App) -> impl IntoElement {
+fn field_label(text: &'static str) -> impl IntoElement {
     div()
         .text_size(rems_from_px(12.))
-        .text_color(cx.theme().muted_foreground)
+        .text_color(crate::theme::muted_gray())
         .child(text)
 }
 
 const COMMAND_OPTION: &str = key!("Command for this host");
 
 /// A field with its label above it.
-fn labeled(label: &'static str, cx: &App, field: impl IntoElement) -> gpui::Div {
+fn labeled(label: &'static str, field: impl IntoElement) -> gpui::Div {
     v_flex()
         .gap(rems_from_px(6.))
-        .child(field_label(label, cx))
+        .child(field_label(label))
         .child(field)
 }
 
@@ -3304,6 +3319,7 @@ fn export_key_button(host: Uuid, key: Uuid, cx: &mut Context<ServerFormView>) ->
     Button::new("export-key-to-host")
         .ghost()
         .small()
+        .h(controls::button_height())
         .icon(Icon::empty().path("icons/key-round.svg"))
         .child(tr("Export to this host"))
         .tooltip(tr(
@@ -3366,7 +3382,7 @@ fn quiet_button(
         .rounded(rems_from_px(crate::theme::row_radius()))
         .text_size(rems_from_px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
-        .text_color(cx.theme().muted_foreground)
+        .text_color(crate::theme::muted_gray())
         .map(|button| {
             if is_enabled {
                 button
@@ -3569,7 +3585,7 @@ mod tests {
             proxy_choices(by_rule, &proxies)[0].1.clone()
         };
         let office = Some(proxies[0].id);
-        let (via, direct) = ("Default (Office)", "Default (direct connection)");
+        let (via, direct) = ("Default (Office)", "Default (direct)");
         assert_eq!(default_label(other, ProxyMode::AllExcept, office), via);
         assert_eq!(default_label(listed, ProxyMode::AllExcept, office), direct);
         assert_eq!(
@@ -3643,6 +3659,32 @@ mod tests {
             validate(ForwardKind::Local, "8080", "db.internal", "5432"),
             Ok((8080, 5432))
         );
+    }
+
+    #[test]
+    fn a_bad_port_in_the_address_is_found_and_ipv6_is_left_alone() {
+        for (address, port) in [
+            ("10.0.0.9:99999", "99999"),
+            ("root@web:0", "0"),
+            ("web:", ""),
+            ("[::1]:99999", "99999"),
+            ("ssh root@web:ssh", "ssh"),
+        ] {
+            assert_eq!(bad_address_port(address), Some(port), "{address}");
+        }
+        for (address, host, port) in [
+            ("::1", "::1", None),
+            ("fe80::1", "fe80::1", None),
+            ("[::1]:22", "::1", Some(22)),
+            ("[fe80::1]", "fe80::1", None),
+            ("web:2222", "web", Some(2222)),
+            ("web", "web", None),
+        ] {
+            assert_eq!(bad_address_port(address), None, "{address}");
+            let target = parse_host_field(address);
+            assert_eq!(target.as_ref().and_then(|t| t.port), port, "{address}");
+            assert_eq!(target.map_or(address.to_string(), |t| t.host), host);
+        }
     }
 
     #[test]

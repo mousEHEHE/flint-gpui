@@ -9,7 +9,6 @@ use gpui_component::{
     button::Button,
     h_flex,
     input::{InputEvent, InputState},
-    ActiveTheme as _,
 };
 use secrecy::SecretString;
 use zeroize::Zeroizing;
@@ -367,7 +366,7 @@ fn masked_input(
 impl CreateVaultView {
     fn render_plain(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         if matches!(self.step, Step::Working) {
-            return lock_screen::working(tr("Creating vault\u{2026}"), cx);
+            return lock_screen::working(tr("Creating vault\u{2026}"));
         }
         lock_screen::column()
             .child(lock_screen::header(
@@ -376,7 +375,6 @@ impl CreateVaultView {
                     "Pick a master password. It locks your hosts and keys, and nobody can \
                      reset it for you.",
                 )),
-                cx,
             ))
             .child(self.render_new_password(window, cx))
             .children(self.render_touch_id(cx))
@@ -444,7 +442,7 @@ impl CreateVaultView {
         let service = SyncService::global(cx).read(cx);
         let error = self.error.clone().or_else(|| service.sign_in_error.clone());
         match &service.sign_in {
-            SignIn::Browser => self.render_browser(cx),
+            SignIn::Browser => self.render_browser(),
             SignIn::Password(step) if step.is_new => {
                 let login = step.github_login.clone();
                 self.render_new_account(&login, error, window, cx)
@@ -453,7 +451,7 @@ impl CreateVaultView {
                 let login = step.github_login.clone();
                 self.render_existing_account(&login, error, window, cx)
             }
-            SignIn::Working(step) => lock_screen::working(working_label(step), cx),
+            SignIn::Working(step) => lock_screen::working(working_label(step)),
             SignIn::Idle => match error {
                 Some(error) => self.render_retry(&error, cx),
                 // For a moment only: the sync observer goes back.
@@ -462,14 +460,13 @@ impl CreateVaultView {
         }
     }
 
-    fn render_browser(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_browser(&self) -> AnyElement {
         lock_screen::column()
             .child(lock_screen::header(
                 tr("Continue in your browser"),
                 Some(tr(
                     "Sign in to GitHub there, then come back. GitHub only tells flint who you are.",
                 )),
-                cx,
             ))
             .into_any_element()
     }
@@ -481,7 +478,7 @@ impl CreateVaultView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
+        let muted = crate::theme::muted_gray();
         lock_screen::column()
             .child(lock_screen::header(
                 trf!("Sign in as @{login}", login = login),
@@ -489,7 +486,6 @@ impl CreateVaultView {
                     "Enter your flint account password. This device's vault will open with it, \
                      and your account's recovery phrase works here too.",
                 )),
-                cx,
             ))
             .child(lock_screen::field(&self.account_password, true, window, cx))
             .children(self.render_touch_id(cx))
@@ -524,7 +520,6 @@ impl CreateVaultView {
                     "Pick a master password. It locks this vault and its synced copy, and \
                      nobody can reset it for you. The recovery phrase comes next.",
                 )),
-                cx,
             ))
             .child(self.render_new_password(window, cx))
             .children(self.render_touch_id(cx))
@@ -540,7 +535,7 @@ impl CreateVaultView {
 
     fn render_retry(&self, error: &str, cx: &mut Context<Self>) -> AnyElement {
         let column = lock_screen::column()
-            .child(lock_screen::header(tr("Sign in with GitHub"), None, cx))
+            .child(lock_screen::header(tr("Sign in with GitHub"), None))
             .child(lock_screen::error(error, cx));
         // Only a retry: the new account's recovery phrase lives only in this
         // unsaved vault.

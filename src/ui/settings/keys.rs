@@ -1,23 +1,22 @@
 use gpui::prelude::*;
-use gpui::{div, px, ClipboardItem, Context, SharedString, Window};
+use gpui::{div, ClipboardItem, Context, SharedString, Window};
 #[cfg(unix)]
 use gpui::{App, Entity};
 #[cfg(unix)]
 use gpui_component::input::InputEvent;
 use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogFooter, DialogHeader, DialogTitle},
     h_flex,
     input::{InputState, Textarea},
-    v_flex, Disableable as _, Icon, IconName, WindowExt as _,
+    v_flex, Disableable as _, Icon, IconName,
 };
 use uuid::Uuid;
 
 use crate::core_errors::tr_error;
 use crate::i18n::tr;
-use crate::ui::dialog_chrome;
+use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::name_dialog::{self, NameRequest};
+use crate::ui::rems_from_px;
 use crate::ui::server_form::read_key_file;
-use crate::ui::{rems_from_px, scaled_px};
 use crate::vault::{SshKey, SshKeySummary, VaultError};
 use crate::{trf, trn};
 
@@ -167,19 +166,13 @@ impl SettingsView {
             Some(Ok(id)) => {
                 tracing::info!(%id, "ssh key generated");
                 self.selected_key_id = Some(id);
+                self.add_error = None;
             }
-            Some(Err(e)) => tracing::error!(?e, "failed to generate a key"),
+            Some(Err(e)) => {
+                tracing::error!(?e, "failed to generate a key");
+                self.add_error = Some(trf!("Could not save the key: {e}", e = tr_error(&e)));
+            }
             None => {}
-        }
-        cx.notify();
-    }
-
-    fn apply_rename(&mut self, id: Uuid, new_name: String, cx: &mut Context<Self>) {
-        let result = self.vault_state.update(cx, |vs, _| {
-            vs.manager_mut().map(|vm| vm.rename_key(id, new_name))
-        });
-        if let Some(Err(e)) = result {
-            tracing::error!(?e, "failed to rename key");
         }
         cx.notify();
     }
@@ -217,50 +210,20 @@ impl SettingsView {
             format!("{used}\n{effect}\n{kept} {}", tr("Delete anyway?"))
         };
 
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (w2, m2) = (weak.clone(), msg.clone());
-            dialog_chrome(dialog).w(scaled_px(px(380.), cx)).child(
-                v_flex()
-                    .p(rems_from_px(12.))
-                    .gap(rems_from_px(8.))
-                    .child(DialogHeader::new().child(DialogTitle::new().child(tr("Delete key"))))
-                    .child(div().text_sm().child(m2))
-                    .child(
-                        DialogFooter::new().child(
-                            DialogAction::new().child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("del-cancel")
-                                            .ghost()
-                                            .child(tr("Cancel"))
-                                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                                    )
-                                    .child(
-                                        Button::new("del-confirm")
-                                            .danger()
-                                            .child(tr("Delete"))
-                                            .on_click(move |_, window, cx| {
-                                                w2.update(cx, |this, cx| {
-                                                    let result =
-                                                        this.vault_state.update(cx, |vs, _| {
-                                                            vs.manager_mut()
-                                                                .map(|vm| vm.delete_key(id))
-                                                        });
-                                                    if let Some(Err(e)) = result {
-                                                        tracing::error!(?e, "failed to delete key");
-                                                    }
-                                                    cx.notify();
-                                                })
-                                                .ok();
-                                                window.close_dialog(cx);
-                                            }),
-                                    ),
-                            ),
-                        ),
-                    ),
-            )
+        let question = Question {
+            title: tr("Delete key").into(),
+            message: msg.into(),
+            preview: None,
+            confirm_label: tr("Delete").into(),
+            is_danger: true,
+        };
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.add_error = this.change_vault("delete key", |vm| vm.delete_key(id), cx);
+                cx.notify();
+            })
+            .ok();
         });
     }
 
@@ -271,50 +234,20 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let rename_input = cx
-            .new(|cx| InputState::new(window, cx).default_value(SharedString::from(current_name)));
-        let weak = cx.weak_entity();
-        let ri = rename_input.clone();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (ri2, w2) = (ri.clone(), weak.clone());
-            dialog_chrome(dialog).w(scaled_px(px(320.), cx)).child(
-                v_flex()
-                    .p(rems_from_px(12.))
-                    .gap(rems_from_px(8.))
-                    .child(DialogHeader::new().child(DialogTitle::new().child(tr("Rename key"))))
-                    .child(controls::text_field(&ri2))
-                    .child(
-                        DialogFooter::new().child(
-                            DialogAction::new().child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("rename-cancel")
-                                            .ghost()
-                                            .child(tr("Cancel"))
-                                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                                    )
-                                    .child(
-                                        Button::new("rename-save")
-                                            .primary()
-                                            .child(tr("Save"))
-                                            .on_click(move |_, window, cx| {
-                                                let new_name =
-                                                    ri2.read(cx).value().trim().to_string();
-                                                if new_name.is_empty() {
-                                                    return;
-                                                }
-                                                w2.update(cx, |this, cx| {
-                                                    this.apply_rename(id, new_name, cx);
-                                                })
-                                                .ok();
-                                                window.close_dialog(cx);
-                                            }),
-                                    ),
-                            ),
-                        ),
-                    ),
-            )
+        let request = NameRequest {
+            title: tr("Rename key"),
+            initial: current_name,
+            placeholder: tr("Name"),
+            confirm_label: tr("Save"),
+        };
+        let this = cx.weak_entity();
+        name_dialog::ask(request, window, cx, move |name, _, cx| {
+            let error = this.update(cx, |this, cx| {
+                this.add_error = None;
+                cx.notify();
+                this.change_vault("rename key", |vm| vm.rename_key(id, name.into()), cx)
+            });
+            error.ok().flatten().map_or(Ok(()), Err)
         });
     }
 
@@ -389,9 +322,16 @@ impl SettingsView {
             group("", rows).into_any_element()
         };
 
+        let rows = v_flex().children(self.key_error_line(cx)).child(rows);
         #[cfg(unix)]
-        let rows = v_flex().child(rows).child(self.render_ssh_agent(cx));
+        let rows = rows.child(self.render_ssh_agent(cx));
         controls::page("keys-page", head, rows)
+    }
+
+    /// Why the last change of a key was not saved.
+    fn key_error_line(&self, cx: &App) -> Option<gpui::Div> {
+        let error = self.add_error.clone()?;
+        Some(controls::error_text(error, cx).mt(rems_from_px(12.)))
     }
 
     #[cfg(unix)]
@@ -561,6 +501,7 @@ impl SettingsView {
             "key-back",
             cx.listener(|this, _, _, cx| {
                 this.selected_key_id = None;
+                this.add_error = None;
                 cx.notify();
             }),
             cx,
@@ -653,6 +594,7 @@ impl SettingsView {
         };
 
         let content = v_flex()
+            .children(self.key_error_line(cx))
             .child(group(tr("Key"), key_rows))
             .child(in_use_section)
             .child(group(
@@ -800,25 +742,32 @@ impl SettingsView {
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label(tr("Name"), cx))
+                    .child(field_label(tr("Name")))
                     .child(controls::text_field(&self.add_name)),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label(tr("Key source"), cx))
-                    .child(h_flex().child(controls::segmented(
-                        "pem-source",
-                        vec![
-                            (PemSource::File, tr("From file").into()),
-                            (PemSource::Paste, tr("Paste").into()),
-                        ],
-                        Some(self.add_pem_source),
-                        move |source, window, cx| {
-                            view.update(cx, |this, cx| this.set_pem_source(source, window, cx))
-                                .ok();
-                        },
-                    ))),
+                    .child(field_label(tr("Key source")))
+                    .child(
+                        h_flex().child(
+                            controls::segmented(
+                                "pem-source",
+                                vec![
+                                    (PemSource::File, tr("From file").into()),
+                                    (PemSource::Paste, tr("Paste").into()),
+                                ],
+                                Some(self.add_pem_source),
+                                move |source, window, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.set_pem_source(source, window, cx)
+                                    })
+                                    .ok();
+                                },
+                            )
+                            .h(controls::field_height()),
+                        ),
+                    ),
             )
             .child(pem_section)
             // Most keys have no passphrase, so the field stays hidden until
@@ -827,7 +776,7 @@ impl SettingsView {
                 el.child(
                     v_flex()
                         .gap(rems_from_px(6.))
-                        .child(field_label(tr("Passphrase (key is encrypted)"), cx))
+                        .child(field_label(tr("Passphrase (key is encrypted)")))
                         .child(controls::text_field(&self.add_passphrase).mask_toggle()),
                 )
             })

@@ -4,8 +4,7 @@
 use gpui::prelude::*;
 use gpui::{div, px, App, WeakEntity};
 use gpui_component::{
-    button::Button, checkbox::Checkbox, dialog::Dialog, h_flex, v_flex, ActiveTheme as _,
-    WindowExt as _,
+    button::Button, checkbox::Checkbox, dialog::Dialog, h_flex, v_flex, WindowExt as _,
 };
 
 use crate::i18n::tr;
@@ -185,7 +184,7 @@ pub fn transfer_conflict_dialog(
         })
         .unwrap_or((1, false));
     let other_count = pending_count.saturating_sub(1);
-    let muted = cx.theme().muted_foreground;
+    let muted = crate::theme::muted_gray();
     let id = conflict.id;
 
     let overwrite_label = if conflict.is_folder_merge() {

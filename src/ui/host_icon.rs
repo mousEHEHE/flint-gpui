@@ -12,6 +12,8 @@ const TILE_TINT: f32 = 0.17;
 /// On the light theme a mark is never lighter than this, so the pale brand
 /// colours (the penguin's yellow, Alma's green) keep 3:1 against their tile.
 const LIGHT_GLYPH_MAX_LIGHTNESS: f32 = 0.3;
+/// A mark below this saturation reads as grey, so less of it would not show.
+const GREY_SATURATION: f32 = 0.15;
 
 /// The mark for a detected OS and the colour it is tinted with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -136,9 +138,31 @@ pub fn host_glyph(os: Option<&str>, size: f32, color: Hsla) -> gpui::Svg {
 
 /// The system's brand colour for a bare mark, adapted to the theme. `None`
 /// for a host without a known system: it keeps the generic icon's own colour.
-pub fn brand_glyph_color(os: Option<&str>) -> Option<Hsla> {
+fn brand_glyph_color(os: Option<&str>) -> Option<Hsla> {
     let mark = os.and_then(distro_mark)?;
     Some(glyph_color(gpui::rgb(mark.color).into(), theme::is_light()))
+}
+
+/// The colour of a host's bare mark in the sidebar: full only while it is connected.
+/// A mark without a colour of its own, such as Apple's grey, goes by the text colours.
+pub fn sidebar_glyph_color(os: Option<&str>, is_connected: bool, is_colored: bool) -> Hsla {
+    let brand = brand_glyph_color(os).filter(|color| is_colored && color.s > GREY_SATURATION);
+    match brand {
+        Some(color) if is_connected => color,
+        Some(color) => muted(color),
+        None if is_connected => theme::text(),
+        None => theme::text_dim(),
+    }
+}
+
+/// Half as colourful. The fade is for the light theme: its marks are so dark that
+/// less colour alone hardly shows.
+fn muted(color: Hsla) -> Hsla {
+    Hsla {
+        s: color.s * 0.5,
+        a: color.a * 0.7,
+        ..color
+    }
 }
 
 /// The mark's colour on each theme: lifted toward white on the dark one so
@@ -218,6 +242,13 @@ mod tests {
         );
         assert_eq!(icon_for("Peppermint 11"), None);
         assert_eq!(icon_for("SLES 15.5"), Some("icons/distro/opensuse.svg"));
+    }
+
+    #[test]
+    fn a_muted_mark_keeps_its_hue_at_half_the_saturation() {
+        let orange = glyph_color(gpui::rgb(0xE95420).into(), false);
+        let muted = muted(orange);
+        assert_eq!((muted.h, muted.s), (orange.h, orange.s * 0.5));
     }
 
     fn luminance(color: Hsla) -> f32 {

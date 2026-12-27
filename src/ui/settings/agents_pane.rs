@@ -12,6 +12,7 @@ use crate::mcp;
 use crate::ui::agent_service::{AgentService, LogEntry, Outcome};
 use crate::ui::controls::{self, group};
 use crate::ui::file_pane::fmt_local_clock;
+use crate::ui::servers_view::host_name;
 use crate::ui::{hidden_hosts, rems_from_px, VaultState};
 use crate::vault::{AgentPermission, VaultError};
 use crate::{key, trf};
@@ -76,7 +77,7 @@ impl AgentsPane {
             .map(|entry| HostRow {
                 permission: vault.agent_permission(entry.id),
                 id: entry.id,
-                label: entry.label,
+                label: host_name(&entry),
                 team_name: entry.team_name,
             })
             .collect();

@@ -32,7 +32,7 @@ impl ServersView {
         let header = self.inspector_header(picked.as_ref(), window, cx);
         let body = match picked {
             Some(summary) => self.inspector_body(summary, cx),
-            None => self.inspector_empty(cx).into_any_element(),
+            None => self.inspector_empty().into_any_element(),
         };
         v_flex()
             .relative()
@@ -148,7 +148,7 @@ impl ServersView {
                         .min_w_0()
                         .truncate()
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(flint_theme::muted_gray())
                         .child(host_name(entry)),
                 )
         });
@@ -203,7 +203,7 @@ impl ServersView {
             .children(window_controls)
     }
 
-    fn inspector_empty(&self, cx: &mut Context<Self>) -> Div {
+    fn inspector_empty(&self) -> Div {
         let (title, hint): (SharedString, &str) = match self.selected.len() {
             0 => (
                 tr("No host selected").into(),
@@ -224,7 +224,7 @@ impl ServersView {
                 div()
                     .text_size(rems_from_px(13.))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(flint_theme::muted_gray())
                     .child(title),
             )
             .child(
@@ -274,7 +274,7 @@ impl ServersView {
             .when_some(notes, |el, notes| {
                 el.child(section_label(tr("Notes"))).child(
                     div()
-                        .text_size(rems_from_px(12.5))
+                        .text_size(rems_from_px(13.))
                         .text_color(cx.theme().foreground)
                         .child(notes),
                 )
@@ -292,7 +292,7 @@ impl ServersView {
                             .h(rems_from_px(28.))
                             .gap(rems_from_px(10.))
                             .items_center()
-                            .text_size(rems_from_px(12.5))
+                            .text_size(rems_from_px(13.))
                             .child(
                                 Icon::empty()
                                     .path("icons/terminal.svg")
@@ -341,7 +341,7 @@ impl ServersView {
                     .child(
                         div()
                             .truncate()
-                            .text_size(rems_from_px(16.))
+                            .text_size(rems_from_px(17.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(cx.theme().foreground)
                             .child(host_name(summary)),
@@ -351,12 +351,7 @@ impl ServersView {
                             .mt(rems_from_px(2.))
                             .gap(rems_from_px(4.))
                             .items_center()
-                            .child(address_line(
-                                &summary.username,
-                                &summary.host,
-                                summary.port,
-                                cx,
-                            ))
+                            .child(address_line(&summary.username, &summary.host, summary.port))
                             .child(
                                 div()
                                     .id("inspector-copy-ssh")
@@ -460,7 +455,7 @@ impl ServersView {
                     )
                     .child(tr("Files"))
                     .on_click(
-                        cx.listener(move |_, _, _, cx| cx.emit(ServersViewEvent::OpenInSplit(id))),
+                        cx.listener(move |_, _, _, cx| cx.emit(ServersViewEvent::OpenFiles(id))),
                     ),
             )
     }
@@ -583,7 +578,7 @@ fn info_row(label: &'static str, value: AnyElement) -> Div {
     h_flex()
         .h(rems_from_px(28.))
         .items_center()
-        .text_size(rems_from_px(12.5))
+        .text_size(rems_from_px(13.))
         .child(
             div()
                 .flex_none()

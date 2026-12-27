@@ -45,8 +45,8 @@ use zeroize::Zeroizing;
 
 /// Also where the task and forward popovers start, just under it.
 pub(crate) const SESSION_HEADER_HEIGHT: f32 = 44.;
-/// A toggle inside a segmented track: the track's 26 less its padding.
-const SEGMENT_ITEM_HEIGHT: f32 = 22.;
+/// A toggle inside a segmented track: the track's 28 less its padding.
+const SEGMENT_ITEM_HEIGHT: f32 = 24.;
 
 /// Tabs past this would not fit the header. It is also close to what a server
 /// allows: OpenSSH's default `MaxSessions` is 10 and SFTP takes two of them.
@@ -1266,7 +1266,7 @@ impl ServerSession {
                     .child(conn.display_name().to_string()),
             )
             .child(
-                crate::ui::servers_view::address_line(&conn.username, &conn.host, conn.port, cx)
+                crate::ui::servers_view::address_line(&conn.username, &conn.host, conn.port)
                     // The address gives way first: the name says which server this is.
                     .flex_shrink(100.),
             )
@@ -1344,7 +1344,7 @@ impl ServerSession {
             div()
                 .font_family(theme::mono_font())
                 .text_size(rems_from_px(11.))
-                .text_color(cx.theme().muted_foreground)
+                .text_color(crate::theme::muted_gray())
                 .child(text)
         };
         Some(
@@ -1359,7 +1359,7 @@ impl ServerSession {
                 .border_t(rems_from_px(theme::border_width()))
                 .border_color(theme::statusbar_border())
                 .whitespace_nowrap()
-                .text_size(rems_from_px(11.5))
+                .text_size(rems_from_px(12.))
                 .text_color(theme::text_dim())
                 .child(
                     h_flex()
@@ -1419,7 +1419,7 @@ impl ServerSession {
         }
         if self.can_open_terminal() {
             strip = strip.child(
-                header_button("terminal-tab-add", cx)
+                header_button("terminal-tab-add")
                     // The strip scrolls and would clip a corner badge, so
                     // the key takes the place of the "+" instead.
                     .map(|el| {
@@ -1442,7 +1442,7 @@ impl ServerSession {
             );
             if !self.is_local {
                 strip = strip.child(
-                    header_button("terminal-tab-local", cx)
+                    header_button("terminal-tab-local")
                         .map(|el| {
                             let hint = shortcut_hints::key("tabs.local_beside", cx);
                             if let Some(hint) = hint.filter(|_| shortcut_hints::is_shown(cx)) {
@@ -1867,7 +1867,7 @@ impl Render for TabDragPreview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Drawn outside the app's root, so the font is not inherited.
         h_flex()
-            .h(rems_from_px(26.))
+            .h(rems_from_px(24.))
             .pl(rems_from_px(8.))
             .pr(rems_from_px(4.))
             .gap(rems_from_px(6.))
@@ -1875,7 +1875,7 @@ impl Render for TabDragPreview {
             .map(crate::ui::float_chrome)
             .rounded(rems_from_px(theme::row_radius()))
             .font_family(theme::ui_font())
-            .text_size(rems_from_px(12.5))
+            .text_size(rems_from_px(13.))
             .text_color(cx.theme().foreground)
             .child(self.icon.clone())
             .child(
@@ -1914,30 +1914,24 @@ fn terminal_icon() -> Icon {
 }
 
 /// A small flat button sized for the session and terminal headers.
-pub(crate) fn header_button(
-    id: impl Into<gpui::ElementId>,
-    cx: &Context<ServerSession>,
-) -> gpui::Stateful<gpui::Div> {
-    header_button_base(id, cx)
+pub(crate) fn header_button(id: impl Into<gpui::ElementId>) -> gpui::Stateful<gpui::Div> {
+    header_button_base(id)
         .hover(|s| s.bg(theme::row_hover()))
         .active(|s| s.bg(theme::element_active()))
 }
 
 // No hover style, so a caller can pick its own: GPUI allows one per element.
-fn header_button_base(
-    id: impl Into<gpui::ElementId>,
-    cx: &Context<ServerSession>,
-) -> gpui::Stateful<gpui::Div> {
+fn header_button_base(id: impl Into<gpui::ElementId>) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
         .tab_button()
         .flex()
         .items_center()
-        .h(rems_from_px(26.))
+        .h(controls::button_height())
         .px(rems_from_px(8.))
         .rounded(rems_from_px(theme::row_radius()))
-        .text_size(rems_from_px(12.5))
-        .text_color(cx.theme().muted_foreground)
+        .text_size(rems_from_px(13.))
+        .text_color(crate::theme::muted_gray())
         .cursor_pointer()
 }
 
@@ -1947,7 +1941,7 @@ fn toggle_button(
     is_on: bool,
     cx: &Context<ServerSession>,
 ) -> gpui::Stateful<gpui::Div> {
-    let button = header_button_base(id, cx).gap(rems_from_px(6.));
+    let button = header_button_base(id).gap(rems_from_px(6.));
     if is_on {
         return button
             .bg(theme::row_selected())

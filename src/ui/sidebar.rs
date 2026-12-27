@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use gpui::prelude::*;
 use gpui::{
     div, px, relative, Anchor, AnyElement, Context, Entity, EventEmitter, MouseButton,
-    MouseDownEvent, SharedString, Window,
+    MouseDownEvent, Pixels, Point, SharedString, Window,
 };
 use gpui_component::{
     h_flex,
@@ -21,7 +21,7 @@ use crate::preferences::{HostSubtitle, Preferences};
 use crate::theme as flint_theme;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::controls::{self, TabStop as _, TrPlaceholder as _};
-use crate::ui::host_icon::{brand_glyph_color, host_glyph};
+use crate::ui::host_icon::{host_glyph, sidebar_glyph_color};
 use crate::ui::host_labels::{self, LabelChange, PickHandler};
 use crate::ui::host_sharing;
 use crate::ui::import_view::{is_termius_offer_shown, TermiusOnDisk};
@@ -103,6 +103,8 @@ pub struct Sidebar {
     scope: HostScope,
     /// Which row's "more" menu is open (at most one).
     open_menu_for: Option<HostRow>,
+    /// Where that row was right-clicked; `None` opens the menu at its button.
+    menu_at: Option<Point<Pixels>>,
     list_scroll: gpui::ScrollHandle,
     settings_scroll: gpui::ScrollHandle,
     /// The menu the last outside click closed, and when. `on_mouse_down_out`
@@ -173,6 +175,7 @@ impl Sidebar {
             sessions: Vec::new(),
             scope: HostScope::All,
             open_menu_for: None,
+            menu_at: None,
             list_scroll: gpui::ScrollHandle::new(),
             settings_scroll: gpui::ScrollHandle::new(),
             menu_dismissed_at: None,
@@ -250,7 +253,7 @@ impl Sidebar {
         }
     }
 
-    /// One host row. `is_dimmed` rows (closed hosts) are dimmed. `show_close`
+    /// One host row. The name of an `is_dimmed` row (a closed host) is dimmed. `show_close`
     /// adds a disconnect button, for open sessions only.
     #[allow(clippy::too_many_arguments)]
     fn host_row(
@@ -272,7 +275,7 @@ impl Sidebar {
         let bg_element_hover = theme.list_hover;
         let bg_element_active = theme.list_active;
         let text = theme.foreground;
-        let text_muted = theme.muted_foreground;
+        let text_muted = flint_theme::muted_gray();
         let text_dim = flint_theme::text_dim();
         let row_hover = flint_theme::row_hover();
         let row_selected = flint_theme::row_selected();
@@ -299,17 +302,11 @@ impl Sidebar {
                 || self.hovered_row == Some(ui_idx));
         let controls_width = if show_close { 62. } else { 41. };
 
-        // Coloured mode dims a disconnected host with opacity, as the one
-        // muted colour has no brighter or dimmer sibling to swap to.
-        let glyph_color = match Preferences::is_sidebar_icons_colored(cx)
-            .then(|| brand_glyph_color(entry.os.as_deref()))
-            .flatten()
-        {
-            Some(brand) if is_dimmed => brand.opacity(0.5),
-            Some(brand) => brand,
-            None if is_dimmed => text_dim,
-            None => flint_theme::muted_gray(),
-        };
+        let glyph_color = sidebar_glyph_color(
+            entry.os.as_deref(),
+            status == HostStatus::Connected,
+            Preferences::is_sidebar_icons_colored(cx),
+        );
 
         h_flex()
             .id(("sidebar-host", ui_idx))
@@ -386,7 +383,7 @@ impl Sidebar {
                 div()
                     .flex_none()
                     .text_color(text_dim)
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .max_w(relative(0.5))
                     .truncate()
                     .group_hover(group_id.clone(), |s| s.invisible())
@@ -451,9 +448,10 @@ impl Sidebar {
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(move |this, _: &MouseDownEvent, _, cx| {
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
                     this.open_menu_for = Some(row_key);
+                    this.menu_at = Some(event.position);
                     cx.notify();
                 }),
             )
@@ -516,7 +514,7 @@ impl Sidebar {
             .child(
                 Icon::new(IconName::SquareTerminal)
                     .size(rems_from_px(14.))
-                    .text_color(flint_theme::muted_gray()),
+                    .text_color(text),
             )
             .child(
                 div()
@@ -691,14 +689,16 @@ impl Sidebar {
                         this.open_menu_for = None;
                     } else {
                         this.open_menu_for = Some(row_key);
+                        this.menu_at = None;
                     }
                     cx.notify();
                 }),
             )
             .child(Icon::new(IconName::Ellipsis).size(rems_from_px(14.)));
 
-        let mut menu = PopoverMenu::new(("sidebar-host-more", ui_idx), is_menu_open, trigger)
-            .anchor(Anchor::TopRight);
+        let menu = PopoverMenu::new(("sidebar-host-more", ui_idx), is_menu_open, trigger)
+            .anchor(Anchor::TopRight)
+            .position(self.menu_at);
         // The items read the vault, too slow for every row of a big folder.
         if !is_menu_open {
             return menu;
@@ -712,9 +712,15 @@ impl Sidebar {
                     ContextMenuItem::new(
                         ("sidebar-menu-share", choice_ix),
                         label,
-                        cx.listener(move |this, _, _, cx| {
+                        cx.listener(move |this, _, window, cx| {
                             this.open_menu_for = None;
-                            host_sharing::set_shared(&this.vault_state, entry_id, target, cx);
+                            host_sharing::set_shared(
+                                &this.vault_state,
+                                entry_id,
+                                target,
+                                window,
+                                cx,
+                            );
                             cx.notify();
                         }),
                     )
@@ -758,84 +764,30 @@ impl Sidebar {
                 .icon("icons/folder.svg");
         let add_tag = host_labels::tag_menu("sidebar-menu-tag", &self.vault_state, cx, pick);
 
-        menu = menu
-            .item(
-                ContextMenuItem::new(
-                    "sidebar-menu-new-tab",
-                    tr("Connect in new tab"),
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        cx.emit(SidebarEvent::ConnectInNewTab(entry_id));
-                        cx.notify();
-                    }),
-                )
-                .icon("icons/terminal.svg"),
+        let mut open_items = vec![
+            ContextMenuItem::new(
+                "sidebar-menu-new-tab",
+                tr("Connect in new tab"),
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_for = None;
+                    cx.emit(SidebarEvent::ConnectInNewTab(entry_id));
+                    cx.notify();
+                }),
             )
-            .item(
-                ContextMenuItem::new(
-                    "sidebar-menu-split",
-                    tr("Open in split"),
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        cx.emit(SidebarEvent::OpenInSplit(entry_id));
-                        cx.notify();
-                    }),
-                )
-                .icon("icons/servers.svg"),
+            .icon("icons/terminal.svg"),
+            ContextMenuItem::new(
+                "sidebar-menu-split",
+                tr("Open in split"),
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_for = None;
+                    cx.emit(SidebarEvent::OpenInSplit(entry_id));
+                    cx.notify();
+                }),
             )
-            .item(
-                ContextMenuItem::new(
-                    "sidebar-menu-edit",
-                    tr("Edit"),
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        cx.emit(SidebarEvent::EditServerRequested(entry_id));
-                        cx.notify();
-                    }),
-                )
-                .icon("icons/pen-line.svg"),
-            )
-            .item(
-                ContextMenuItem::new(
-                    "sidebar-menu-pin",
-                    if is_pinned { tr("Unpin") } else { tr("Pin") },
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        Preferences::set_pinned(entry_id, !is_pinned, cx);
-                        cx.notify();
-                    }),
-                )
-                .icon("icons/star.svg"),
-            );
-
-        menu = menu
-            .item(
-                ContextMenuItem::new(
-                    "sidebar-menu-duplicate",
-                    tr("Duplicate"),
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        cx.emit(SidebarEvent::DuplicateServerRequested(entry_id));
-                        cx.notify();
-                    }),
-                )
-                .icon("icons/server.svg"),
-            )
-            .item(
-                ContextMenuItem::new(
-                    "sidebar-menu-copy-ssh",
-                    tr("Copy SSH command"),
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        copy_ssh_command(&this.vault_state, entry_id, cx);
-                        cx.notify();
-                    }),
-                )
-                .icon("icons/clipboard-copy.svg"),
-            );
-
+            .icon("icons/servers.svg"),
+        ];
         if has_session {
-            menu = menu.item(
+            open_items.extend([
                 ContextMenuItem::new(
                     "sidebar-menu-reconnect",
                     tr("Reconnect"),
@@ -846,8 +798,6 @@ impl Sidebar {
                     }),
                 )
                 .icon("icons/rotate-cw.svg"),
-            );
-            menu = menu.item(
                 ContextMenuItem::new(
                     "sidebar-menu-close",
                     tr("Close session"),
@@ -858,33 +808,76 @@ impl Sidebar {
                     }),
                 )
                 .icon("icons/x.svg"),
-            );
+            ]);
         }
-
-        menu.item(move_to_group)
-            .item(add_tag)
-            .items(export_key.map(|item| item.icon("icons/key-round.svg")))
-            .items(sharing_items)
-            .item(
-                ContextMenuItem::new(
-                    "sidebar-menu-delete",
-                    tr("Delete"),
-                    cx.listener(move |this, _, _, cx| {
-                        this.open_menu_for = None;
-                        cx.emit(SidebarEvent::DeleteServerRequested(entry_id));
-                        cx.notify();
-                    }),
-                )
-                .icon("icons/trash.svg")
-                .danger(),
+        let edit_items = vec![
+            ContextMenuItem::new(
+                "sidebar-menu-edit",
+                tr("Edit"),
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_for = None;
+                    cx.emit(SidebarEvent::EditServerRequested(entry_id));
+                    cx.notify();
+                }),
             )
-            .on_dismiss(cx.listener(move |this, _, _, cx| {
-                // Record which menu we just closed so the trigger's bubble-phase
-                // handler can tell a toggle-off from a row switch (see trigger).
-                this.menu_dismissed_at = Some((row_key, Instant::now()));
+            .icon("icons/pen-line.svg"),
+            ContextMenuItem::new(
+                "sidebar-menu-pin",
+                if is_pinned { tr("Unpin") } else { tr("Pin") },
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_for = None;
+                    Preferences::set_pinned(entry_id, !is_pinned, cx);
+                    cx.notify();
+                }),
+            )
+            .icon("icons/star.svg"),
+            ContextMenuItem::new(
+                "sidebar-menu-duplicate",
+                tr("Duplicate"),
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_for = None;
+                    cx.emit(SidebarEvent::DuplicateServerRequested(entry_id));
+                    cx.notify();
+                }),
+            )
+            .icon("icons/server.svg"),
+            ContextMenuItem::new(
+                "sidebar-menu-copy-ssh",
+                tr("Copy SSH command"),
+                cx.listener(move |this, _, _, cx| {
+                    this.open_menu_for = None;
+                    copy_ssh_command(&this.vault_state, entry_id, cx);
+                    cx.notify();
+                }),
+            )
+            .icon("icons/clipboard-copy.svg"),
+        ];
+        let delete_item = ContextMenuItem::new(
+            "sidebar-menu-delete",
+            tr("Delete"),
+            cx.listener(move |this, _, _, cx| {
                 this.open_menu_for = None;
+                cx.emit(SidebarEvent::DeleteServerRequested(entry_id));
                 cx.notify();
-            }))
+            }),
+        )
+        .icon("icons/trash.svg")
+        .danger();
+        let export_key = export_key.map(|item| item.icon("icons/key-round.svg"));
+        menu.groups([
+            open_items,
+            edit_items,
+            vec![move_to_group, add_tag],
+            export_key.into_iter().chain(sharing_items).collect(),
+            vec![delete_item],
+        ])
+        .on_dismiss(cx.listener(move |this, _, _, cx| {
+            // Record which menu we just closed so the trigger's bubble-phase
+            // handler can tell a toggle-off from a row switch (see trigger).
+            this.menu_dismissed_at = Some((row_key, Instant::now()));
+            this.open_menu_for = None;
+            cx.notify();
+        }))
     }
 }
 
@@ -963,10 +956,11 @@ impl Render for DraggedPin {
             .child(host_glyph(
                 self.os.as_deref(),
                 14.,
-                Preferences::is_sidebar_icons_colored(cx)
-                    .then(|| brand_glyph_color(self.os.as_deref()))
-                    .flatten()
-                    .unwrap_or_else(flint_theme::muted_gray),
+                sidebar_glyph_color(
+                    self.os.as_deref(),
+                    self.status == HostStatus::Connected,
+                    Preferences::is_sidebar_icons_colored(cx),
+                ),
             ))
             .child(
                 h_flex()
@@ -981,7 +975,7 @@ impl Render for DraggedPin {
                             .text_color(if self.has_session {
                                 cx.theme().foreground
                             } else {
-                                cx.theme().muted_foreground
+                                flint_theme::muted_gray()
                             })
                             .child(self.label.clone()),
                     )
@@ -1115,7 +1109,7 @@ impl Sidebar {
                 div()
                     .text_size(rems_from_px(12.))
                     .text_color(if is_active {
-                        cx.theme().muted_foreground
+                        flint_theme::muted_gray()
                     } else {
                         flint_theme::text_dim()
                     })
@@ -1284,7 +1278,7 @@ impl Sidebar {
             .flex()
             .items_center()
             .justify_center()
-            .text_size(rems_from_px(9.))
+            .text_size(rems_from_px(11.))
             .font_weight(gpui::FontWeight::SEMIBOLD)
             .text_color(cx.theme().foreground)
             .tooltip(controls::long_tooltip(tooltip))
@@ -1528,7 +1522,7 @@ impl Sidebar {
             .tab_button()
             .relative()
             .flex_none()
-            .size(rems_from_px(26.))
+            .size(controls::button_height())
             .flex()
             .items_center()
             .justify_center()
@@ -1778,7 +1772,7 @@ fn settings_head(
     let text = cx.theme().foreground;
     let back = settings_row("sidebar-settings-back", cx)
         .mb(rems_from_px(10.))
-        .text_color(cx.theme().muted_foreground)
+        .text_color(flint_theme::muted_gray())
         .hover(move |s| s.bg(flint_theme::row_hover()).text_color(text))
         .active(|s| s.bg(flint_theme::element_active()))
         .child(
@@ -1817,7 +1811,7 @@ fn settings_nav(
                 .child(
                     div()
                         .flex_none()
-                        .text_size(rems_from_px(11.5))
+                        .text_size(rems_from_px(12.))
                         .text_color(flint_theme::text_dim())
                         .child(entry.section.label()),
                 )
@@ -1829,7 +1823,7 @@ fn settings_nav(
         let empty = is_empty.then(|| {
             div()
                 .px(rems_from_px(8.))
-                .text_size(rems_from_px(12.5))
+                .text_size(rems_from_px(13.))
                 .text_color(flint_theme::text_dim())
                 .child(tr("No settings match"))
                 .into_any_element()
@@ -2125,7 +2119,7 @@ fn termius_card(cx: &mut Context<Sidebar>) -> Option<AnyElement> {
                         .flex_1()
                         .min_w_0()
                         .text_size(rems_from_px(12.))
-                        .text_color(cx.theme().muted_foreground)
+                        .text_color(flint_theme::muted_gray())
                         .child(tr("Termius is on this computer. Bring its hosts over.")),
                 )
                 .child(close),

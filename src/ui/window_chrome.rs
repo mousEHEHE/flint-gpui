@@ -157,7 +157,7 @@ pub fn title_leading(window: &Window, cx: &App, on_toggle_sidebar: ClickHandler)
             row.child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child("Flint"),
             )
         })
@@ -182,7 +182,7 @@ fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
         .items_center()
         .justify_center()
         .rounded(rems_from_px(6.))
-        .text_color(cx.theme().muted_foreground)
+        .text_color(crate::theme::muted_gray())
         .cursor_pointer()
         .hover(move |s| s.bg(crate::theme::titlebar_button_hover()).text_color(text))
         .active(|s| s.bg(crate::theme::element_active()))
@@ -200,7 +200,7 @@ fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
 /// The command palette's trigger, drawn as a search field. It takes the
 /// width its parent gives it.
 pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
-    let text_muted = cx.theme().muted_foreground;
+    let text_muted = crate::theme::muted_gray();
     let text_dim = crate::theme::text_dim();
     let field = crate::theme::field();
     let chip = keymap::label("app.command_palette", cx).map(|keys| {
@@ -215,7 +215,7 @@ pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
             .px(rems_from_px(5.))
             .rounded(rems_from_px(4.))
             .bg(field)
-            .text_size(rems_from_px(10.5))
+            .text_size(rems_from_px(11.))
             .text_color(text_dim)
             .child(keys)
             .into_any_element()
@@ -231,7 +231,7 @@ pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
         .items_center()
         .rounded(rems_from_px(crate::theme::row_radius()))
         .bg(field)
-        .text_size(rems_from_px(12.5))
+        .text_size(rems_from_px(13.))
         .text_color(text_muted)
         .cursor_pointer()
         .hover(|s| s.bg(crate::theme::element_hover()))
@@ -319,7 +319,7 @@ fn mark_chip(
         .flex_none()
         .relative()
         .overflow_hidden()
-        .h(rems_from_px(22.))
+        .h(rems_from_px(24.))
         .px(rems_from_px(8.))
         .gap(rems_from_px(4.))
         .items_center()

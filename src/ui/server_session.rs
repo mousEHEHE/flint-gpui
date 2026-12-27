@@ -35,18 +35,19 @@ use crate::{key, trf, trn};
 use gpui::prelude::*;
 use gpui::{
     div, px, AnyElement, App, AsyncApp, BackgroundExecutor, ClipboardItem, Context, Div,
-    DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable as _, MouseButton, Pixels,
-    StyleRefinement, Task, WeakEntity, Window,
+    DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable as _, KeyDownEvent, MouseButton,
+    Pixels, Stateful, StyleRefinement, Task, WeakEntity, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputEvent, InputState},
+    input::{InputEvent, InputState},
     resizable::{h_resizable, resizable_panel, v_resizable, ResizableState},
     spinner::Spinner,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
+    v_flex, ActiveTheme as _, FocusTrapElement as _, Icon, IconName, Sizable as _, StyledExt as _,
+    WindowExt as _,
 };
 use zeroize::Zeroizing;
 
@@ -280,6 +281,9 @@ pub struct HostKeyPromptState {
     /// `Some` = the key CHANGED relative to what was trusted before (possible
     /// man-in-the-middle); `None` = first contact with this host.
     pub stored_fingerprint: Option<String>,
+    /// The card's own focus. Set once it has the keys, so each question starts
+    /// with no button chosen.
+    card_focus: Option<FocusHandle>,
     reply: tokio::sync::oneshot::Sender<bool>,
 }
 
@@ -290,6 +294,7 @@ impl HostKeyPromptState {
             key_type: prompt.key_type,
             fingerprint: prompt.fingerprint,
             stored_fingerprint: prompt.stored_fingerprint,
+            card_focus: None,
             reply: prompt.reply,
         }
     }
@@ -568,6 +573,44 @@ fn cd_refusal(
     }
 }
 
+/// What a script typed into a terminal would land in instead of a shell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SnippetObstacle {
+    PasswordPrompt,
+    /// Or a tmux or screen the user started by hand, which looks the same from here.
+    FullScreenProgram,
+}
+
+/// `is_pane_busy` is what tmux tells when the terminal is inside it.
+fn snippet_obstacle(
+    is_pane_busy: Option<bool>,
+    is_alt_screen: bool,
+    is_asking_password: bool,
+) -> Option<SnippetObstacle> {
+    if is_asking_password {
+        return Some(SnippetObstacle::PasswordPrompt);
+    }
+    is_pane_busy
+        .unwrap_or(is_alt_screen)
+        .then_some(SnippetObstacle::FullScreenProgram)
+}
+
+const TMUX_ANSWER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// Not `tmux_pane`: that one has no answer while another user's program runs, as after `sudo -i`.
+async fn is_tmux_pane_busy(connection: &SshConnection, session: &str) -> Option<bool> {
+    let script = format!(
+        "tmux display-message -p -t {} '#{{alternate_on}}#{{pane_in_mode}}'",
+        crate::shell::shell_quote(&format!("={session}:"))
+    );
+    let answer = connection
+        .run_script(&script, None, TMUX_ANSWER_TIMEOUT)
+        .await;
+    let output = answer.ok()?.stdout;
+    let answer = output.trim();
+    (!answer.is_empty()).then(|| answer != "00")
+}
+
 /// What a low-level connect error means and what to do about it. `address` is
 /// `None` when it is not sure which machine failed.
 fn explain_connect_error(message: &str, address: Option<(&str, u16)>) -> Option<String> {
@@ -667,6 +710,37 @@ fn explain_connect_error(message: &str, address: Option<(&str, u16)>) -> Option<
         });
     }
     None
+}
+
+/// "Connecting to web-1 (10.0.1.11), 6 s".
+fn connecting_text(target: &Connection, seconds: u64) -> String {
+    let address = match target.port {
+        22 => target.host.clone(),
+        port => format!("{}:{port}", bracket_ipv6(&target.host)),
+    };
+    let name = target.display_name();
+    let host = if name == target.host {
+        address
+    } else {
+        format!("{name} ({address})")
+    };
+    if seconds == 0 {
+        return trf!("Connecting to {name}\u{2026}", name = host);
+    }
+    trf!(
+        "Connecting to {host}, {seconds} s",
+        host = host,
+        seconds = seconds
+    )
+}
+
+/// Prints the fingerprint of the host's own key of this type.
+fn fingerprint_command(key_type: &str) -> String {
+    let kind = ["ed25519", "ecdsa"]
+        .into_iter()
+        .find(|kind| key_type.contains(kind))
+        .unwrap_or("rsa");
+    format!("ssh-keygen -lf /etc/ssh/ssh_host_{kind}_key.pub")
 }
 
 /// The connect time to show, or `None` when the figure would mislead: a
@@ -929,6 +1003,12 @@ pub struct ServerSession {
     /// The host's colour index, as of the vault's last change.
     pub(crate) color: Option<u8>,
     pub(crate) tmux: TmuxSessions,
+    /// The start of the attempt, or the last answer the user gave during it.
+    connecting_since: Instant,
+    /// The keys go to the files once they are there.
+    is_files_focus_pending: bool,
+    /// The host key card on screen, and what had the keys before it.
+    host_key_focus: Option<(FocusHandle, Option<FocusHandle>)>,
     /// When the next one-time code may be sent, while a sign-in waits for it.
     code_wait_until: Option<Instant>,
     pub connection: Option<SshConnection>,
@@ -1008,7 +1088,7 @@ pub struct ServerSession {
     pub forwards: Vec<ForwardRuntime>,
     /// Whether the forwards popover is open.
     pub forwards_open: bool,
-    /// A 1 s repaint loop is live (drives elapsed-time labels while transfers run).
+    /// A 1 s repaint loop is live, see `ensure_tick`.
     ticking: bool,
     pub(crate) connection_generation: u64,
     file_associations: SharedFileAssociations,
@@ -1112,6 +1192,7 @@ impl ServerSession {
                             session.connection = Some(conn.clone());
                             session.connection_generation =
                                 session.connection_generation.wrapping_add(1);
+                            session.connecting_since = connect_started;
                             session.reconnecting = (ladder.attempt > 0).then_some(ladder.attempt);
                             // Prompts from a dead connection cannot be
                             // answered. Drop them so a stale modal does not
@@ -1123,6 +1204,7 @@ impl ServerSession {
                             for forward in session.forwards.iter_mut() {
                                 forward.state = ForwardState::Stopped { reason: None };
                             }
+                            session.ensure_tick(cx);
                             cx.notify();
                         })
                         .is_err()
@@ -1215,6 +1297,9 @@ impl ServerSession {
             os: None,
             color: None,
             tmux: TmuxSessions::default(),
+            connecting_since: Instant::now(),
+            is_files_focus_pending: false,
+            host_key_focus: None,
             code_wait_until: None,
             connection: Some(ssh_conn),
             browser: None,
@@ -1311,6 +1396,9 @@ impl ServerSession {
             os: None,
             color: None,
             tmux: TmuxSessions::default(),
+            connecting_since: Instant::now(),
+            is_files_focus_pending: false,
+            host_key_focus: None,
             code_wait_until: None,
             connection: None,
             browser: None,
@@ -1445,6 +1533,26 @@ impl ServerSession {
     fn tmux_session_of(&self, terminal: &TerminalView) -> Option<(SshConnection, String)> {
         let tmux = terminal.tmux.filter(|tmux| tmux.is_inside())?;
         Some((self.connection.clone()?, session_name(tmux.number)))
+    }
+
+    /// What keeps a snippet from the shell in the server's terminal now.
+    pub(crate) fn snippet_obstacle(&self, cx: &App) -> Task<Option<SnippetObstacle>> {
+        let Some(terminal) = self.server_terminal(cx).map(|terminal| terminal.read(cx)) else {
+            return Task::ready(None);
+        };
+        let is_alt_screen = terminal
+            .last_snapshot
+            .as_ref()
+            .is_some_and(|snapshot| snapshot.alt_screen);
+        let shell = terminal.shell.clone();
+        let tmux = self.tmux_session_of(terminal);
+        cx.spawn(async move |_| {
+            let is_pane_busy = match tmux {
+                Some((connection, session)) => is_tmux_pane_busy(&connection, &session).await,
+                None => None,
+            };
+            snippet_obstacle(is_pane_busy, is_alt_screen, shell.is_at_password_prompt())
+        })
     }
 
     /// Type `cd <path>` into this session's shell and run it.
@@ -2309,6 +2417,13 @@ impl ServerSession {
         hop.expected_host_key = Some(fingerprint.to_string());
     }
 
+    fn host_key_prompt_mut(&mut self, link: Link) -> Option<&mut HostKeyPromptState> {
+        match link {
+            Link::Session => self.host_key_prompt.as_mut(),
+            Link::Peer => self.peer.as_mut()?.host_key_prompt.as_mut(),
+        }
+    }
+
     fn host_key_prompt(&self, link: Link) -> Option<&HostKeyPromptState> {
         match link {
             Link::Session => self.host_key_prompt.as_ref(),
@@ -2353,6 +2468,7 @@ impl ServerSession {
             return;
         };
         let _ = prompt.reply.send(accept);
+        self.connecting_since = Instant::now();
         if accept {
             self.trust_host_key(link, &prompt.entry_id, &prompt.fingerprint);
             cx.emit(ServerSessionEvent::HostKeyAccepted {
@@ -2379,6 +2495,7 @@ impl ServerSession {
                 .map(|input| Zeroizing::new(input.read(cx).value().to_string()))
                 .collect();
             let _ = prompt.reply.send(Some(answers));
+            self.connecting_since = Instant::now();
         } else {
             let _ = prompt.reply.send(None);
             self.abandon_link(link, cx);
@@ -2392,6 +2509,39 @@ impl ServerSession {
             Link::Session => cx.emit(ServerSessionEvent::CloseRequested),
             // A link that still asks shows no files, so nothing guards it.
             Link::Peer => self.drop_peer(cx),
+        }
+    }
+
+    /// A host key question takes the keys to its card and none of its buttons, so
+    /// that Enter answers nothing. Once it is gone they go back.
+    fn follow_host_key_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let asking = [Link::Session, Link::Peer]
+            .into_iter()
+            .find(|link| self.host_key_prompt(*link).is_some());
+        let Some(link) = asking else {
+            let Some((card, before)) = self.host_key_focus.take() else {
+                return;
+            };
+            let is_unused = window.focused(cx).is_none() || card.contains_focused(window, cx);
+            if let Some(before) = before.filter(|_| is_unused) {
+                before.focus(window, cx);
+            }
+            return;
+        };
+        // A dialog on top keeps the keyboard; the card gets it once that closes.
+        let has_focus = |prompt: &HostKeyPromptState| prompt.card_focus.is_some();
+        if self.host_key_prompt(link).is_some_and(has_focus) || window.has_active_dialog(cx) {
+            return;
+        }
+        let card = cx.focus_handle();
+        let before = match self.host_key_focus.take() {
+            Some((_, before)) => before,
+            None => window.focused(cx),
+        };
+        card.focus(window, cx);
+        self.host_key_focus = Some((card.clone(), before));
+        if let Some(prompt) = self.host_key_prompt_mut(link) {
+            prompt.card_focus = Some(card);
         }
     }
 
@@ -2551,10 +2701,18 @@ impl ServerSession {
         }
     }
 
+    fn is_first_connect_running(&self) -> bool {
+        self.connection.is_some() && self.terminals.is_empty() && self.connect_failure.is_none()
+    }
+
+    fn has_running_clock(&self) -> bool {
+        self.has_running_transfer() || self.is_first_connect_running()
+    }
+
     /// Spawn a 1 s repaint loop so elapsed-time labels advance while transfers
-    /// are active. Self-terminates once nothing remains.
+    /// or the first connect run. Self-terminates once nothing remains.
     fn ensure_tick(&mut self, cx: &mut Context<Self>) {
-        if self.ticking || !self.has_running_transfer() {
+        if self.ticking || !self.has_running_clock() {
             return;
         }
         self.ticking = true;
@@ -2564,7 +2722,7 @@ impl ServerSession {
                 .await;
             let keep_going = this
                 .update(cx, |s, cx| {
-                    if !s.has_running_transfer() {
+                    if !s.has_running_clock() {
                         s.ticking = false;
                         false
                     } else {
@@ -2622,10 +2780,41 @@ impl ServerSession {
         self.show_file_panes(cx);
     }
 
+    /// Show the files and give them the keys, now or once they are there.
+    pub fn show_files(&mut self, cx: &mut Context<Self>) {
+        self.is_files_focus_pending = true;
+        self.show_file_panes(cx);
+        cx.notify();
+    }
+
+    fn focus_files_if_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Not hours later, when a reconnect brings them back.
+        if self.sftp_error.is_some() || self.disconnected.is_some() {
+            self.is_files_focus_pending = false;
+        }
+        let Some(browser) = self
+            .browser
+            .as_ref()
+            .filter(|_| self.is_files_focus_pending)
+        else {
+            return;
+        };
+        if !window.has_active_dialog(cx) {
+            browser.update(cx, |browser, cx| browser.focus_files(window, cx));
+            self.is_files_focus_pending = false;
+        }
+    }
+
     /// What should hold the keys when this tab comes to the front: its
     /// terminal, or while there is none yet, a field that waits for an
     /// answer. `None` while the session is only connecting.
     pub fn focus_target(&self, cx: &App) -> Option<FocusHandle> {
+        let host_key_card = [Link::Session, Link::Peer]
+            .into_iter()
+            .find_map(|link| self.host_key_prompt(link)?.card_focus.clone());
+        if host_key_card.is_some() {
+            return host_key_card;
+        }
         if let Some(terminal) = self.active_terminal() {
             return Some(terminal.read(cx).focus_handle(cx));
         }
@@ -2694,7 +2883,7 @@ impl ServerSession {
             .child(
                 div()
                     .flex_none()
-                    .text_color(theme.muted_foreground)
+                    .text_color(flint_theme::muted_gray())
                     .child(trf!(
                         "Attempt {attempt}, stops after {minutes} min",
                         attempt = attempt,
@@ -2704,6 +2893,7 @@ impl ServerSession {
             .child(
                 Button::new("reconnect-now")
                     .small()
+                    .h(rems_from_px(24.))
                     .flex_none()
                     .child(tr("Try now"))
                     .on_click(cx.listener(|this, _, _, _| {
@@ -2713,6 +2903,7 @@ impl ServerSession {
             .child(
                 Button::new("reconnect-stop")
                     .small()
+                    .h(rems_from_px(24.))
                     .flex_none()
                     .ghost()
                     .child(tr("Stop"))
@@ -2814,13 +3005,13 @@ impl ServerSession {
             .child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(theme.muted_foreground)
+                    .text_color(flint_theme::muted_gray())
                     .child(explanation.unwrap_or_else(|| capitalize_first(&tr_error(&message)))),
             )
             .children(original);
 
         if let Some(input) = password_input {
-            card = card.child(Input::new(input).small()).child(
+            card = card.child(controls::text_field(input)).child(
                 h_flex()
                     .gap_2()
                     .flex_wrap()
@@ -2838,6 +3029,7 @@ impl ServerSession {
                     .child(
                         Button::new("connect-failure-password")
                             .small()
+                            .h(controls::button_height())
                             .primary()
                             .child(tr("Connect"))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2854,6 +3046,7 @@ impl ServerSession {
             .child(
                 Button::new("connect-failure-close")
                     .small()
+                    .h(controls::button_height())
                     .ghost()
                     .child(tr("Close"))
                     .on_click(cx.listener(|_, _, _, cx| {
@@ -2863,6 +3056,7 @@ impl ServerSession {
             .child(
                 Button::new("connect-failure-edit")
                     .small()
+                    .h(controls::button_height())
                     .child(edit_label)
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(ServerSessionEvent::EditRequested {
@@ -2876,6 +3070,7 @@ impl ServerSession {
             actions = actions.child(
                 Button::new("connect-failure-retry")
                     .small()
+                    .h(controls::button_height())
                     .primary()
                     .child(tr("Retry"))
                     .on_click(cx.listener(|_, _, _, cx| {
@@ -2906,28 +3101,41 @@ impl ServerSession {
         // at the wrong server.
         let host = self.hop_identity(link, &prompt.entry_id).name_and_address();
         let mismatch = prompt.stored_fingerprint.is_some();
+        let command = fingerprint_command(&prompt.key_type);
 
-        let fingerprint_row = |label: &str, value: String, color: gpui::Hsla| {
-            v_flex()
-                .gap_1()
-                .child(
-                    div()
-                        .text_size(rems_from_px(11.))
-                        .text_color(theme.muted_foreground)
-                        .child(label.to_string()),
-                )
-                .child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .rounded_md()
-                        .bg(theme.muted)
-                        .font_family(crate::theme::mono_font())
-                        .text_size(rems_from_px(11.5))
-                        .text_color(color)
-                        .child(value),
-                )
+        let copy_button = |id: &'static str, tooltip: &'static str, value: String| {
+            controls::icon_button(id, Icon::new(IconName::Copy), false, cx)
+                .size(rems_from_px(18.))
+                .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+                .on_click(move |_, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+                })
         };
+        let fingerprint_row =
+            |label: &str, value: String, color: gpui::Hsla, copy: Stateful<Div>| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(rems_from_px(11.))
+                            .text_color(flint_theme::muted_gray())
+                            .child(label.to_string()),
+                    )
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .py_2()
+                            .gap_2()
+                            .items_start()
+                            .rounded_md()
+                            .bg(theme.muted)
+                            .font_family(crate::theme::mono_font())
+                            .text_size(rems_from_px(12.))
+                            .text_color(color)
+                            .child(div().flex_1().min_w_0().child(value))
+                            .child(copy),
+                    )
+            };
 
         // Fixed width, not max_w: with max_w the wrapped description text
         // under-reports the card's height and the footer buttons render
@@ -2957,12 +3165,22 @@ impl ServerSession {
                 .child(fingerprint_row(
                     tr("Previously trusted"),
                     prompt.stored_fingerprint.clone().unwrap_or_default(),
-                    theme.muted_foreground,
+                    flint_theme::muted_gray(),
+                    copy_button(
+                        "hostkey-copy-old",
+                        tr("Copy fingerprint"),
+                        prompt.stored_fingerprint.clone().unwrap_or_default(),
+                    ),
                 ))
                 .child(fingerprint_row(
                     &trf!("Presented now ({key_type})", key_type = prompt.key_type),
                     prompt.fingerprint.clone(),
                     theme.danger,
+                    copy_button(
+                        "hostkey-copy",
+                        tr("Copy fingerprint"),
+                        prompt.fingerprint.clone(),
+                    ),
                 ))
                 .child(
                     h_flex()
@@ -2971,6 +3189,7 @@ impl ServerSession {
                         .child(
                             Button::new("hostkey-reject")
                                 .small()
+                                .h(controls::button_height())
                                 .primary()
                                 .child(tr("Cancel connection"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2980,6 +3199,7 @@ impl ServerSession {
                         .child(
                             Button::new("hostkey-accept")
                                 .small()
+                                .h(controls::button_height())
                                 .danger()
                                 .child(tr("Trust new key"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2999,7 +3219,7 @@ impl ServerSession {
                 .child(
                     div()
                         .text_size(rems_from_px(12.))
-                        .text_color(theme.muted_foreground)
+                        .text_color(flint_theme::muted_gray())
                         .child(tr(
                             "First connection to this host. Compare this fingerprint \
                              with the one the host reports before you trust it.",
@@ -3009,6 +3229,17 @@ impl ServerSession {
                     &trf!("Fingerprint ({key_type})", key_type = prompt.key_type),
                     prompt.fingerprint.clone(),
                     theme.foreground,
+                    copy_button(
+                        "hostkey-copy",
+                        tr("Copy fingerprint"),
+                        prompt.fingerprint.clone(),
+                    ),
+                ))
+                .child(fingerprint_row(
+                    tr("To see the host\u{2019}s own fingerprint, run this on it"),
+                    command.clone(),
+                    flint_theme::muted_gray(),
+                    copy_button("hostkey-copy-command", tr("Copy command"), command),
                 ))
                 .child(
                     h_flex()
@@ -3017,6 +3248,7 @@ impl ServerSession {
                         .child(
                             Button::new("hostkey-reject")
                                 .small()
+                                .h(controls::button_height())
                                 .ghost()
                                 .child(tr("Cancel"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -3026,6 +3258,7 @@ impl ServerSession {
                         .child(
                             Button::new("hostkey-accept")
                                 .small()
+                                .h(controls::button_height())
                                 .child(tr("Trust and connect"))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.respond_host_key(link, true, cx);
@@ -3034,6 +3267,16 @@ impl ServerSession {
                 );
         }
 
+        let card = card.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+                cx.stop_propagation();
+                this.respond_host_key(link, false, cx);
+            }
+        }));
+        let card = match &prompt.card_focus {
+            Some(focus) => card.focus_trap("hostkey-card", focus).into_any_element(),
+            None => card.into_any_element(),
+        };
         Some(modal_overlay(theme.overlay).child(card).into_any_element())
     }
 
@@ -3077,7 +3320,7 @@ impl ServerSession {
             .child(
                 div()
                     .text_size(rems_from_px(12.))
-                    .text_color(theme.muted_foreground)
+                    .text_color(flint_theme::muted_gray())
                     .child(subtitle),
             );
 
@@ -3106,12 +3349,12 @@ impl ServerSession {
                 row = row.child(
                     div()
                         .text_size(rems_from_px(11.))
-                        .text_color(theme.muted_foreground)
+                        .text_color(flint_theme::muted_gray())
                         .child(label),
                 );
             }
             if let Some(input) = prompt.inputs.get(ix) {
-                row = row.child(Input::new(input).small());
+                row = row.child(controls::text_field(input));
             }
             card = card.child(row);
         }
@@ -3123,6 +3366,7 @@ impl ServerSession {
                 .child(
                     Button::new("auth-prompt-cancel")
                         .small()
+                        .h(controls::button_height())
                         .ghost()
                         .child(tr("Cancel"))
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -3132,6 +3376,7 @@ impl ServerSession {
                 .child(
                     Button::new("auth-prompt-submit")
                         .small()
+                        .h(controls::button_height())
                         .child(tr("Continue"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.respond_auth_prompt(link, true, cx);
@@ -3314,18 +3559,19 @@ impl ServerSession {
                 .cached(StyleRefinement::default().size_full())
                 .into_any_element();
         }
-        let muted = cx.theme().muted_foreground;
+        let muted = flint_theme::muted_gray();
         v_flex()
             .size_full()
             .gap(rems_from_px(8.))
             .items_center()
             .justify_center()
-            .text_sm()
+            .text_size(rems_from_px(13.))
             .text_color(muted)
             .map(|el| match &self.sftp_error {
                 Some(message) => el.child(message.clone()).child(
                     Button::new("sftp-retry")
                         .small()
+                        .h(controls::button_height())
                         .child(tr("Try again"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_sftp(cx))),
                 ),
@@ -3365,6 +3611,8 @@ impl Render for ServerSession {
         self.ensure_auth_prompt_inputs(window, cx);
         self.ensure_password_input(window, cx);
         self.focus_terminal_if_pending(window, cx);
+        self.focus_files_if_pending(window, cx);
+        self.follow_host_key_focus(window, cx);
         let failure_card = self.render_connect_failure(cx);
         let server_panel = self.render_server_panel(cx);
         let is_beside_sidebar = Preferences::is_sidebar_shown(cx);
@@ -3496,7 +3744,7 @@ impl Render for ServerSession {
                                 .child(
                                     div()
                                         .text_size(rems_from_px(12.))
-                                        .text_color(theme.muted_foreground)
+                                        .text_color(flint_theme::muted_gray())
                                         .child(reason),
                                 )
                                 .children(original)
@@ -3518,6 +3766,7 @@ impl Render for ServerSession {
                                         .child(
                                             Button::new("close-disconnect")
                                                 .small()
+                                                .h(controls::button_height())
                                                 .ghost()
                                                 .child(tr("Close"))
                                                 .on_click(cx.listener(|_, _, _, cx| {
@@ -3527,6 +3776,7 @@ impl Render for ServerSession {
                                         .child(
                                             Button::new("reconnect-disconnect")
                                                 .small()
+                                                .h(controls::button_height())
                                                 .child(tr("Reconnect"))
                                                 .on_click(cx.listener(|_, _, _, cx| {
                                                     cx.emit(ServerSessionEvent::ReconnectRequested);
@@ -3550,19 +3800,26 @@ impl Render for ServerSession {
                 .child(Spinner::new().large())
                 .child(
                     div()
-                        .text_size(rems_from_px(11.5))
-                        .text_color(theme.muted_foreground)
+                        .max_w_full()
+                        .px(rems_from_px(16.))
+                        .text_center()
+                        .text_size(rems_from_px(12.))
+                        .text_color(flint_theme::muted_gray())
                         .child(match (self.code_wait_note(), self.reconnecting) {
                             (Some(note), _) => note,
                             (None, Some(n)) => {
                                 trf!("Reconnecting… (attempt {attempt})", attempt = n)
                             }
-                            (None, None) => tr("Connecting…").to_string(),
+                            (None, None) => connecting_text(
+                                &self.conn_info,
+                                self.connecting_since.elapsed().as_secs(),
+                            ),
                         }),
                 )
                 .child(
                     Button::new("cancel-connect")
                         .small()
+                        .h(controls::button_height())
                         .ghost()
                         .child(tr("Cancel"))
                         .on_click(cx.listener(|_, _, _, cx| {
@@ -3644,6 +3901,20 @@ mod tests {
         assert!(cd_refusal(&here, Some(&pane(true, false)), true).is_some());
         assert!(cd_refusal(&here, Some(&pane(false, true)), true).is_some());
         assert!(cd_refusal(&here, None, true).is_some(), "tmux did not say");
+    }
+
+    #[test]
+    fn a_snippet_meets_a_password_prompt_or_a_program() {
+        let program = Some(SnippetObstacle::FullScreenProgram);
+        let password = Some(SnippetObstacle::PasswordPrompt);
+        assert_eq!(snippet_obstacle(None, false, false), None);
+        assert_eq!(snippet_obstacle(None, true, false), program);
+        assert_eq!(snippet_obstacle(None, false, true), password);
+        // tmux itself is on the alternate screen; what it tells of the pane counts.
+        assert_eq!(snippet_obstacle(Some(false), true, false), None);
+        assert_eq!(snippet_obstacle(Some(true), true, false), program);
+        // A yes to the program must not let a script into a password.
+        assert_eq!(snippet_obstacle(Some(true), true, true), password);
     }
 
     #[test]
@@ -3803,6 +4074,37 @@ mod tests {
         assert_eq!(shown_connect_time(elapsed, false, false), Some(elapsed));
         assert_eq!(shown_connect_time(elapsed, true, false), None);
         assert_eq!(shown_connect_time(elapsed, false, true), None);
+    }
+
+    #[test]
+    fn connecting_names_the_host_and_its_address_once() {
+        let target = |name: &str, host: &str, port| Connection {
+            id: String::new(),
+            name: name.into(),
+            host: host.into(),
+            port,
+            username: "root".into(),
+        };
+        let web = target("web-1", "10.0.1.11", 22);
+        assert_eq!(
+            connecting_text(&web, 6),
+            "Connecting to web-1 (10.0.1.11), 6 s"
+        );
+        assert_eq!(
+            connecting_text(&target("", "::1", 2222), 0),
+            "Connecting to [::1]:2222\u{2026}"
+        );
+    }
+
+    #[test]
+    fn the_fingerprint_command_reads_the_key_that_was_shown() {
+        for (key_type, file) in [
+            ("ssh-ed25519", "ssh_host_ed25519_key.pub"),
+            ("ecdsa-sha2-nistp256", "ssh_host_ecdsa_key.pub"),
+            ("rsa-sha2-512", "ssh_host_rsa_key.pub"),
+        ] {
+            assert!(fingerprint_command(key_type).ends_with(file), "{key_type}");
+        }
     }
 
     #[test]

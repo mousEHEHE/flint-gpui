@@ -180,7 +180,6 @@ const TEMPLATES: &[&str] = &[
     key!("could not start the ProxyCommand: {reason}"),
     key!("{path} is neither a file nor a directory"),
     key!("The bases of theme \"{theme}\" form a loop"),
-    key!("could not reach the sync server: {reason}"),
     key!("{path} exists and is not a regular file"),
     key!("the theme could not be saved ({reason})."),
     key!("could not wait for the browser: {reason}"),
@@ -243,12 +242,18 @@ const TEMPLATES: &[&str] = &[
     key!("read {path}: {reason}"),
 ];
 
+/// `ApiError::Network` goes on with a URL and a system error, which only the log needs.
+const NO_SYNC_SERVER: &str = "could not reach the sync server: ";
+
 /// `error` in the language of the interface.
 pub fn tr_error(error: impl Display) -> String {
     translate(&error.to_string())
 }
 
 fn translate(text: &str) -> String {
+    if text.starts_with(NO_SYNC_SERVER) {
+        return tr("No connection to the sync server").to_string();
+    }
     if let Some(known) = tr_known(text) {
         return known.to_string();
     }
@@ -263,7 +268,15 @@ fn translate(text: &str) -> String {
             return capitalize_first(&filled);
         }
     }
-    from_template(text).unwrap_or_else(|| text.to_string())
+    from_template(text).unwrap_or_else(|| without_repeat(text).to_string())
+}
+
+/// SFTP errors are a status and the host's text for it, often the same words.
+fn without_repeat(text: &str) -> &str {
+    match text.split_once(": ") {
+        Some((status, message)) if status == message => status,
+        _ => text,
+    }
 }
 
 fn from_template(text: &str) -> Option<String> {
@@ -334,6 +347,25 @@ mod tests {
         ] {
             assert_eq!(tr_error(text), text);
         }
+    }
+
+    #[test]
+    fn a_status_and_the_same_text_are_said_once() {
+        for (text, shown) in [
+            ("Permission denied: Permission denied", "Permission denied"),
+            ("Failure: disk quota", "Failure: disk quota"),
+        ] {
+            assert_eq!(tr_error(text), shown);
+        }
+    }
+
+    #[test]
+    fn no_connection_to_the_sync_server_is_said_without_the_url() {
+        let reason = "https://flint.example/api/v1/pull: Connection refused (os error 61)";
+        let error = crate::account::ApiError::Network(reason.into());
+        assert_eq!(tr_error(&error), "No connection to the sync server");
+        let refused = "could not connect: refused";
+        assert_eq!(tr_error(refused), refused);
     }
 
     #[test]

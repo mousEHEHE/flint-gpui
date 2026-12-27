@@ -70,7 +70,7 @@ pub fn strength_meter(password: &str, cx: &App) -> Div {
     let Some(strength) = password_strength(password) else {
         return meter.child(lock_screen::note(
             tr("Any password works. A few random words are best."),
-            theme.muted_foreground,
+            crate::theme::muted_gray(),
         ));
     };
     let (word, color, filled) = match strength {
@@ -87,7 +87,7 @@ pub fn strength_meter(password: &str, cx: &App) -> Div {
         .child(div().h_full().w(relative(filled)).rounded_full().bg(color));
     let hint = lock_screen::note(
         tr("Just a hint, any password works."),
-        theme.muted_foreground,
+        crate::theme::muted_gray(),
     );
     meter.child(bar).child(
         h_flex()

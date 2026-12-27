@@ -4,7 +4,9 @@
 use std::collections::BTreeSet;
 
 use gpui::prelude::*;
-use gpui::{div, AnyElement, App, ClipboardItem, Context, Div, Entity, SharedString, Window};
+use gpui::{
+    div, AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, SharedString, Window,
+};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -61,6 +63,8 @@ pub struct TeamsPane {
     /// start on their own do not spin it, like the sync button in the host
     /// list.
     is_refreshing: bool,
+    /// The empty field the last action needed, and what to type there.
+    missing: Option<(EntityId, &'static str)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -367,7 +371,47 @@ impl TeamsPane {
             handing_over: None,
             failed_delete: None,
             is_refreshing: false,
+            missing: None,
         }
+    }
+
+    /// Says at the empty field what an action needs. `None` when `text` is typed.
+    fn require(
+        &mut self,
+        field: &Entity<InputState>,
+        what: &'static str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let text = field.read(cx).value().trim().to_string();
+        self.missing = text.is_empty().then(|| (field.entity_id(), what));
+        if self.missing.is_some() {
+            field.update(cx, |state, cx| state.focus(window, cx));
+        }
+        cx.notify();
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// The master password, which only the first use of teams needs.
+    fn require_first_password(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let field = self.first_password.clone();
+        let what = tr("Enter your master password.");
+        self.has_team_keys(cx) || self.require(&field, what, window, cx).is_some()
+    }
+
+    /// A field with what is missing in it.
+    fn checked_field(
+        &self,
+        label: &'static str,
+        input: &Entity<InputState>,
+        field: impl IntoElement,
+        cx: &App,
+    ) -> Div {
+        let is_empty = input.read(cx).value().trim().is_empty();
+        let missing = self
+            .missing
+            .filter(|(id, _)| is_empty && *id == input.entity_id());
+        labeled(label, field).children(missing.map(|(_, what)| controls::error_text(what, cx)))
     }
 
     /// A team action ended. If it was the deletion of the vault whose form
@@ -422,8 +466,11 @@ impl TeamsPane {
     }
 
     fn create_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let name = self.team_name.read(cx).value().trim().to_string();
-        if name.is_empty() {
+        let field = self.team_name.clone();
+        let Some(name) = self.require(&field, tr("Enter a team name."), window, cx) else {
+            return;
+        };
+        if !self.require_first_password(window, cx) {
             return;
         }
         self.team_name
@@ -433,8 +480,11 @@ impl TeamsPane {
     }
 
     fn join_team(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let link = self.invite_link.read(cx).value().trim().to_string();
-        if link.is_empty() {
+        let field = self.invite_link.clone();
+        let Some(link) = self.require(&field, tr("Paste the invite link."), window, cx) else {
+            return;
+        };
+        if !self.require_first_password(window, cx) {
             return;
         }
         self.invite_link
@@ -452,7 +502,12 @@ impl TeamsPane {
         if self.is_busy(cx) {
             return;
         }
-        let Some(password) = Self::take_password(&self.confirm_password, window, cx) else {
+        let field = self.confirm_password.clone();
+        let what = tr("Enter your master password.");
+        if self.require(&field, what, window, cx).is_none() {
+            return;
+        }
+        let Some(password) = Self::take_password(&field, window, cx) else {
             return;
         };
         let is_owner = self
@@ -523,6 +578,7 @@ impl TeamsPane {
         self.open = open;
         self.confirming = None;
         self.failed_delete = None;
+        self.missing = None;
         for field in [&self.confirm_password, &self.vault_name, &self.host_filter] {
             field.update(cx, |state, cx| state.set_value("", window, cx));
         }
@@ -538,6 +594,13 @@ impl TeamsPane {
             _ => {}
         }
         cx.notify();
+    }
+
+    /// The page is left. A running action goes on in the service.
+    pub(super) fn close_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.first_password
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.open_panel(None, window, cx);
     }
 
     /// Create the vault being named, or rename the one being renamed.
@@ -782,8 +845,14 @@ impl TeamsPane {
                     .tab_stop_ring()
                     .cursor_pointer()
                     .hover(|style| style.bg(crate::theme::row_hover()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        crate::ui::host_sharing::set_shared(&this.vault_state, host_id, target, cx);
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        crate::ui::host_sharing::set_shared(
+                            &this.vault_state,
+                            host_id,
+                            target,
+                            window,
+                            cx,
+                        );
                     }))
                     .child(controls::checkbox(
                         SharedString::from(format!("box-{vault_id}-{host_id}")),
@@ -1393,6 +1462,7 @@ impl TeamsPane {
         )
         .on_click(cx.listener(|this, _, window, cx| {
             this.confirming = None;
+            this.missing = None;
             this.confirm_password
                 .update(cx, |state, cx| state.set_value("", window, cx));
             cx.notify();
@@ -1406,9 +1476,11 @@ impl TeamsPane {
             v_flex()
                 .gap(rems_from_px(8.))
                 .child(form_text(warning))
-                .child(labeled(
+                .child(self.checked_field(
                     tr("Master password"),
+                    &self.confirm_password,
                     controls::text_field(&self.confirm_password).mask_toggle(),
+                    cx,
                 ))
                 .child(controls::dialog_footer(cancel, confirm)),
         )
@@ -1426,9 +1498,11 @@ impl TeamsPane {
                     "The first time you create or join a team, flint makes the keys your \
                      account signs with. Enter your master password once to confirm.",
                 )))
-                .child(labeled(
+                .child(self.checked_field(
                     tr("Master password"),
+                    &self.first_password,
                     controls::text_field(&self.first_password).mask_toggle(),
+                    cx,
                 ))
                 .into_any_element(),
             );
@@ -1443,22 +1517,25 @@ impl TeamsPane {
             .loading(self.is_spinning(&join_id, cx))
             .disabled(is_busy)
             .on_click(cx.listener(|this, _, window, cx| this.join_team(window, cx)));
-        rows.push(field_row(tr("Team name"), &self.team_name, create));
-        rows.push(field_row(tr("Invite link"), &self.invite_link, join));
+        rows.push(self.field_row(tr("Team name"), &self.team_name, create, cx));
+        rows.push(self.field_row(tr("Invite link"), &self.invite_link, join, cx));
         group(tr("Create or join a team"), rows)
     }
-}
 
-/// A labelled field at the full width of the group, its button at the end.
-fn field_row(label: &'static str, input: &Entity<InputState>, button: Button) -> AnyElement {
-    block(labeled(
-        label,
-        h_flex()
+    /// A labelled field at the full width of the group, its button at the end.
+    fn field_row(
+        &self,
+        label: &'static str,
+        input: &Entity<InputState>,
+        button: Button,
+        cx: &App,
+    ) -> AnyElement {
+        let field = h_flex()
             .gap(rems_from_px(8.))
             .child(div().flex_1().min_w_0().child(controls::text_field(input)))
-            .child(button),
-    ))
-    .into_any_element()
+            .child(button);
+        block(self.checked_field(label, input, field, cx)).into_any_element()
+    }
 }
 
 impl Render for TeamsPane {

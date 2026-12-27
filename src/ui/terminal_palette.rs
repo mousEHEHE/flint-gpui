@@ -3,6 +3,7 @@ use gpui::{App, Hsla};
 
 use crate::preferences::{Preferences, TerminalScheme};
 use crate::shell::SnapshotColor;
+use crate::theme::{contrast, opposite};
 
 /// Compact color key for batch equality checks. Avoids Hsla float comparisons.
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -135,7 +136,7 @@ const ANSI_CATPPUCCIN_MOCHA: [(u8, u8, u8); 16] = [
     (0xF5, 0xC2, 0xE7), // magenta
     (0x94, 0xE2, 0xD5), // cyan
     (0xBA, 0xC2, 0xDE), // white
-    (0x58, 0x5B, 0x70), // bright black
+    (0x6C, 0x70, 0x86), // bright black
     (0xF3, 0x8B, 0xA8), // bright red
     (0xA6, 0xE3, 0xA1), // bright green
     (0xF9, 0xE2, 0xAF), // bright yellow
@@ -145,7 +146,7 @@ const ANSI_CATPPUCCIN_MOCHA: [(u8, u8, u8); 16] = [
     (0xA6, 0xAD, 0xC8), // bright white
 ];
 
-/// Solarized Dark. One deviation: bright black is base01 (#586E75), not
+/// Solarized Dark. One deviation: bright black is base01, a little lighter, not
 /// base03, which is the background itself and would hide shell autosuggestions
 /// and every other program that prints "dim" text in bright black.
 const ANSI_SOLARIZED_DARK: [(u8, u8, u8); 16] = [
@@ -157,7 +158,7 @@ const ANSI_SOLARIZED_DARK: [(u8, u8, u8); 16] = [
     (0xD3, 0x36, 0x82), // magenta
     (0x2A, 0xA1, 0x98), // cyan
     (0xEE, 0xE8, 0xD5), // white
-    (0x58, 0x6E, 0x75), // bright black
+    (0x61, 0x76, 0x7C), // bright black
     (0xCB, 0x4B, 0x16), // bright red
     (0x58, 0x6E, 0x75), // bright green
     (0x65, 0x7B, 0x83), // bright yellow
@@ -195,7 +196,7 @@ const ANSI_TOKYO_NIGHT: [(u8, u8, u8); 16] = [
     (0xBB, 0x9A, 0xF7), // magenta
     (0x7D, 0xCF, 0xFF), // cyan
     (0xA9, 0xB1, 0xD6), // white
-    (0x41, 0x48, 0x68), // bright black
+    (0x60, 0x69, 0x93), // bright black
     (0xF7, 0x76, 0x8E), // bright red
     (0x9E, 0xCE, 0x6A), // bright green
     (0xE0, 0xAF, 0x68), // bright yellow
@@ -326,18 +327,26 @@ impl TerminalColors {
         tuple_to_hsla(self.xterm[usize::from(index)])
     }
 
-    /// A darker `fg` when it would be lost on a light ground, `None` when it is
-    /// fine. Programs that assume a dark terminal print white and pale text.
-    pub fn readable(&self, fg: Hsla, c: char) -> Option<Hsla> {
+    /// A stronger `fg` when it would be lost on a light terminal or on bright black, `None`
+    /// when it is fine. Programs that assume a dark terminal print white and pale text, and
+    /// bright black is lighter here than they expect. Other grounds are the program's choice.
+    pub fn readable(&self, fg: Hsla, ground: &SnapshotColor, c: char) -> Option<Hsla> {
+        let ground = match ground {
+            SnapshotColor::Default if self.bg.l >= 0.5 => self.bg,
+            SnapshotColor::Indexed(8) => self.ansi(8),
+            _ => return None,
+        };
         let is_drawing = matches!(c, '\u{2580}'..='\u{259F}' | '\u{E0B0}'..='\u{E0D7}');
-        if self.bg.l < 0.5 || is_drawing || contrast(fg, self.bg) >= 3.0 {
+        if is_drawing || contrast(fg, ground) >= 3.0 {
             return None;
         }
-        let mut darker = fg;
-        while darker.l > 0.0 && contrast(darker, self.bg) < 4.5 {
-            darker.l = (darker.l - 0.03).max(0.0);
+        let end = opposite(ground).l;
+        let step = if end > 0.0 { 0.03 } else { -0.03 };
+        let mut stronger = fg;
+        while stronger.l != end && contrast(stronger, ground) < 4.5 {
+            stronger.l = (stronger.l + step).clamp(0.0, 1.0);
         }
-        Some(darker)
+        Some(stronger)
     }
 
     pub fn resolve(&self, color: &SnapshotColor, is_bg: bool) -> Hsla {
@@ -353,23 +362,6 @@ impl TerminalColors {
             SnapshotColor::Rgb(r, g, b) => rgb_to_hsla(*r, *g, *b),
         }
     }
-}
-
-/// WCAG contrast ratio between two opaque colours.
-fn contrast(a: Hsla, b: Hsla) -> f32 {
-    fn luminance(color: Hsla) -> f32 {
-        let linear = |v: f32| {
-            if v <= 0.03928 {
-                v / 12.92
-            } else {
-                ((v + 0.055) / 1.055).powf(2.4)
-            }
-        };
-        let rgba = gpui::Rgba::from(color);
-        0.2126 * linear(rgba.r) + 0.7152 * linear(rgba.g) + 0.0722 * linear(rgba.b)
-    }
-    let (la, lb) = (luminance(a), luminance(b));
-    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
 
 /// Keeps the answers to colour queries (OSC 4, 10, 11 and 12) in step with the theme and
@@ -476,16 +468,30 @@ mod tests {
 
     #[test]
     fn faint_text_is_darkened_only_on_a_light_ground() {
+        let pane = SnapshotColor::Default;
         let light = TerminalColors::for_scheme(TerminalScheme::GithubLight);
         let white = tuple_to_hsla((255, 255, 255));
-        let fixed = light.readable(white, 'a').expect("white on white");
+        let fixed = light.readable(white, &pane, 'a').expect("white on white");
         assert!(super::contrast(fixed, light.bg) >= 4.5);
-        assert_eq!(light.readable(light.fg, 'a'), None);
+        assert_eq!(light.readable(light.fg, &pane, 'a'), None);
         // Blocks and powerline shapes are drawings and must match their neighbours.
-        assert_eq!(light.readable(white, '\u{2588}'), None);
-        assert_eq!(light.readable(white, '\u{E0B0}'), None);
+        assert_eq!(light.readable(white, &pane, '\u{2588}'), None);
+        assert_eq!(light.readable(white, &pane, '\u{E0B0}'), None);
         let dark = TerminalColors::for_scheme(TerminalScheme::Dracula);
-        assert_eq!(dark.readable(dark.bg, 'a'), None);
+        assert_eq!(dark.readable(dark.bg, &pane, 'a'), None);
+    }
+
+    #[test]
+    fn text_on_bright_black_stays_readable() {
+        let grey = SnapshotColor::Indexed(8);
+        for scheme in TerminalScheme::ALL {
+            let colors = TerminalColors::for_scheme(scheme);
+            for fg in (0..16).map(|index| colors.ansi(index)).chain([colors.fg]) {
+                let seen = colors.readable(fg, &grey, 'a').unwrap_or(fg);
+                let ratio = super::contrast(seen, colors.ansi(8));
+                assert!(ratio >= 3.0, "{scheme:?}: {ratio:.2}");
+            }
+        }
     }
 
     #[test]
@@ -500,7 +506,7 @@ mod tests {
             );
             // Bright black carries "dim" text such as shell autosuggestions.
             assert!(
-                contrast(named.xterm[8], named.bg) >= 1.8,
+                contrast(named.xterm[8], named.bg) >= 3.0,
                 "{scheme:?} bright black"
             );
             // Red through cyan, normal and bright.

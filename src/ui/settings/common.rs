@@ -197,10 +197,10 @@ pub(super) fn with_reset(
         .child(control)
 }
 
-pub(super) fn field_label(text: &'static str, cx: &App) -> impl IntoElement {
+pub(super) fn field_label(text: &'static str) -> impl IntoElement {
     div()
         .text_size(rems_from_px(12.))
-        .text_color(cx.theme().muted_foreground)
+        .text_color(crate::theme::muted_gray())
         .child(text)
 }
 
@@ -283,7 +283,7 @@ where
     F: Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 {
     let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    let muted = crate::theme::muted_gray();
     let fg = theme.foreground;
     let hover_bg = crate::theme::field();
     h_flex()
@@ -298,7 +298,7 @@ where
         .gap(rems_from_px(6.))
         .items_center()
         .rounded(rems_from_px(6.))
-        .text_size(rems_from_px(12.5))
+        .text_size(rems_from_px(13.))
         .text_color(muted)
         .cursor_pointer()
         .hover(move |s| s.bg(hover_bg).text_color(fg))

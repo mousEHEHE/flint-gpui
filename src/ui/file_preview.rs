@@ -256,8 +256,8 @@ impl FilePreview {
         }));
     }
 
-    fn render_body(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let muted_fg = cx.theme().muted_foreground;
+    fn render_body(&self) -> gpui::AnyElement {
+        let muted_fg = crate::theme::muted_gray();
         let message = |text: SharedString| {
             div()
                 .size_full()
@@ -265,7 +265,7 @@ impl FilePreview {
                 .items_center()
                 .justify_center()
                 .px(rems_from_px(16.))
-                .text_size(rems_from_px(12.5))
+                .text_size(rems_from_px(13.))
                 .text_color(muted_fg)
                 .child(text)
                 .into_any_element()
@@ -309,14 +309,14 @@ impl FilePreview {
                         .object_fit(ObjectFit::Contain)
                         .with_loading(move || {
                             div()
-                                .text_size(rems_from_px(12.5))
+                                .text_size(rems_from_px(13.))
                                 .text_color(muted_fg)
                                 .child(tr("Loading\u{2026}"))
                                 .into_any_element()
                         })
                         .with_fallback(move || {
                             div()
-                                .text_size(rems_from_px(12.5))
+                                .text_size(rems_from_px(13.))
                                 .text_color(muted_fg)
                                 .child(tr("Couldn't decode the image"))
                                 .into_any_element()
@@ -379,7 +379,7 @@ impl Render for FilePreview {
             self.rendered = image.clone().get_render_image(window, cx);
         }
         let theme = cx.theme();
-        let (fg, muted_fg) = (theme.foreground, theme.muted_foreground);
+        let (fg, muted_fg) = (theme.foreground, crate::theme::muted_gray());
         let details = self.details();
 
         // Stretched by the pane's overlay. A size in percent would not get
@@ -389,7 +389,7 @@ impl Render for FilePreview {
             .min_w_0()
             .child(
                 h_flex()
-                    .h(rems_from_px(38.))
+                    .h(rems_from_px(36.))
                     .flex_none()
                     // The pane draws its close button over the right end of
                     // this row.
@@ -421,7 +421,7 @@ impl Render for FilePreview {
                     .flex_1()
                     .min_h_0()
                     .overflow_hidden()
-                    .child(self.render_body(cx)),
+                    .child(self.render_body()),
             )
     }
 }

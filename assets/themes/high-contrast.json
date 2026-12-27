@@ -31,7 +31,7 @@
     "control.hover": "#FFFFFF33",
     "control.active": "#FFFFFF4D",
     "switch.off": "#666666",
-    "switch.thumb": "#FFFFFF",
+    "switch.thumb": "#000000",
     "button.primary.background": "#FFFFFF",
     "button.primary.hover": "#FFD400",
     "button.primary.active": "#E6E6E6",

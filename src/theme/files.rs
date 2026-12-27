@@ -13,7 +13,9 @@ use gpui::{App, Hsla};
 use notify::{EventKind, RecursiveMode, Watcher as _};
 use serde_json::Value;
 
-use super::{Palette, ThemePreview, Translucency, COLOR_TOKENS, FONT_TOKENS, SIZE_TOKENS};
+use super::{
+    OnScreen, Palette, ThemePreview, Translucency, COLOR_TOKENS, FONT_TOKENS, SIZE_TOKENS,
+};
 use crate::key;
 use crate::preferences::Preferences;
 
@@ -318,6 +320,7 @@ fn finish(palette: &mut Palette, set: &[&str], is_light: bool, translucency: Tra
     }
     palette.apply_translucency(translucency);
     palette.apply_fallbacks(set, is_light);
+    palette.on_screen = OnScreen::new(palette);
     let ansi = palette.ansi().map(|color| {
         let rgba = gpui::Rgba::from(color);
         let channel = |value: f32| (value.clamp(0., 1.) * 255.).round() as u8;

@@ -4,12 +4,12 @@
 use std::cmp::Reverse;
 
 use gpui::prelude::*;
-use gpui::{div, AnyElement, Context, Div, Entity, SharedString, Window};
+use gpui::{div, AnyElement, App, Context, Div, Entity, SharedString, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     checkbox::Checkbox,
     h_flex,
-    input::{Input, InputState, Textarea, TextareaState},
+    input::{InputState, Textarea, TextareaState},
     v_flex, ActiveTheme as _, IconName, Sizable as _,
 };
 use uuid::Uuid;
@@ -18,7 +18,8 @@ use super::{note, row_button, section_title, ServerPanel, ServerPanelEvent};
 use crate::core_errors::tr_error;
 use crate::i18n::tr;
 use crate::theme;
-use crate::ui::controls::TrPlaceholder as _;
+use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::controls::{self, TrPlaceholder as _};
 use crate::ui::rems_from_px;
 use crate::vault::{HostSnippet, Snippet, SnippetBody, VaultError};
 use crate::{key, trf};
@@ -31,7 +32,18 @@ pub(super) struct SnippetEditor {
     name: Entity<InputState>,
     script: Entity<TextareaState>,
     runs_on_connect: bool,
+    /// The name, the script and `runs_on_connect` it was opened with.
+    opened_with: (String, String, bool),
     error: Option<String>,
+}
+
+impl SnippetEditor {
+    fn has_changes(&self, cx: &App) -> bool {
+        let (name, script, runs_on_connect) = &self.opened_with;
+        self.name.read(cx).value() != name.as_str()
+            || self.script.read(cx).value() != script.as_str()
+            || self.runs_on_connect != *runs_on_connect
+    }
 }
 
 /// What a row shows, for a host's own snippet and a shared one alike.
@@ -42,7 +54,11 @@ struct Row {
 }
 
 impl ServerPanel {
-    pub(super) fn render_snippets(&self, cx: &Context<Self>) -> Vec<AnyElement> {
+    pub(super) fn render_snippets(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<AnyElement> {
         let Some(server_id) = self.server_id(cx) else {
             return Vec::new();
         };
@@ -54,21 +70,23 @@ impl ServerPanel {
         };
         let startup = entry.startup_snippet;
 
-        let mut children = vec![h_flex()
-            .justify_between()
-            .items_center()
-            .child(section_title(tr("This host")))
-            .child(
-                Button::new("server-snippet-add")
-                    .small()
-                    .ghost()
-                    .icon(IconName::Plus)
-                    .child(tr("Add"))
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_snippet_editor(None, window, cx)
-                    })),
-            )
-            .into_any_element()];
+        let mut children =
+            vec![h_flex()
+                .justify_between()
+                .items_center()
+                .child(section_title(tr("This host")))
+                .child(
+                    Button::new("server-snippet-add")
+                        .small()
+                        .h(rems_from_px(24.))
+                        .ghost()
+                        .icon(IconName::Plus)
+                        .child(tr("Add"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.ask_to_open_editor(None, window, cx)
+                        })),
+                )
+                .into_any_element()];
         let editing = self.snippet_editor.as_ref();
         if let Some(editor) = editing.filter(|editor| editor.id.is_none()) {
             children.push(self.render_editor(editor, cx).into_any_element());
@@ -104,13 +122,10 @@ impl ServerPanel {
                 .push(note(tr("No shared snippets yet. Add them in Settings.")).into_any_element());
             return children;
         }
-        // What ran on this host last comes first.
-        shared.sort_by_key(|snippet| {
-            (
-                Reverse(last_run_on(snippet, server_id)),
-                snippet.name.to_lowercase(),
-            )
-        });
+        // The window drops this order once a frame has no list, so it is taken again next time.
+        let key = SharedString::from(format!("server-snippet-order-{server_id}"));
+        let order = window.use_keyed_state(key, cx, |_, _| last_run_first(&shared, server_id));
+        keep_order(&mut shared, order.read(cx));
         children.extend(shared.iter().enumerate().map(|(ix, snippet)| {
             let SnippetBody::Script { content } = &snippet.body;
             let row = Row {
@@ -122,6 +137,24 @@ impl ServerPanel {
             snippet_row(ix, &row, is_startup, false, cx).into_any_element()
         }));
         children
+    }
+
+    fn ask_to_open_editor(
+        &mut self,
+        snippet: Option<(HostSnippet, bool)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let editor = self.snippet_editor.as_ref();
+        let has_changes = editor.is_some_and(|editor| editor.has_changes(cx));
+        confirm_dialog::ask_to_discard(
+            self,
+            has_changes,
+            tr("This snippet has changes that are not saved. They will be lost."),
+            window,
+            cx,
+            move |this, window, cx| this.open_snippet_editor(snippet.clone(), window, cx),
+        );
     }
 
     fn open_snippet_editor(
@@ -136,6 +169,7 @@ impl ServerPanel {
             }
             None => (None, String::new(), String::new(), false),
         };
+        let opened_with = (name.clone(), script.clone(), runs_on_connect);
         let name = cx.new(|cx| {
             InputState::new(window, cx)
                 .tr_placeholder(key!("Name (optional)"), window, cx)
@@ -153,6 +187,7 @@ impl ServerPanel {
             name,
             script,
             runs_on_connect,
+            opened_with,
             error: None,
         });
         cx.notify();
@@ -204,6 +239,24 @@ impl ServerPanel {
         }
     }
 
+    fn ask_to_delete_edited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(editor) = &self.snippet_editor else {
+            return;
+        };
+        let question = Question {
+            title: trf!("Delete snippet \"{name}\"?", name = editor.opened_with.0).into(),
+            message: tr("This cannot be undone.").into(),
+            preview: None,
+            confirm_label: tr("Delete").into(),
+            is_danger: true,
+        };
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |_, cx| {
+            this.update(cx, |this, cx| this.delete_edited_snippet(cx))
+                .ok();
+        });
+    }
+
     fn delete_edited_snippet(&mut self, cx: &mut Context<Self>) {
         let Some(server_id) = self.server_id(cx) else {
             return;
@@ -243,7 +296,7 @@ impl ServerPanel {
             .rounded(rems_from_px(theme::row_radius()))
             .border(rems_from_px(theme::border_width()))
             .border_color(theme::seam())
-            .child(Input::new(&editor.name).small())
+            .child(controls::text_field(&editor.name))
             .child(
                 Textarea::new(&editor.script)
                     .h(rems_from_px(70.))
@@ -262,7 +315,7 @@ impl ServerPanel {
             )
             .children(editor.error.clone().map(|error| {
                 div()
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .text_color(cx.theme().danger)
                     .child(error)
             }))
@@ -272,12 +325,14 @@ impl ServerPanel {
                     .child(
                         Button::new("server-snippet-save")
                             .small()
+                            .h(controls::button_height())
                             .child(tr("Save"))
                             .on_click(cx.listener(|this, _, _, cx| this.save_snippet_editor(cx))),
                     )
                     .child(
                         Button::new("server-snippet-cancel")
                             .small()
+                            .h(controls::button_height())
                             .ghost()
                             .child(tr("Cancel"))
                             .on_click(cx.listener(|this, _, _, cx| this.close_snippet_editor(cx))),
@@ -287,12 +342,13 @@ impl ServerPanel {
                         el.child(
                             Button::new("server-snippet-delete")
                                 .small()
+                                .h(controls::button_height())
                                 .ghost()
                                 .text_color(cx.theme().danger)
                                 .child(tr("Delete"))
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.delete_edited_snippet(cx)),
-                                ),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.ask_to_delete_edited(window, cx)
+                                })),
                         )
                     }),
             )
@@ -336,6 +392,25 @@ fn last_run_on(snippet: &Snippet, server_id: Uuid) -> i64 {
         .map(|usage| usage.at)
         .max()
         .unwrap_or(0)
+}
+
+fn last_run_first(snippets: &[Snippet], server_id: Uuid) -> Vec<Uuid> {
+    let mut sorted: Vec<&Snippet> = snippets.iter().collect();
+    sorted.sort_by_cached_key(|snippet| {
+        (
+            Reverse(last_run_on(snippet, server_id)),
+            snippet.name.to_lowercase(),
+        )
+    });
+    sorted.into_iter().map(|snippet| snippet.id).collect()
+}
+
+/// Puts `snippets` in the order the list was opened with. Those added since go last.
+fn keep_order(snippets: &mut [Snippet], order: &[Uuid]) {
+    snippets.sort_by_key(|snippet| {
+        let place = order.iter().position(|id| *id == snippet.id);
+        place.unwrap_or(order.len())
+    });
 }
 
 /// The first line that says something, for a hint of what the snippet does.
@@ -387,11 +462,11 @@ fn snippet_row(
                             div()
                                 .min_w_0()
                                 .truncate()
-                                .text_size(rems_from_px(12.5))
+                                .text_size(rems_from_px(13.))
                                 .text_color(text)
                                 .child(row.name.clone()),
                         )
-                        .when(is_startup, |el| el.child(on_connect_tag(cx))),
+                        .when(is_startup, |el| el.child(on_connect_tag())),
                 )
                 .child(
                     div()
@@ -419,7 +494,7 @@ fn snippet_row(
                 .group_hover(group.clone(), |s| s.opacity(1.))
                 .focus_visible(|s| s.opacity(1.).border_1().border_color(theme::focus_ring()))
                 .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_snippet_editor(Some((snippet.clone(), is_startup)), window, cx)
+                    this.ask_to_open_editor(Some((snippet.clone(), is_startup)), window, cx)
                 })),
             )
         })
@@ -432,20 +507,66 @@ fn snippet_row(
         )
 }
 
-fn on_connect_tag(cx: &Context<ServerPanel>) -> Div {
+fn on_connect_tag() -> Div {
     div()
         .flex_none()
         .px(rems_from_px(5.))
         .rounded(rems_from_px(4.))
         .bg(theme::field())
-        .text_size(rems_from_px(10.5))
-        .text_color(cx.theme().muted_foreground)
+        .text_size(rems_from_px(11.))
+        .text_color(crate::theme::muted_gray())
         .child(tr("on connect"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vault::format::SnippetUsage;
+
+    #[test]
+    fn a_run_does_not_move_the_rows_on_screen() {
+        let server_id = Uuid::new_v4();
+        let snippet = |name: &str, at: Option<i64>| Snippet {
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            description: None,
+            body: SnippetBody::Script {
+                content: String::new(),
+            },
+            usages: at
+                .map(|at| SnippetUsage { server_id, at })
+                .into_iter()
+                .collect(),
+            created_at: 0,
+            updated_at: 0,
+        };
+        let names = |snippets: &[Snippet]| -> String {
+            snippets
+                .iter()
+                .map(|snippet| snippet.name.as_str())
+                .collect()
+        };
+        let mut snippets = vec![
+            snippet("b", None),
+            snippet("a", None),
+            snippet("c", Some(1)),
+        ];
+        let order = last_run_first(&snippets, server_id);
+        keep_order(&mut snippets, &order);
+        assert_eq!(names(&snippets), "cab");
+
+        // "b" runs, "a" is deleted, and two are added.
+        snippets[2].usages.push(SnippetUsage { server_id, at: 2 });
+        snippets.remove(1);
+        snippets.insert(0, snippet("z", Some(3)));
+        snippets.push(snippet("y", None));
+        keep_order(&mut snippets, &order);
+        assert_eq!(names(&snippets), "cbzy");
+
+        let next = last_run_first(&snippets, server_id);
+        keep_order(&mut snippets, &next);
+        assert_eq!(names(&snippets), "zbcy", "shown again");
+    }
 
     #[test]
     fn a_snippet_without_a_name_is_named_after_its_first_line() {

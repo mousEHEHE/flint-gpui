@@ -340,6 +340,8 @@ enum Mode {
     PickServerForSnippet {
         snippet_id: Uuid,
         snippet_name: String,
+        /// The snippet was picked in this palette, so Escape goes back to it.
+        can_go_back: bool,
     },
     /// "Choose what the left file pane shows": this computer, then the hosts
     /// other than the session's own.
@@ -384,6 +386,16 @@ struct SnippetRow {
     description: Option<String>,
 }
 
+/// What the main list shows, before it is put in order.
+struct MainRows {
+    connect: Option<ConnectRow>,
+    hosts: Vec<HostRow>,
+    host_snippets: Vec<SnippetRow>,
+    recent: Vec<SnippetRow>,
+    others: Vec<SnippetRow>,
+    commands: Vec<&'static CommandSpec>,
+}
+
 pub struct CommandPalette {
     focus_handle: FocusHandle,
     vault_state: Entity<VaultState>,
@@ -394,7 +406,7 @@ pub struct CommandPalette {
     has_active_server: bool,
     front: PaletteFront,
     /// The server whose tab is active, if any. Snippets recently run on it are
-    /// surfaced first in the list.
+    /// surfaced ahead of the other snippets.
     active_server_id: Option<Uuid>,
     /// Ids of the servers with an open tab, as strings. They get the green dot.
     connected_server_ids: std::collections::HashSet<String>,
@@ -453,6 +465,31 @@ impl CommandPalette {
             tr("Search hosts\u{2026}"),
             true,
             Some(session_server_id),
+            connected_server_ids,
+            window,
+            cx,
+        )
+    }
+
+    /// A palette that only picks the host a snippet runs on.
+    pub fn new_host_picker_for_snippet(
+        vault_state: Entity<VaultState>,
+        snippet_id: Uuid,
+        snippet_name: String,
+        connected_server_ids: std::collections::HashSet<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(
+            vault_state,
+            Mode::PickServerForSnippet {
+                snippet_id,
+                snippet_name,
+                can_go_back: false,
+            },
+            tr("Search hosts\u{2026}"),
+            false,
+            None,
             connected_server_ids,
             window,
             cx,
@@ -653,8 +690,8 @@ impl CommandPalette {
             Mode::Main => {
                 let hosts = self.host_rows(cx);
                 // Snippets used on the active server get their own "Recent"
-                // section at the top; the overflow and everything else drop into
-                // the regular "Snippets" section below the hosts.
+                // section; the overflow and everything else drop into the
+                // regular "Snippets" section.
                 let (mut recent, mut others): (Vec<Snippet>, Vec<Snippet>) = self
                     .ranked_snippets(cx)
                     .into_iter()
@@ -663,44 +700,14 @@ impl CommandPalette {
                     let overflow = recent.split_off(RECENT_CAP);
                     others.splice(0..0, overflow);
                 }
-
-                let mut items: Vec<PaletteItem> = Vec::new();
-                let mut sections: Vec<(SharedString, usize)> = Vec::new();
-                let (connect_first, connect_last) = match self.connect_row(cx) {
-                    Some(row) if row.is_user_guessed => (None, Some(row)),
-                    row => (row, None),
-                };
-                if let Some(row) = connect_first {
-                    sections.push((SharedString::from(tr("Connect")), items.len()));
-                    items.push(PaletteItem::Connect(row));
-                }
-                let host_snippets = self.host_snippet_rows(cx);
-                if !host_snippets.is_empty() {
-                    sections.push((SharedString::from(tr("This host")), items.len()));
-                    items.extend(host_snippets.into_iter().map(PaletteItem::Snippet));
-                }
-                if !recent.is_empty() {
-                    sections.push((SharedString::from(tr("Recent")), items.len()));
-                    items.extend(recent.into_iter().map(snippet_to_item));
-                }
-                if !hosts.is_empty() {
-                    sections.push((SharedString::from(tr("Hosts")), items.len()));
-                    items.extend(hosts.into_iter().map(PaletteItem::Host));
-                }
-                if !others.is_empty() {
-                    sections.push((SharedString::from(tr("Snippets")), items.len()));
-                    items.extend(others.into_iter().map(snippet_to_item));
-                }
-                let commands = matching_commands(&self.query(cx), self.front);
-                if !commands.is_empty() {
-                    sections.push((SharedString::from(tr("Commands")), items.len()));
-                    items.extend(commands.into_iter().map(PaletteItem::Command));
-                }
-                if let Some(row) = connect_last {
-                    sections.push((SharedString::from(tr("Connect")), items.len()));
-                    items.push(PaletteItem::Connect(row));
-                }
-                (items, sections)
+                in_sections(MainRows {
+                    connect: self.connect_row(cx),
+                    hosts,
+                    host_snippets: self.host_snippet_rows(cx),
+                    recent: recent.into_iter().map(snippet_row).collect(),
+                    others: others.into_iter().map(snippet_row).collect(),
+                    commands: matching_commands(&self.query(cx), self.front),
+                })
             }
             Mode::PickServerForSnippet { .. } | Mode::PickHostForKey { .. } => {
                 let hosts = self.host_rows(cx);
@@ -727,14 +734,17 @@ impl CommandPalette {
 
     fn handle_close(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
         match self.mode {
-            Mode::PickServerForSnippet { .. } => {
+            Mode::PickServerForSnippet {
+                can_go_back: true, ..
+            } => {
                 self.mode = Mode::Main;
                 self.search.update(cx, |s, cx| s.set_value("", window, cx));
                 self.select(0, cx);
             }
-            Mode::Main | Mode::PickLeftSource { .. } | Mode::PickHostForKey { .. } => {
-                cx.emit(CommandPaletteEvent::Close)
-            }
+            Mode::Main
+            | Mode::PickServerForSnippet { .. }
+            | Mode::PickLeftSource { .. }
+            | Mode::PickHostForKey { .. } => cx.emit(CommandPaletteEvent::Close),
         }
     }
 
@@ -790,6 +800,7 @@ impl CommandPalette {
                     self.mode = Mode::PickServerForSnippet {
                         snippet_id: s.id,
                         snippet_name: s.name,
+                        can_go_back: true,
                     };
                     self.search
                         .update(cx, |st, cx| st.set_value("", window, cx));
@@ -860,12 +871,16 @@ impl Render for CommandPalette {
 
         // Banner shown above the input in the picking modes.
         let banner_text: Option<(String, Option<&'static str>)> = match &self.mode {
-            Mode::PickServerForSnippet { snippet_name, .. } => Some((
+            Mode::PickServerForSnippet {
+                snippet_name,
+                can_go_back,
+                ..
+            } => Some((
                 trf!(
                     "Choose a host to run \u{201C}{name}\u{201D}",
                     name = snippet_name
                 ),
-                Some(tr("esc to go back")),
+                can_go_back.then(|| tr("esc to go back")),
             )),
             Mode::PickLeftSource { .. } => {
                 Some((tr("Choose what the left file pane shows").to_string(), None))
@@ -880,11 +895,20 @@ impl Render for CommandPalette {
             Mode::Main => None,
         };
         let (enter_hint, escape_hint) = match self.mode {
-            Mode::Main => (tr("open"), tr("close")),
-            Mode::PickServerForSnippet { .. } => (tr("choose"), tr("back")),
-            Mode::PickLeftSource { .. } | Mode::PickHostForKey { .. } => {
-                (tr("choose"), tr("close"))
+            // With no session in front a snippet asks for a host first.
+            Mode::Main
+                if self.has_active_server
+                    && matches!(items.get(selected), Some(PaletteItem::Snippet(_))) =>
+            {
+                (tr("run"), tr("close"))
             }
+            Mode::Main => (tr("open"), tr("close")),
+            Mode::PickServerForSnippet {
+                can_go_back: true, ..
+            } => (tr("choose"), tr("back")),
+            Mode::PickServerForSnippet { .. }
+            | Mode::PickLeftSource { .. }
+            | Mode::PickHostForKey { .. } => (tr("choose"), tr("close")),
         };
         let banner: Option<AnyElement> = banner_text.map(|(text, escape_hint)| {
             h_flex()
@@ -1006,7 +1030,7 @@ impl Render for CommandPalette {
                                     Input::new(&self.search)
                                         .appearance(false)
                                         .px_0()
-                                        .text_size(rems_from_px(14.)),
+                                        .text_size(rems_from_px(15.)),
                                 ),
                             )
                             .child(key_cap("esc"))
@@ -1213,12 +1237,50 @@ fn command_icon(command: PaletteCommand) -> Icon {
     Icon::new(name)
 }
 
-fn snippet_to_item(s: Snippet) -> PaletteItem {
-    PaletteItem::Snippet(SnippetRow {
+fn snippet_row(s: Snippet) -> SnippetRow {
+    SnippetRow {
         id: s.id,
         name: s.name,
         description: s.description,
-    })
+    }
+}
+
+/// The rows in view order, and where each section starts. Hosts stand above every snippet: Enter
+/// on a list just opened must not run a command.
+fn in_sections(rows: MainRows) -> (Vec<PaletteItem>, Vec<(SharedString, usize)>) {
+    let (connect_first, connect_last): (Vec<ConnectRow>, Vec<ConnectRow>) = rows
+        .connect
+        .into_iter()
+        .partition(|row| !row.is_user_guessed);
+    let connect = |rows: Vec<ConnectRow>| rows.into_iter().map(PaletteItem::Connect).collect();
+    let snippets = |rows: Vec<SnippetRow>| rows.into_iter().map(PaletteItem::Snippet).collect();
+    let ordered: [(&str, Vec<PaletteItem>); 7] = [
+        (tr("Connect"), connect(connect_first)),
+        (
+            tr("Hosts"),
+            rows.hosts.into_iter().map(PaletteItem::Host).collect(),
+        ),
+        (tr("This host"), snippets(rows.host_snippets)),
+        (tr("Recent"), snippets(rows.recent)),
+        (tr("Snippets"), snippets(rows.others)),
+        (
+            tr("Commands"),
+            rows.commands
+                .into_iter()
+                .map(PaletteItem::Command)
+                .collect(),
+        ),
+        (tr("Connect"), connect(connect_last)),
+    ];
+    let mut items = Vec::new();
+    let mut sections = Vec::new();
+    for (label, rows) in ordered {
+        if !rows.is_empty() {
+            sections.push((SharedString::from(label), items.len()));
+            items.extend(rows);
+        }
+    }
+    (items, sections)
 }
 
 /// Sort key ordering snippets by usefulness: run-on-active-server first (most
@@ -1684,6 +1746,60 @@ mod tests {
                 _ => "unexpected",
             })
             .collect()
+    }
+
+    #[test]
+    fn hosts_stand_above_every_snippet() {
+        let snippet = |name: &str| SnippetRow {
+            id: Uuid::new_v4(),
+            name: name.to_string(),
+            description: None,
+        };
+        let starts = |input: &str, is_guess, hosts| {
+            let mut connect = row(input, false);
+            connect.is_user_guessed = is_guess;
+            let (items, sections) = in_sections(MainRows {
+                connect: Some(connect),
+                hosts,
+                host_snippets: vec![snippet("own")],
+                recent: vec![snippet("last"), snippet("older")],
+                others: vec![snippet("other")],
+                commands: matching_commands("settings", PaletteFront::default()),
+            });
+            assert_eq!(items.len(), sections.last().unwrap().1 + 1);
+            let labels = sections.into_iter();
+            labels
+                .map(|(label, start)| (label.to_string(), start))
+                .collect::<Vec<_>>()
+        };
+        let expected = |sections: &[(&str, usize)]| {
+            let owned = sections.iter();
+            owned
+                .map(|(label, start)| (label.to_string(), *start))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            starts("me@web", false, vec![host_row("web"), host_row("db")]),
+            expected(&[
+                ("Connect", 0),
+                ("Hosts", 1),
+                ("This host", 3),
+                ("Recent", 4),
+                ("Snippets", 6),
+                ("Commands", 7),
+            ])
+        );
+        // A guess goes last, and with no host found a snippet is first.
+        assert_eq!(
+            starts("me@web", true, Vec::new()),
+            expected(&[
+                ("This host", 0),
+                ("Recent", 1),
+                ("Snippets", 3),
+                ("Commands", 4),
+                ("Connect", 5),
+            ])
+        );
     }
 
     #[test]

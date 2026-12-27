@@ -314,6 +314,28 @@ mod tests {
     }
 
     #[test]
+    fn every_font_size_is_on_the_scale() {
+        const SCALE: [&str; 6] = ["11.", "12.", "13.", "15.", "17.", "20."];
+        let folder = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ui");
+        let mut files = Vec::new();
+        crate::i18n::tests::rust_files(&folder, &mut files);
+        for path in files {
+            let code = crate::i18n::tests::shown_code(&path);
+            for call in code.split("text_size(rems_from_px(").skip(1) {
+                let size = call.split(')').next().unwrap();
+                let is_number = size.starts_with(|c: char| c.is_ascii_digit());
+                assert!(!is_number || SCALE.contains(&size), "{size} in {path:?}");
+            }
+            for helper in ["xs", "sm", "base", "lg", "xl"] {
+                assert!(
+                    !code.contains(&format!(".text_{helper}()")),
+                    "text_{helper} in {path:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn ssh_address_brackets_ipv6_and_hides_port_22() {
         assert_eq!(ssh_address("root", "example.com", 22), "root@example.com");
         assert_eq!(

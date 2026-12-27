@@ -40,7 +40,8 @@ const QUEUED_ROWS_SHOWN: usize = 50;
 pub struct TransferBatch {
     done: usize,
     failed: usize,
-    first_error: Option<String>,
+    /// The file and why it failed.
+    first_failure: Option<(String, String)>,
     last_name: String,
     /// `None` until the first transfer; `is_mixed` once another kind joins.
     kind: Option<TransferKind>,
@@ -54,7 +55,8 @@ impl TransferBatch {
             TransferOutcome::Done { .. } => self.done += 1,
             TransferOutcome::Failed(error) => {
                 self.failed += 1;
-                self.first_error.get_or_insert_with(|| error.clone());
+                self.first_failure
+                    .get_or_insert_with(|| (name.to_string(), error.clone()));
             }
         }
         self.last_name = name.to_string();
@@ -72,9 +74,21 @@ impl TransferBatch {
         self.failed > 0
     }
 
-    /// "Downloaded 3 files", "Upload failed: permission denied".
+    /// "a.txt: permission denied", "a.txt and 2 more: permission denied".
+    fn failure_text(&self) -> String {
+        let Some((name, error)) = &self.first_failure else {
+            return String::new();
+        };
+        let names = match self.failed {
+            1 => name.clone(),
+            failed => trf!("{names} and {rest} more", names = name, rest = failed - 1),
+        };
+        format!("{names}: {}", tr_error(error))
+    }
+
+    /// "Downloaded 3 files", "Upload failed: a.txt: permission denied".
     pub fn message(&self) -> String {
-        let error = tr_error(self.first_error.as_deref().unwrap_or_default());
+        let error = self.failure_text();
         let (none_done, one_done, many_done) = match (self.kind, self.is_mixed) {
             (Some(TransferKind::Upload), false) => (
                 key!("Upload failed: {error}"),
@@ -144,7 +158,9 @@ impl ServerSession {
         t.request_cancel();
         // No worker is left to report the end of a paused one.
         if t.is_paused {
-            self.forget_transfers(std::slice::from_ref(t), cx);
+            if let Some(browser) = &self.browser {
+                browser.update(cx, |browser, cx| browser.cancel_paused(id, cx));
+            }
             self.finish_transfer(id, TransferOutcome::Canceled, cx);
         }
         cx.notify();
@@ -230,7 +246,7 @@ impl ServerSession {
         };
         let value = transfer_value_text(t);
 
-        header_button(("tr-pill", id), cx)
+        header_button(("tr-pill", id))
             .gap(rems_from_px(5.))
             .text_color(cx.theme().foreground)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_tasks(cx)))
@@ -245,14 +261,14 @@ impl ServerSession {
             )
             .child(
                 div()
-                    .text_color(cx.theme().muted_foreground)
+                    .text_color(crate::theme::muted_gray())
                     .child(SharedString::from(value)),
             )
             .into_any_element()
     }
 
     fn render_glyph_pill(&self, label: String, cx: &Context<Self>) -> AnyElement {
-        header_button(SharedString::from(format!("task-glyph-{label}")), cx)
+        header_button(SharedString::from(format!("task-glyph-{label}")))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_tasks(cx)))
             .child(SharedString::from(label))
             .into_any_element()
@@ -287,7 +303,7 @@ impl ServerSession {
                 .id("transfer-strip")
                 .tab_button()
                 .relative()
-                .h(rems_from_px(26.))
+                .h(rems_from_px(24.))
                 .flex_none()
                 .pl(rems_from_px(20.))
                 .pr(rems_from_px(10.))
@@ -314,8 +330,8 @@ impl ServerSession {
                         .truncate()
                         .text_ellipsis_middle()
                         .font_family(theme::mono_font())
-                        .text_size(rems_from_px(11.5))
-                        .text_color(cx.theme().muted_foreground)
+                        .text_size(rems_from_px(12.))
+                        .text_color(crate::theme::muted_gray())
                         .child(transfer.name.clone()),
                 )
                 .child(separator())
@@ -331,22 +347,22 @@ impl ServerSession {
                 })
                 .child(
                     div()
-                        .id("transfer-strip-cancel")
-                        .size(rems_from_px(20.))
+                        // By transfer: the strip may show another one before the button is let go.
+                        .id(("transfer-strip-cancel", id as usize))
+                        .tab_button()
+                        .size(rems_from_px(24.))
                         .flex()
                         .flex_none()
                         .items_center()
                         .justify_center()
                         .rounded(rems_from_px(theme::row_radius()))
                         .hover(|s| s.bg(theme::element_hover()))
-                        // Mouse-down, so the strip under it does not open the popover.
-                        .on_mouse_down(
-                            gpui::MouseButton::Left,
-                            cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.cancel_transfer(id, cx);
-                            }),
-                        )
+                        .tooltip(|window, cx| Tooltip::new(tr("Cancel")).build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            // The strip under it would open the popover.
+                            cx.stop_propagation();
+                            this.cancel_transfer(id, cx);
+                        }))
                         .child(Icon::empty().path("icons/x.svg").size(rems_from_px(12.))),
                 )
                 .child(
@@ -410,7 +426,7 @@ impl ServerSession {
                 div()
                     .px(rems_from_px(8.))
                     .py(rems_from_px(4.))
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .text_color(theme::text_dim())
                     .child(trf!(
                         "+{count} queued",
@@ -479,6 +495,7 @@ impl ServerSession {
                     .ghost()
                     .icon(IconName::Close)
                     .small()
+                    .size(rems_from_px(24.))
                     .on_click(cx.listener(|this, _, _, cx| this.close_tasks(cx))),
             )
             .into_any_element()
@@ -515,7 +532,7 @@ impl ServerSession {
                         .flex()
                         .items_center()
                         .rounded(rems_from_px(theme::control_radius()))
-                        .text_size(rems_from_px(11.5))
+                        .text_size(rems_from_px(12.))
                         .text_color(theme::text_dim())
                         .cursor_pointer()
                         .hover(|s| s.bg(theme::element_hover()).text_color(theme::text()))
@@ -602,7 +619,7 @@ impl ServerSession {
                 div()
                     .flex_none()
                     .whitespace_nowrap()
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .text_color(cx.theme().foreground)
                     .child(SharedString::from(value)),
             )
@@ -686,7 +703,7 @@ impl ServerSession {
             .flex_none()
             .items_center()
             .rounded(rems_from_px(theme::control_radius()))
-            .text_size(rems_from_px(11.5))
+            .text_size(rems_from_px(12.))
             .text_color(cx.theme().foreground)
             .cursor_pointer()
             .hover(|s| s.bg(theme::element_hover()))
@@ -726,12 +743,11 @@ impl ServerSession {
         let id = t.id;
         let expanded = t.expanded;
         let detail = expanded.then(|| transfer_detail_panel(t, cx));
-        let is_failed = matches!(t.outcome, Some(TransferOutcome::Failed(_)));
         let retry = self
             .browser
             .as_ref()
             .map(|browser| browser.read(cx))
-            .filter(|browser| is_failed && browser.can_retry(id))
+            .filter(|browser| browser.can_retry(id))
             .map(|browser| {
                 let label = match browser.can_resume(id) {
                     true => tr("Resume"),
@@ -783,7 +799,7 @@ impl ServerSession {
                 div()
                     .max_w(rems_from_px(110.))
                     .truncate()
-                    .text_size(rems_from_px(11.5))
+                    .text_size(rems_from_px(12.))
                     .text_color(theme::text_dim())
                     .child(SharedString::from(meta)),
             )
@@ -923,7 +939,7 @@ fn transfer_detail_panel(t: &TransferTask, cx: &Context<ServerSession>) -> impl 
         h_flex()
             .gap(rems_from_px(8.))
             .items_baseline()
-            .text_size(rems_from_px(11.5))
+            .text_size(rems_from_px(12.))
             .child(
                 div()
                     .w(rems_from_px(58.))
@@ -967,7 +983,7 @@ fn error_row(error: String, label_color: Hsla) -> impl IntoElement {
     h_flex()
         .gap(rems_from_px(8.))
         .items_start()
-        .text_size(rems_from_px(11.5))
+        .text_size(rems_from_px(12.))
         .child(
             div()
                 .w(rems_from_px(58.))
@@ -1085,12 +1101,20 @@ mod tests {
         batch.add("b.txt", TransferKind::Download, &done);
         assert_eq!(batch.message(), "Downloaded 2 files");
         batch.add("c.txt", TransferKind::Download, &failed);
-        assert_eq!(batch.message(), "2 done, 1 failed: permission denied");
+        assert_eq!(
+            batch.message(),
+            "2 done, 1 failed: c.txt: permission denied"
+        );
         assert!(batch.has_failed());
 
         let mut batch = TransferBatch::default();
         batch.add("a.txt", TransferKind::Upload, &failed);
-        assert_eq!(batch.message(), "Upload failed: permission denied");
+        assert_eq!(batch.message(), "Upload failed: a.txt: permission denied");
+        batch.add("z.txt", TransferKind::Upload, &failed);
+        assert_eq!(
+            batch.message(),
+            "Upload failed: a.txt and 1 more: permission denied"
+        );
         batch.add("b.txt", TransferKind::Copy, &done);
         assert!(batch.message().starts_with("1 done"));
     }

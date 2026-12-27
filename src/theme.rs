@@ -38,6 +38,7 @@ macro_rules! palette {
             terminal_xterm: &'static [(u8, u8, u8); 256],
             /// The theme's own alpha of sidebar, content, side panel and terminal.
             theme_pane_alpha: [f32; 4],
+            on_screen: OnScreen,
         }
 
         /// Every colour token a theme file can set, in file order.
@@ -52,6 +53,7 @@ macro_rules! palette {
                     component_unset: Vec::new(),
                     terminal_xterm: &[(0, 0, 0); 256],
                     theme_pane_alpha: [1.; 4],
+                    on_screen: OnScreen::default(),
                 }
             }
 
@@ -443,6 +445,67 @@ sizes! {
     sidebar_row_height_compact = "sidebar.row.height.compact",
 }
 
+/// Theme colours made strong enough to see. Kept apart from the tokens, so an exported
+/// theme has its own colours.
+#[derive(Clone, Copy, Default)]
+struct OnScreen {
+    text_dim: Hsla,
+    text_placeholder: Hsla,
+    switch_on: Hsla,
+}
+
+const DIM_MIN_CONTRAST: f32 = 4.5;
+const PLACEHOLDER_MIN_CONTRAST: f32 = 4.0;
+const SWITCH_MIN_CONTRAST: f32 = 3.0;
+
+impl OnScreen {
+    fn new(p: &Palette) -> Self {
+        let panes = p.solid_panes();
+        let fields: Vec<Hsla> = panes
+            .iter()
+            .map(|pane| over(p.field_background, *pane))
+            .collect();
+        // Faint text is small, so it starts halfway to the next stronger colour.
+        let dim = mix(p.text_dim, p.text_muted, 0.5);
+        let placeholder = mix(p.text_placeholder, p.text_dim, 0.5);
+        let accent = over(p.accent, p.modal_background);
+        let thumb = over(p.switch_thumb, accent);
+        Self {
+            text_dim: strengthen(dim, p.text_muted, &panes, DIM_MIN_CONTRAST),
+            text_placeholder: strengthen(
+                placeholder,
+                p.text_muted,
+                &fields,
+                PLACEHOLDER_MIN_CONTRAST,
+            ),
+            switch_on: strengthen(accent, opposite(thumb), &[thumb], SWITCH_MIN_CONTRAST),
+        }
+    }
+}
+
+/// `color` mixed toward `strong`, only as far as `minimum` on every ground needs.
+fn strengthen(color: Hsla, strong: Hsla, grounds: &[Hsla], minimum: f32) -> Hsla {
+    let is_enough = |color: &Hsla| {
+        grounds
+            .iter()
+            .all(|ground| contrast(over(*color, *ground), *ground) >= minimum)
+    };
+    (0..20)
+        .map(|step| mix(color, strong, step as f32 / 20.))
+        .find(is_enough)
+        .unwrap_or(strong)
+}
+
+/// Black or white, whichever stands out more on `ground`.
+pub(crate) fn opposite(ground: Hsla) -> Hsla {
+    // At this luminance the two have the same contrast.
+    if luminance(ground) > 0.179 {
+        gpui::black()
+    } else {
+        gpui::white()
+    }
+}
+
 /// The master (0..=1) and each pane's own transparency (0..=1); `None` keeps the theme's alpha.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Translucency {
@@ -487,6 +550,23 @@ impl Palette {
             let base = own.map_or(pane.a, |own| 1. - own.clamp(0., max));
             pane.a = pane_alpha(base, amount.master);
         }
+    }
+
+    /// The grounds of small text without translucency. A pane the theme leaves out has none.
+    fn solid_panes(&self) -> Vec<Hsla> {
+        [
+            self.window_background,
+            self.panel_background,
+            self.surface,
+            self.sidebar_background,
+            self.list_background,
+            self.inspector_background,
+            self.modal_background,
+        ]
+        .into_iter()
+        .filter(|pane| pane.a > 0.)
+        .map(|pane| pane.alpha(1.))
+        .collect()
     }
 
     fn hide_borders(&mut self) {
@@ -1030,17 +1110,18 @@ pub fn border() -> Hsla {
 
 /// Placeholder text in inputs. No ThemeColor field exists for this.
 pub fn text_placeholder() -> Hsla {
-    let palette = active();
-    midway(palette.text_placeholder, palette.text_dim)
+    active().on_screen.text_placeholder
 }
 
 /// Tertiary text: addresses, captions, column heads, icons.
 pub fn text_dim() -> Hsla {
-    dim_on_screen(&active())
+    active().on_screen.text_dim
 }
 
-fn dim_on_screen(palette: &Palette) -> Hsla {
-    midway(palette.text_dim, palette.text_muted)
+/// The track of a switch that is on: the accent, or a darker one where the thumb would melt
+/// into it.
+pub fn switch_on() -> Hsla {
+    active().on_screen.switch_on
 }
 
 /// The outline of a text field without focus. Not `border.focused`: in some
@@ -1050,18 +1131,18 @@ pub fn field_border() -> Hsla {
 }
 
 fn field_border_of(palette: &Palette) -> Hsla {
-    dim_on_screen(palette).opacity(0.5)
+    palette.on_screen.text_dim.opacity(0.5)
 }
 
-/// Faint text is small, so it goes halfway to the next stronger colour.
-/// Done on read: an exported theme keeps its own colour.
-fn midway(a: Hsla, b: Hsla) -> Hsla {
+/// `a` at 0, `b` at 1.
+fn mix(a: Hsla, b: Hsla, amount: f32) -> Hsla {
     let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
+    let channel = |a: f32, b: f32| a + (b - a) * amount;
     gpui::Rgba {
-        r: (a.r + b.r) / 2.,
-        g: (a.g + b.g) / 2.,
-        b: (a.b + b.b) / 2.,
-        a: (a.a + b.a) / 2.,
+        r: channel(a.r, b.r),
+        g: channel(a.g, b.g),
+        b: channel(a.b, b.b),
+        a: channel(a.a, b.a),
     }
     .into()
 }
@@ -1458,7 +1539,8 @@ fn apply_theme(cx: &mut App) {
     t.background       = p.panel_background;
     t.foreground       = p.text;
     t.muted            = p.surface;
-    t.muted_foreground = p.text_muted;
+    // The library draws placeholders with it; our own muted text is `muted_gray`.
+    t.muted_foreground = p.on_screen.text_placeholder;
 
     t.border = p.border;
     t.input  = field_border();
@@ -1728,7 +1810,8 @@ fn over(top: Hsla, bottom: Hsla) -> Hsla {
     .into()
 }
 
-fn contrast(a: Hsla, b: Hsla) -> f32 {
+/// WCAG contrast ratio between two opaque colours.
+pub(crate) fn contrast(a: Hsla, b: Hsla) -> f32 {
     let (la, lb) = (luminance(a), luminance(b));
     (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
 }
@@ -1786,7 +1869,7 @@ mod tests {
         for (role_name, role) in roles {
             let minimum = match *role_name {
                 "text_dim" => 3.0,
-                "text_dim on screen" => 3.7,
+                "text_dim on screen" => 3.75,
                 _ => 4.5,
             };
             for (ground_name, ground) in grounds {
@@ -1916,7 +1999,7 @@ mod tests {
             ("text", p.text),
             ("text_muted", p.text_muted),
             ("text_dim", p.text_dim),
-            ("text_dim on screen", dim_on_screen(p)),
+            ("text_dim on screen", p.on_screen.text_dim),
             ("text_editor", p.text_editor),
             ("accent", p.accent),
             ("success", p.success),
@@ -1984,7 +2067,7 @@ mod tests {
             ("text", p.text),
             ("text_muted", p.text_muted),
             ("text_dim", p.text_dim),
-            ("text_dim on screen", dim_on_screen(p)),
+            ("text_dim on screen", p.on_screen.text_dim),
         ];
         assert_roles_readable(p.modal_background, &grounds, &roles);
     }
@@ -2017,20 +2100,72 @@ mod tests {
     }
 
     #[test]
-    fn midway_dim_text_is_readable_on_solid_panes() {
-        // Glass Light's own secondary text is close to 4.5, so its midpoint is under it.
-        for (id, minimum) in [
-            (DEFAULT_DARK, 4.5),
-            ("midnight", 4.5),
-            ("graphite", 4.5),
-            (DEFAULT_LIGHT, 3.9),
-        ] {
-            let mut palette = files::builtin_palette(id);
-            palette.apply_translucency(Translucency::uniform(0.));
-            let dim = dim_on_screen(&palette);
-            for ground in [palette.sidebar_background, palette.list_background] {
-                let ratio = contrast(over(dim, ground), ground);
-                assert!(ratio >= minimum, "{id}: {ratio:.2}");
+    fn faint_text_is_readable_in_every_theme_and_keeps_its_rank() {
+        for id in files::builtin_ids() {
+            let p = files::builtin_palette(id);
+            let ratio = |color: Hsla, ground: Hsla| contrast(over(color, ground), ground);
+            for pane in p.solid_panes() {
+                let dim = ratio(p.on_screen.text_dim, pane);
+                assert!(dim >= 4.5, "{id}: dim is {dim:.2}");
+                let muted = ratio(p.text_muted, pane);
+                assert!(muted > dim * 1.03, "{id}: muted {muted:.2}, dim {dim:.2}");
+
+                let field = over(p.field_background, pane);
+                let placeholder = ratio(p.on_screen.text_placeholder, field);
+                assert!(placeholder >= 4., "{id}: placeholder is {placeholder:.2}");
+                let typed = ratio(p.text, field);
+                assert!(
+                    typed > placeholder * 1.15,
+                    "{id}: typed {typed:.2}, placeholder {placeholder:.2}"
+                );
+            }
+            // Menus and the rail of Settings: less room there, but never faint.
+            for ground in [p.popover_background, p.modal_rail] {
+                let dim = ratio(p.on_screen.text_dim, ground.alpha(1.));
+                assert!(dim >= 3.9, "{id}: dim is {dim:.2} on a menu or the rail");
+            }
+        }
+    }
+
+    #[test]
+    fn a_switch_shows_its_thumb_and_its_state_in_every_theme() {
+        for id in files::builtin_ids() {
+            let p = files::builtin_palette(id);
+            let page = p.modal_background;
+            let (on, off) = (p.on_screen.switch_on, over(p.switch_off, page));
+            let thumb = contrast(over(p.switch_thumb, on), on);
+            assert!(thumb >= 3., "{id}: the thumb is {thumb:.2} on the track");
+            assert!(contrast(on, page) >= 3., "{id}: the track on the page");
+            assert!(contrast(on, off) >= 2., "{id}: on next to off");
+            if contrast(over(p.switch_thumb, p.accent), p.accent) >= 3. {
+                assert!(contrast(on, p.accent) < 1.01, "{id} keeps its accent");
+            }
+        }
+    }
+
+    #[test]
+    fn on_screen_colours_work_for_an_unknown_theme() {
+        let mut p = files::builtin_palette(DEFAULT_DARK);
+        p.surface = gpui::transparent_black();
+        for (thumb, accent) in [(0.5, 0.5), (0., 0.1), (1., 1.), (0.2, 0.3)] {
+            p.switch_thumb = gpui::hsla(0., 0., thumb, 1.);
+            p.accent = gpui::hsla(0., 0., accent, 1.);
+            let on = OnScreen::new(&p).switch_on;
+            assert!(contrast(p.switch_thumb, on) >= 3., "{thumb} on {accent}");
+        }
+        // Dim text never gets stronger than the theme's own secondary text.
+        p.text_muted = p.modal_background;
+        assert_eq!(OnScreen::new(&p).text_dim, p.text_muted);
+    }
+
+    #[test]
+    fn terminal_grey_is_readable_and_dimmer_than_text_in_every_theme() {
+        for id in files::builtin_ids() {
+            let p = files::builtin_palette(id);
+            for ground in [p.terminal_background, p.terminal_pane_background.alpha(1.)] {
+                let grey = contrast(p.ansi_bright_black, ground);
+                assert!(grey >= 3., "{id}: {grey:.2}");
+                assert!(grey < contrast(p.terminal_foreground, ground), "{id}");
             }
         }
     }

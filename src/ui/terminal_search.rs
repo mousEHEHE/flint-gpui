@@ -267,7 +267,7 @@ impl TerminalView {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(rems_from_px(11.5))
+                        .text_size(rems_from_px(12.))
                         .text_color(flint_theme::text_dim())
                         .child(self.search_status()),
                 )
@@ -276,6 +276,7 @@ impl TerminalView {
                         .ghost()
                         .icon(IconName::ChevronUp)
                         .small()
+                        .size(rems_from_px(24.))
                         .tooltip(tr("Previous match"))
                         .on_click(cx.listener(|this, _, _window, cx| this.step_search(false, cx))),
                 )
@@ -284,6 +285,7 @@ impl TerminalView {
                         .ghost()
                         .icon(IconName::ChevronDown)
                         .small()
+                        .size(rems_from_px(24.))
                         .tooltip(tr("Next match"))
                         .on_click(cx.listener(|this, _, _window, cx| this.step_search(true, cx))),
                 )
@@ -292,6 +294,7 @@ impl TerminalView {
                         .ghost()
                         .icon(IconName::Close)
                         .small()
+                        .size(rems_from_px(24.))
                         .tooltip(tr("Close"))
                         .on_click(cx.listener(|this, _, window, cx| this.close_search(window, cx))),
                 )

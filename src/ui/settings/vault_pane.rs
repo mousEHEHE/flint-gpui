@@ -20,7 +20,7 @@ use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::VaultState;
 
-use super::backup_form::BackupForm;
+use super::backup_form::{BackupForm, RestoreRequested};
 use super::common::{findable, row};
 use super::teams_pane::{danger_text_button, form_text, labeled};
 use crate::ui::controls::{self, block, group, Choice, OpenDropdown};
@@ -28,6 +28,7 @@ use crate::vault::{NewPasswordSlot, VaultError, VaultManager};
 
 pub enum VaultPaneEvent {
     LockRequested,
+    RestoreRequested,
 }
 
 /// Why the change-password form cannot be sent yet.
@@ -155,6 +156,10 @@ impl VaultPane {
         .detach();
 
         let backup_form = cx.new(|cx| BackupForm::new(vault_state.clone(), window, cx));
+        cx.subscribe(&backup_form, |_, _, _: &RestoreRequested, cx| {
+            cx.emit(VaultPaneEvent::RestoreRequested)
+        })
+        .detach();
         Self {
             vault_state,
             backup_form,
@@ -531,13 +536,7 @@ impl VaultPane {
         }
         let cancel = controls::quiet_button("vault-delete-cancel", tr("Cancel"))
             .disabled(self.is_deleting)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.is_confirming_delete = false;
-                this.delete_error = None;
-                this.delete_password
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                cx.notify();
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.close_delete_form(window, cx)));
         let delete = danger_text_button("vault-delete-confirm", tr("Delete vault"), cx)
             .icon(Icon::empty().path("icons/trash.svg"))
             .loading(self.is_deleting)
@@ -559,7 +558,7 @@ impl VaultPane {
             .child(controls::dialog_footer(cancel, delete))
     }
 
-    fn close_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn clear_password_form(&self, window: &mut Window, cx: &mut Context<Self>) {
         for input in [
             &self.current_password,
             &self.new_password,
@@ -567,9 +566,48 @@ impl VaultPane {
         ] {
             input.update(cx, |state, cx| state.set_value("", window, cx));
         }
+    }
+
+    fn close_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.clear_password_form(window, cx);
         self.is_password_form_open = false;
         self.status = ChangeStatus::Idle;
         cx.notify();
+    }
+
+    fn close_phrase_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_phrase_form_open = false;
+        self.phrase_error = None;
+        self.phrase_password
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    fn close_delete_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_confirming_delete = false;
+        self.delete_error = None;
+        self.delete_password
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// The page is left. A form whose work still runs stays, without what was typed, and says
+    /// how it ended.
+    pub(super) fn close_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if matches!(self.status, ChangeStatus::Working) {
+            self.clear_password_form(window, cx);
+        } else if self.is_password_form_open {
+            self.close_password_form(window, cx);
+        }
+        // These two empty their field when the work starts.
+        if !self.is_making_phrase {
+            self.close_phrase_form(window, cx);
+        }
+        if !self.is_deleting {
+            self.close_delete_form(window, cx);
+        }
+        self.backup_form
+            .update(cx, |form, cx| form.leave(window, cx));
     }
 
     /// `None` means the vault was locked before the change could be saved.
@@ -813,13 +851,7 @@ impl VaultPane {
         }
         let cancel = controls::quiet_button("vault-phrase-cancel", tr("Cancel"))
             .disabled(self.is_making_phrase)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.is_phrase_form_open = false;
-                this.phrase_error = None;
-                this.phrase_password
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                cx.notify();
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.close_phrase_form(window, cx)));
         let make = controls::quiet_button("vault-new-phrase", tr("Make a new recovery phrase"))
             .loading(self.is_making_phrase)
             .disabled(self.is_making_phrase)

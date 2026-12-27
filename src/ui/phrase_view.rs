@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{div, App, ClipboardItem, Context, Entity, FocusHandle, Focusable, Task, Window};
-use gpui_component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_component::{h_flex, v_flex};
 use sha2::{Digest as _, Sha256};
 use zeroize::Zeroizing;
 
@@ -199,8 +199,6 @@ impl Render for PhraseView {
             return div().into_any_element();
         };
 
-        let theme = cx.theme();
-
         let subtitle: &'static str = if is_rotation {
             tr("The old phrase no longer works. This one is shown once.")
         } else {
@@ -208,9 +206,10 @@ impl Render for PhraseView {
         };
 
         let save_message = self.save_result.as_ref().map(|result| match result {
-            Ok(path) => {
-                lock_screen::note(trf!("Saved to {path}", path = path), theme.muted_foreground)
-            }
+            Ok(path) => lock_screen::note(
+                trf!("Saved to {path}", path = path),
+                crate::theme::muted_gray(),
+            ),
             Err(error) => lock_screen::error(error, cx),
         });
 
@@ -226,7 +225,6 @@ impl Render for PhraseView {
                     &words,
                     tr("Save your recovery phrase"),
                     subtitle,
-                    cx,
                 ))
                 .child(
                     h_flex()
@@ -249,7 +247,7 @@ impl Render for PhraseView {
                 .children(save_message)
                 .child(lock_screen::note(
                     tr("Copied words are wiped from the clipboard after a minute. The text file is not encrypted."),
-                    theme.muted_foreground,
+                    crate::theme::muted_gray(),
                 ))
                 .child(
                     lock_screen::primary_button("confirm-phrase")

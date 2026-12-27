@@ -151,7 +151,10 @@ impl SyncPane {
                 }
                 match devices {
                     Ok(devices) => this.devices = Some(devices),
-                    Err(e) => this.device_error = Some(tr_error(&e)),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "the device list did not load");
+                        this.device_error = Some(tr_error(&e));
+                    }
                 }
                 cx.notify();
             })
@@ -167,7 +170,12 @@ impl SyncPane {
             return;
         }
         let password = self.delete_password.read(cx).value().to_string();
-        let (Some(token), false) = (self.session_token(cx), password.is_empty()) else {
+        if password.is_empty() {
+            self.delete_error = Some(tr("Enter your master password.").into());
+            cx.notify();
+            return;
+        }
+        let Some(token) = self.session_token(cx) else {
             return;
         };
         let Some(slot) = self
@@ -205,7 +213,10 @@ impl SyncPane {
                         this.devices = None;
                         this.service.update(cx, |service, cx| service.sign_out(cx));
                     }
-                    Err(e) => this.delete_error = Some(delete_problem(&e)),
+                    Err(e) => {
+                        tracing::warn!(error = %e, "the sync account was not deleted");
+                        this.delete_error = Some(delete_problem(&e));
+                    }
                 }
                 cx.notify();
             })
@@ -214,9 +225,31 @@ impl SyncPane {
         .detach();
     }
 
+    fn close_delete_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.is_confirming_delete = false;
+        self.delete_error = None;
+        self.delete_password
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    /// The page is left. A running deletion emptied its field already and still says how it
+    /// ended; a sign-in goes on in the service and asks for the password again.
+    pub(super) fn close_forms(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        if !self.is_deleting {
+            self.close_delete_form(window, cx);
+        }
+    }
+
     fn submit_password(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let password = self.password.read(cx).value().to_string();
         if password.is_empty() {
+            self.service.update(cx, |service, cx| {
+                service.sign_in_error = Some(tr("Enter your master password.").into());
+                cx.notify();
+            });
             return;
         }
         self.password
@@ -399,13 +432,7 @@ impl SyncPane {
     fn render_delete(&self, cx: &mut Context<Self>) -> gpui::Div {
         let cancel = controls::quiet_button("account-delete-cancel", tr("Cancel"))
             .disabled(self.is_deleting)
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.is_confirming_delete = false;
-                this.delete_error = None;
-                this.delete_password
-                    .update(cx, |state, cx| state.set_value("", window, cx));
-                cx.notify();
-            }));
+            .on_click(cx.listener(|this, _, window, cx| this.close_delete_form(window, cx)));
         let delete = danger_text_button("account-delete-confirm", tr("Delete account"), cx)
             .icon(Icon::empty().path("icons/trash.svg"))
             .loading(self.is_deleting)

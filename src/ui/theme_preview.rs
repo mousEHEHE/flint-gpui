@@ -235,7 +235,7 @@ fn card(theme: &ThemePreview, picture_width: f32, is_current: bool) -> Stateful<
                     .group_hover(id.clone(), |s| s.border_color(crate::theme::float_border()))
             }
         })
-        // A cell of a grid may be narrower than the picture.
+        // Rounding may leave the card a pixel narrower than the picture and its rings.
         .max_w_full()
         .child(miniature(theme, picture_width).max_w_full());
     v_flex()
@@ -248,6 +248,8 @@ fn card(theme: &ThemePreview, picture_width: f32, is_current: bool) -> Stateful<
             window.prevent_default()
         })
         .flex_none()
+        // The same for every card, however long the theme's name is.
+        .w(rems_from_px(picture_width + 2. * CARD_EDGE))
         .items_center()
         .gap(rems_from_px(5.))
         .p(rems_from_px(1.))
@@ -265,7 +267,7 @@ fn card(theme: &ThemePreview, picture_width: f32, is_current: bool) -> Stateful<
         })
         .hover(|s| s.text_color(crate::theme::text()))
         .child(frame)
-        .child(theme.name.clone())
+        .child(div().max_w_full().truncate().child(theme.name.clone()))
 }
 
 /// The width a first-run grid of `columns` takes.

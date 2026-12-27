@@ -500,7 +500,7 @@ fn theme_cards(
         .pt(rems_from_px(4.))
         .pb(rems_from_px(12.))
         .children(label)
-        .child(grid.grid().grid_cols(SHOWN_THEMES as u16))
+        .child(grid)
 }
 
 /// A slider and its value. The library's slider takes no keys, so left and right move it here.

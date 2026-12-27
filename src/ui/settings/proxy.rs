@@ -1,25 +1,24 @@
 use gpui::prelude::*;
-use gpui::{div, px, App, Context, SharedString, Window};
-use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    dialog::{DialogAction, DialogFooter, DialogHeader, DialogTitle},
-    h_flex, v_flex, Icon, IconName, WindowExt as _,
-};
+use gpui::{App, Context, SharedString, Window};
+use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName};
 use uuid::Uuid;
 
 use crate::core_errors::tr_error;
 use crate::i18n::tr;
 use crate::trf;
-use crate::ui::dialog_chrome;
-use crate::ui::{rems_from_px, scaled_px};
+use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::rems_from_px;
 use crate::vault::{
-    ProxyAuth, ProxyChoice, ProxyDefSummary, ProxyKind, ProxyMode, ProxyRouting, ServerEntrySummary,
+    ProxyAuth, ProxyChoice, ProxyDefSummary, ProxyKind, ProxyMode, ProxyRouting,
+    ServerEntrySummary, VaultError, VaultManager,
 };
 
 use super::common::{back_button, field_label, list_title, row};
 use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView};
-use crate::ui::controls::{self, group, page_title, Choice, TabStop};
+use crate::ui::controls::{self, group, page_title, Choice};
+use crate::ui::server_form::proxy_choices;
+use crate::ui::servers_view::{host_name, natural_key};
 
 /// Whether the proxy editor is creating a new profile or editing an existing one.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -41,6 +40,47 @@ pub(crate) fn rule_proxy<'a>(
     };
     let default = routing.default_proxy.filter(|_| applies)?;
     proxies.iter().find(|proxy| proxy.id == default)
+}
+
+/// What a host's menu shows. Older versions and the phone list hosts in `server_set`, which
+/// turns the rule around for them.
+fn shown_choice(host: Uuid, choice: ProxyChoice, routing: &ProxyRouting) -> ProxyChoice {
+    if choice != ProxyChoice::Default || !routing.server_set.contains(&host) {
+        return choice;
+    }
+    match (routing.mode, routing.default_proxy) {
+        (ProxyMode::OnlySelected, Some(proxy)) => ProxyChoice::Use(proxy),
+        _ => ProxyChoice::Direct,
+    }
+}
+
+/// The listed hosts keep their route: each list is the other mode's default.
+fn set_mode(routing: &mut ProxyRouting, mode: ProxyMode) {
+    if routing.mode != mode {
+        routing.mode = mode;
+        routing.server_set.clear();
+    }
+}
+
+/// Stores the choice and takes the host off the old list. The order matters if the second save
+/// fails: a host must not go direct when a proxy was picked.
+fn save_choice(vm: &mut VaultManager, host: Uuid, choice: ProxyChoice) -> Result<(), VaultError> {
+    if choice != ProxyChoice::Default {
+        vm.set_entry_proxy_choice(host, choice)?;
+    }
+    if vm.proxy_routing().server_set.contains(&host) {
+        let mut routing = vm.proxy_routing().clone();
+        routing.server_set.retain(|listed| *listed != host);
+        vm.set_proxy_routing(routing)?;
+    }
+    vm.set_entry_proxy_choice(host, choice)
+}
+
+/// Stands in the menu for a proxy that is gone; the connection is direct.
+fn missing_choice(proxy: Option<Uuid>, proxies: &[ProxyDefSummary]) -> Option<Choice> {
+    let id = proxy?;
+    let is_known = proxies.iter().any(|proxy| proxy.id == id);
+    (!is_known).then(|| Choice::new(tr("(missing proxy)"), true, |_, _| {}))
 }
 
 impl SettingsView {
@@ -179,84 +219,37 @@ impl SettingsView {
             name = name
         );
         let msg = format!("{question} {}", tr(KEPT_NOTE));
-        let weak = cx.weak_entity();
-        window.open_dialog(cx, move |dialog, _, cx| {
-            let (w2, m2) = (weak.clone(), msg.clone());
-            dialog_chrome(dialog).w(scaled_px(px(380.), cx)).child(
-                v_flex()
-                    .p(rems_from_px(12.))
-                    .gap(rems_from_px(8.))
-                    .child(DialogHeader::new().child(DialogTitle::new().child(tr("Delete proxy"))))
-                    .child(div().text_sm().child(m2))
-                    .child(
-                        DialogFooter::new().child(
-                            DialogAction::new().child(
-                                h_flex()
-                                    .gap_2()
-                                    .child(
-                                        Button::new("proxy-del-cancel")
-                                            .ghost()
-                                            .child(tr("Cancel"))
-                                            .on_click(|_, window, cx| window.close_dialog(cx)),
-                                    )
-                                    .child(
-                                        Button::new("proxy-del-confirm")
-                                            .danger()
-                                            .child(tr("Delete"))
-                                            .on_click(move |_, window, cx| {
-                                                w2.update(cx, |this, cx| {
-                                                    let result =
-                                                        this.vault_state.update(cx, |vs, _| {
-                                                            vs.manager_mut()
-                                                                .map(|vm| vm.delete_proxy(id))
-                                                        });
-                                                    if let Some(Err(e)) = result {
-                                                        tracing::error!(
-                                                            ?e,
-                                                            "failed to delete proxy"
-                                                        );
-                                                    }
-                                                    cx.notify();
-                                                })
-                                                .ok();
-                                                window.close_dialog(cx);
-                                            }),
-                                    ),
-                            ),
-                        ),
-                    ),
-            )
+        let question = Question {
+            title: tr("Delete proxy").into(),
+            message: msg.into(),
+            preview: None,
+            confirm_label: tr("Delete").into(),
+            is_danger: true,
+        };
+        let this = cx.weak_entity();
+        confirm_dialog::ask(question, window, cx, move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.proxy_error = this.change_vault("delete proxy", |vm| vm.delete_proxy(id), cx);
+                cx.notify();
+            })
+            .ok();
         });
     }
 
     /// Read the current routing, apply `f`, and persist it.
     fn update_routing(&mut self, f: impl FnOnce(&mut ProxyRouting), cx: &mut Context<Self>) {
-        let Some(mut routing) = self
-            .vault_state
-            .read(cx)
-            .manager()
-            .map(|vm| vm.proxy_routing().clone())
-        else {
-            return;
+        let change = |vm: &mut VaultManager| {
+            let mut routing = vm.proxy_routing().clone();
+            f(&mut routing);
+            vm.set_proxy_routing(routing)
         };
-        f(&mut routing);
-        let result = self.vault_state.update(cx, |vs, _| {
-            vs.manager_mut().map(|vm| vm.set_proxy_routing(routing))
-        });
-        if let Some(Err(e)) = result {
-            tracing::error!(?e, "failed to save proxy routing");
-        }
+        self.proxy_error = self.change_vault("save proxy routing", change, cx);
         cx.notify();
     }
 
     fn set_server_proxy_choice(&mut self, id: Uuid, choice: ProxyChoice, cx: &mut Context<Self>) {
-        let result = self.vault_state.update(cx, |vs, _| {
-            vs.manager_mut()
-                .map(|vm| vm.set_entry_proxy_choice(id, choice))
-        });
-        if let Some(Err(e)) = result {
-            tracing::error!(?e, ?id, "failed to save the proxy choice of a host");
-        }
+        let change = |vm: &mut VaultManager| save_choice(vm, id, choice);
+        self.proxy_error = self.change_vault("save the proxy of a host", change, cx);
         cx.notify();
     }
 
@@ -272,7 +265,7 @@ impl SettingsView {
                 None => (Vec::new(), ProxyRouting::default(), Vec::new()),
             }
         };
-        servers.sort_by_key(|a| a.label.to_lowercase());
+        servers.sort_by_cached_key(|server| natural_key(&host_name(server)));
 
         let header = controls::title_row(list_title(tr("Proxies"), proxies.len())).child(
             controls::primary_button("add-proxy-btn", tr("Add proxy"))
@@ -292,6 +285,11 @@ impl SettingsView {
             group("", rows).into_any_element()
         };
 
+        let error = self
+            .proxy_error
+            .clone()
+            .map(|error| controls::error_text(error, cx).mt(rems_from_px(12.)));
+
         // Routing controls only make sense once a proxy exists.
         let routing_section = (!proxies.is_empty())
             .then(|| self.render_proxy_routing(&proxies, &routing, &servers, cx));
@@ -299,7 +297,10 @@ impl SettingsView {
         controls::page(
             "proxy-page",
             header,
-            v_flex().child(profile_rows).children(routing_section),
+            v_flex()
+                .children(error)
+                .child(profile_rows)
+                .children(routing_section),
         )
         .track_scroll(&self.page_scroll)
     }
@@ -362,19 +363,22 @@ impl SettingsView {
                 self.routing_setter(move |r| r.default_proxy = Some(pid), cx),
             )
         }))
+        .chain(missing_choice(routing.default_proxy, proxies))
         .collect();
 
         let view = cx.entity().downgrade();
         let mode_control = controls::segmented(
             "proxy-mode",
             vec![
-                (ProxyMode::AllExcept, tr("All hosts except selected").into()),
-                (ProxyMode::OnlySelected, tr("Selected hosts only").into()),
+                (ProxyMode::AllExcept, tr("Default proxy").into()),
+                (ProxyMode::OnlySelected, tr("Direct").into()),
             ],
             Some(routing.mode),
             move |mode, _, cx| {
-                view.update(cx, |this, cx| this.update_routing(|r| r.mode = mode, cx))
-                    .ok();
+                view.update(cx, |this, cx| {
+                    this.update_routing(|r| set_mode(r, mode), cx)
+                })
+                .ok();
             },
         );
 
@@ -401,7 +405,8 @@ impl SettingsView {
                         self.dropdown("proxy-default", default_choices, cx),
                     )
                     .into_any_element(),
-                    row(tr("Use the default proxy for"), None, mode_control).into_any_element(),
+                    row(tr("Hosts without their own choice"), None, mode_control)
+                        .into_any_element(),
                 ],
             ))
             .child(group(
@@ -420,83 +425,55 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let id = server.id;
-        let choice = server.proxy;
-        let in_set = routing.server_set.contains(&id);
-        let is_rule = choice == ProxyChoice::Default;
-
-        // Effective proxy after the override + global rule.
-        let effective: Option<&ProxyDefSummary> = match choice {
-            ProxyChoice::Direct => None,
-            ProxyChoice::Use(pid) => proxies.iter().find(|p| p.id == pid),
-            ProxyChoice::Default => rule_proxy(id, routing, proxies),
+        let shown = shown_choice(id, server.proxy, routing);
+        let by_rule = rule_proxy(Uuid::nil(), routing, proxies);
+        let missing = match shown {
+            ProxyChoice::Use(proxy) => missing_choice(Some(proxy), proxies),
+            _ => None,
         };
-        let badge_text = match effective {
-            Some(p) => trf!("via {name}", name = p.name),
-            None => tr("direct").to_string(),
-        };
-
-        // The checkbox only matters while the row follows the rule: an
-        // override wins over it.
-        let checkbox = controls::checkbox(("srv-chk", ix), in_set, !is_rule)
-            .when(is_rule, TabStop::tab_stop_ring)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !is_rule {
-                    return;
-                }
-                this.update_routing(
-                    move |r| {
-                        if let Some(pos) = r.server_set.iter().position(|x| *x == id) {
-                            r.server_set.remove(pos);
-                        } else {
-                            r.server_set.push(id);
-                        }
-                    },
-                    cx,
-                )
-            }));
-
-        let override_choices = [
-            (tr("Rule"), ProxyChoice::Default),
-            (tr("Direct"), ProxyChoice::Direct),
-        ]
-        .into_iter()
-        .map(|(label, value)| (SharedString::from(label), value))
-        .chain(
-            proxies
-                .iter()
-                .map(|p| (p.name.clone().into(), ProxyChoice::Use(p.id))),
-        )
-        .map(|(label, value)| {
-            let view = cx.entity().downgrade();
-            Choice::new(label, choice == value, move |_, cx| {
-                view.update(cx, |this, cx| this.set_server_proxy_choice(id, value, cx))
-                    .ok();
+        let is_missing = missing.is_some();
+        let choices = proxy_choices(by_rule, proxies)
+            .into_iter()
+            .map(|(value, label)| {
+                let view = cx.entity().downgrade();
+                Choice::new(label, value == shown, move |_, cx| {
+                    view.update(cx, |this, cx| this.set_server_proxy_choice(id, value, cx))
+                        .ok();
+                })
             })
-        })
-        .collect();
+            .chain(missing)
+            .collect();
 
-        // A host without a name goes by its address.
-        let name = if server.label.is_empty() {
-            server.host.clone()
-        } else {
-            server.label.clone()
-        };
         controls::list_row(("srv-row", ix), false)
-            .child(checkbox)
-            .child(controls::list_name(name))
+            .child(controls::list_name(host_name(server)))
             .child(controls::list_mono(format!(
                 "{}@{}",
                 server.username, server.host
             )))
-            .when(is_rule, |el| el.child(controls::list_meta(badge_text)))
+            .children(self.other_way(id, cx).map(controls::list_meta))
+            .when(is_missing, |el| {
+                el.child(controls::list_meta(tr("direct")).text_color(cx.theme().danger))
+            })
             .child(
                 // As wide as most names, so that the texts before it stand in a column.
                 h_flex()
                     .flex_none()
                     .min_w(rems_from_px(110.))
                     .justify_end()
-                    .child(self.dropdown(format!("proxy-override-{id}"), override_choices, cx)),
+                    .child(self.dropdown(format!("proxy-override-{id}"), choices, cx)),
             )
+    }
+
+    /// What a connection to the host uses instead of the proxy in its row.
+    fn other_way(&self, host: Uuid, cx: &App) -> Option<String> {
+        let vault = self.vault_state.read(cx).manager()?;
+        let entry = vault.get_entry(host).ok()?;
+        if let Some(jump) = entry.jump_host {
+            let jump = vault.get_entry(jump).ok()?;
+            return Some(trf!("Through {name}", name = host_name(&(&jump).into())));
+        }
+        let command = entry.proxy_command.unwrap_or_default();
+        (!command.trim().is_empty()).then(|| "ProxyCommand".to_string())
     }
 
     /// A dropdown action that changes the proxy routing.
@@ -527,28 +504,33 @@ impl SettingsView {
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label(tr("Name"), cx))
+                    .child(field_label(tr("Name")))
                     .child(controls::text_field(&self.proxy_name)),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label(tr("Type"), cx))
-                    .child(h_flex().child(controls::segmented(
-                        "proxy-kind",
-                        vec![
-                            (ProxyKind::Socks5, "SOCKS5".into()),
-                            (ProxyKind::Http, "HTTP".into()),
-                        ],
-                        Some(self.proxy_kind),
-                        move |kind, _, cx| {
-                            view.update(cx, |this, cx| {
-                                this.proxy_kind = kind;
-                                cx.notify();
-                            })
-                            .ok();
-                        },
-                    ))),
+                    .child(field_label(tr("Type")))
+                    .child(
+                        h_flex().child(
+                            controls::segmented(
+                                "proxy-kind",
+                                vec![
+                                    (ProxyKind::Socks5, "SOCKS5".into()),
+                                    (ProxyKind::Http, "HTTP".into()),
+                                ],
+                                Some(self.proxy_kind),
+                                move |kind, _, cx| {
+                                    view.update(cx, |this, cx| {
+                                        this.proxy_kind = kind;
+                                        cx.notify();
+                                    })
+                                    .ok();
+                                },
+                            )
+                            .h(controls::field_height()),
+                        ),
+                    ),
             )
             .child(
                 h_flex()
@@ -557,27 +539,27 @@ impl SettingsView {
                         v_flex()
                             .flex_1()
                             .gap(rems_from_px(6.))
-                            .child(field_label(tr("Host"), cx))
+                            .child(field_label(tr("Host")))
                             .child(controls::text_field(&self.proxy_host)),
                     )
                     .child(
                         v_flex()
                             .w(rems_from_px(110.))
                             .gap(rems_from_px(6.))
-                            .child(field_label(tr("Port"), cx))
+                            .child(field_label(tr("Port")))
                             .child(controls::text_field(&self.proxy_port)),
                     ),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label(tr("Username (optional)"), cx))
+                    .child(field_label(tr("Username (optional)")))
                     .child(controls::text_field(&self.proxy_user)),
             )
             .child(
                 v_flex()
                     .gap(rems_from_px(6.))
-                    .child(field_label(tr("Password (optional)"), cx))
+                    .child(field_label(tr("Password (optional)")))
                     .child(controls::text_field(&self.proxy_pass).mask_toggle()),
             )
             .children(
@@ -613,5 +595,81 @@ impl SettingsView {
                 .child(group("", vec![controls::block(fields).into_any_element()]))
                 .child(footer.mt(rems_from_px(16.))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vault::format::KdfParams;
+    use crate::vault::AuthMethod;
+    use secrecy::SecretString;
+
+    /// A vault with a proxy "Office" by default and a host with `choice`.
+    fn vault_with(
+        choice: ProxyChoice,
+        mode: ProxyMode,
+        is_listed: bool,
+    ) -> (tempfile::TempDir, VaultManager, Uuid) {
+        let dir = tempfile::tempdir().unwrap();
+        let password = SecretString::new("pw".into());
+        let kdf = KdfParams {
+            m_cost: 256,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let (mut vm, _) =
+            VaultManager::create_with_params(&dir.path().join("v"), &password, kdf).unwrap();
+        let office = vm.add_proxy("Office".into(), ProxyKind::Socks5, "p".into(), 1080, None);
+        let mut entry = crate::ui::host_sharing::tests::entry(AuthMethod::Agent);
+        entry.proxy = choice;
+        let host = entry.id;
+        vm.add_entry(entry).unwrap();
+        vm.set_proxy_routing(ProxyRouting {
+            default_proxy: Some(office.unwrap()),
+            mode,
+            server_set: is_listed.then_some(host).into_iter().collect(),
+        })
+        .unwrap();
+        (dir, vm, host)
+    }
+
+    fn route(vm: &VaultManager, host: Uuid) -> Option<String> {
+        vm.resolve_proxy_for(host).map(|proxy| proxy.name.clone())
+    }
+
+    #[test]
+    fn switching_the_rule_keeps_the_route_of_listed_hosts() {
+        use ProxyMode::{AllExcept, OnlySelected};
+        for (from, to, expected) in [
+            (AllExcept, OnlySelected, None),
+            (OnlySelected, AllExcept, Some("Office")),
+            // The segment that is on already changes nothing.
+            (AllExcept, AllExcept, None),
+        ] {
+            let (_dir, mut vm, host) = vault_with(ProxyChoice::Default, from, true);
+            assert_eq!(route(&vm, host).as_deref(), expected);
+            let mut routing = vm.proxy_routing().clone();
+            set_mode(&mut routing, to);
+            vm.set_proxy_routing(routing).unwrap();
+            assert_eq!(route(&vm, host).as_deref(), expected);
+        }
+    }
+
+    #[test]
+    fn a_menu_shows_and_stores_the_route_the_host_gets() {
+        for mode in [ProxyMode::AllExcept, ProxyMode::OnlySelected] {
+            let (_dir, mut vm, host) = vault_with(ProxyChoice::Default, mode, true);
+            let shown = shown_choice(host, ProxyChoice::Default, vm.proxy_routing());
+            let before = route(&vm, host);
+            assert_eq!(shown == ProxyChoice::Direct, before.is_none());
+            // Picking what is shown keeps the route and leaves the old list.
+            save_choice(&mut vm, host, shown).unwrap();
+            assert_eq!(route(&vm, host), before);
+            assert!(vm.proxy_routing().server_set.is_empty());
+
+            save_choice(&mut vm, host, ProxyChoice::Default).unwrap();
+            assert_eq!(route(&vm, host).is_some(), mode == ProxyMode::AllExcept);
+        }
     }
 }
