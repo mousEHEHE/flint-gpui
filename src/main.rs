@@ -50,8 +50,8 @@ mod version;
 mod window_placement;
 
 use flint_core::{
-    account, connection, local_shell, root_sftp, shell, ssh, ssh_target, terminal_folder, tmux,
-    totp, transfer_resume, vault,
+    account, connection, local_shell, root_sftp, shell, ssh, ssh_target, terminal_folder,
+    text_encoding, tmux, totp, transfer_resume, vault,
 };
 use preferences::{Preferences, ThemePreference};
 use ui::root_view::RootView;

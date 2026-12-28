@@ -15,6 +15,7 @@ use crate::ssh::{
     SshConnection, SshConnectionEvent, SshRoute, TransferOutcome,
 };
 use crate::terminal_folder::ShellFolder;
+use crate::text_encoding::TextEncoding;
 use crate::theme as flint_theme;
 use crate::tmux::{session_name, TmuxPane};
 use crate::ui::controls::{self, TrPlaceholder as _};
@@ -1386,6 +1387,7 @@ impl ServerSession {
                 totp: None,
                 forward_agent: false,
                 is_legacy: false,
+                text_encoding: None,
             },
             proxy: None,
         };
@@ -2140,11 +2142,16 @@ impl ServerSession {
     }
 
     /// The host may be the target, a jump host or the server in the left pane.
-    pub(crate) fn set_legacy(&self, entry_id: &str, is_legacy: bool) {
+    pub(crate) fn set_old_server_options(
+        &self,
+        entry_id: &str,
+        is_legacy: bool,
+        encoding: Option<TextEncoding>,
+    ) {
         let peer_route = self.peer.as_ref().map(|peer| &peer.route);
         for route in std::iter::once(&self.route).chain(peer_route) {
             let mut route = route.lock().expect("route mutex");
-            set_hop_legacy(&mut route, entry_id, is_legacy);
+            set_hop_old_server_options(&mut route, entry_id, is_legacy, encoding);
         }
     }
 
@@ -3414,10 +3421,17 @@ pub(crate) fn set_hop_password(
     true
 }
 
-/// `is_legacy` of a host that was edited, for the next connect over this route.
-fn set_hop_legacy(route: &mut SshRoute, entry_id: &str, is_legacy: bool) {
+/// `is_legacy` and the text encoding of a host that was edited, for the next connect over this
+/// route.
+fn set_hop_old_server_options(
+    route: &mut SshRoute,
+    entry_id: &str,
+    is_legacy: bool,
+    encoding: Option<TextEncoding>,
+) {
     for hop in route.hops_mut().filter(|hop| hop.entry_id == entry_id) {
         hop.is_legacy = is_legacy;
+        hop.text_encoding = encoding;
     }
 }
 
@@ -3794,6 +3808,7 @@ impl Render for ServerSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_encoding::find_encoding;
 
     #[test]
     fn the_terminal_folder_is_a_path_or_a_reason() {
@@ -3875,6 +3890,7 @@ mod tests {
             totp: None,
             forward_agent: false,
             is_legacy: false,
+            text_encoding: None,
             entry_id: entry_id.to_string(),
             label: entry_id.to_string(),
             host: format!("{entry_id}.internal"),
@@ -4233,14 +4249,18 @@ mod tests {
             target: hop("web"),
             proxy: None,
         };
-        let marked =
-            |route: &SshRoute| -> Vec<bool> { route.hops().map(|hop| hop.is_legacy).collect() };
-        set_hop_legacy(&mut route, "gate", true);
-        assert_eq!(marked(&route), [true, false, false]);
-        set_hop_legacy(&mut route, "web", true);
-        set_hop_legacy(&mut route, "gate", false);
-        set_hop_legacy(&mut route, "other", true);
-        assert_eq!(marked(&route), [false, false, true]);
+        let koi8 = find_encoding(Some("KOI8-R"));
+        assert!(koi8.is_some());
+        let mut set = |entry_id, is_legacy, encoding| -> Vec<_> {
+            set_hop_old_server_options(&mut route, entry_id, is_legacy, encoding);
+            let hops = route.hops();
+            hops.map(|hop| (hop.is_legacy, hop.text_encoding)).collect()
+        };
+        let unset = (false, None);
+        assert_eq!(set("gate", true, None), [(true, None), unset, unset]);
+        set("web", true, koi8);
+        set("gate", false, None);
+        assert_eq!(set("other", true, koi8), [unset, unset, (true, koi8)]);
     }
 
     #[test]

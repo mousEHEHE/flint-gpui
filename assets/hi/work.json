@@ -834,6 +834,7 @@
   "sftp channel closed": "SFTP चैनल बंद हो गया",
   "sftp reply dropped": "SFTP का जवाब खो गया",
   "sftp-server ended": "sftp-server बंद हो गया",
+  "the server has no SFTP": "सर्वर पर SFTP नहीं है",
   "ss, netstat and lsof are missing or do not work here.": "ss, netstat और lsof यहाँ मौजूद नहीं हैं या काम नहीं करते।",
   "stopped": "रुका हुआ",
   "sudo ended without a word": "sudo बिना कुछ बताए बंद हो गया",

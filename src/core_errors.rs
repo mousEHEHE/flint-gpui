@@ -95,6 +95,7 @@ const _: &[&str] = &[
     key!("sudo ended without a word"),
     key!("unexpected output"),
     key!("the connection to the source server was lost"),
+    key!("the server has no SFTP"),
     key!("the server refused to listen: check AllowTcpForwarding, and GatewayPorts for a non-loopback address, in its sshd_config"),
     key!("invalid master password"),
     key!("invalid recovery phrase"),

@@ -771,6 +771,7 @@
   "sftp channel closed": "SFTPチャネルが閉じられました",
   "sftp reply dropped": "SFTPの応答が失われました",
   "sftp-server ended": "sftp-serverが終了しました",
+  "the server has no SFTP": "サーバーにSFTPがありません",
   "ss, netstat and lsof are missing or do not work here.": "ss、netstat、lsofがないか、ここでは動作しません。",
   "stopped": "停止",
   "sudo ended without a word": "sudoが何も出力せずに終了しました",

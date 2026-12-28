@@ -28,6 +28,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Jump hosts, SOCKS5 and HTTP proxy, and `ProxyCommand` (also read from `~/.ssh/config`).
 - Agent forwarding, turned on per host.
 - Old routers and servers that only know SHA-1 key exchange and CBC ciphers, turned on per host.
+- Terminal text in KOI8-R, Windows-1251, GBK and other old encodings, chosen per host.
 - New ed25519 keys made in the app, in the same format `ssh-keygen` writes.
 - Add a key to a host's `authorized_keys` from Settings, over the sign-in the host already has.
 - Port forwarding: local, remote and dynamic.
@@ -45,6 +46,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Two-panel file manager, local and remote, or two servers. Drag and drop works.
 - Pause and resume an upload or download, also after a lost connection or a restart of the app.
 - Files as root over `sudo`, when the host has `sftp-server`.
+- The file manager also works on servers without SFTP, such as OpenWrt routers, through their shell.
 - Go to the terminal's folder in the file pane, when the shell tells it (OSC 7 or the window title).
 - Open a remote file in your local editor, it uploads back when you save (macOS and Windows).
 - A color for a host, so you see which one is production.

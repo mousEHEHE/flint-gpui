@@ -771,6 +771,7 @@
   "sftp channel closed": "SFTP 채널이 닫힘",
   "sftp reply dropped": "SFTP 응답이 유실됨",
   "sftp-server ended": "sftp-server가 종료됨",
+  "the server has no SFTP": "서버에 SFTP가 없음",
   "ss, netstat and lsof are missing or do not work here.": "이 호스트에는 ss, netstat, lsof가 없거나 작동하지 않습니다.",
   "stopped": "중지됨",
   "sudo ended without a word": "sudo가 아무 메시지 없이 종료됨",

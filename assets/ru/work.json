@@ -855,6 +855,7 @@
   "sftp channel closed": "канал SFTP закрыт",
   "sftp reply dropped": "ответ SFTP потерян",
   "sftp-server ended": "sftp-server завершился",
+  "the server has no SFTP": "на сервере нет SFTP",
   "ss, netstat and lsof are missing or do not work here.": "Команд ss, netstat и lsof здесь нет, или они не работают.",
   "stopped": "остановлен",
   "sudo ended without a word": "sudo завершился без объяснений",

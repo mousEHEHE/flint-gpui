@@ -31,6 +31,7 @@ use crate::ui::rems_from_px;
 
 use crate::connection::{is_loopback_bind, ForwardKind};
 use crate::ssh_target::{find_saved_jump_host, parse_host_field, web_link_host, SshTarget};
+use crate::text_encoding::{TextEncoding, TEXT_ENCODINGS};
 use crate::totp::TotpSecret;
 use crate::ui::VaultState;
 use crate::vault::{
@@ -101,6 +102,7 @@ struct FormValues {
     forward_agent: bool,
     is_tmux: bool,
     is_legacy: bool,
+    text_encoding: Option<String>,
     color: Option<u8>,
     proxy: ProxyChoice,
     tag_names: Vec<String>,
@@ -149,6 +151,7 @@ pub struct ServerFormView {
     forward_agent: bool,
     is_tmux: bool,
     is_legacy: bool,
+    text_encoding: Option<String>,
     /// Kept as it is when a newer build chose one this build does not know.
     color: Option<u8>,
     proxy: ProxyChoice,
@@ -500,6 +503,7 @@ impl ServerFormView {
             forward_agent: prefill.as_ref().is_some_and(|e| e.forward_agent),
             is_tmux: prefill.as_ref().is_some_and(|e| e.is_tmux),
             is_legacy: prefill.as_ref().is_some_and(|e| e.is_legacy),
+            text_encoding: prefill.as_ref().and_then(|e| e.text_encoding.clone()),
             color: prefill.as_ref().and_then(|e| e.color),
             proxy: prefill.as_ref().map(|e| e.proxy).unwrap_or_default(),
             proxy_command_input,
@@ -510,6 +514,7 @@ impl ServerFormView {
                     || e.forward_agent
                     || e.is_tmux
                     || e.is_legacy
+                    || e.text_encoding.is_some()
                     || e.proxy != ProxyChoice::Default
                     || e.proxy_command.is_some()
             }),
@@ -607,6 +612,7 @@ impl ServerFormView {
             forward_agent: self.forward_agent,
             is_tmux: self.is_tmux,
             is_legacy: self.is_legacy,
+            text_encoding: self.text_encoding.clone(),
             color: self.color,
             proxy: self.proxy,
             tag_names: self.tag_names.clone(),
@@ -1114,6 +1120,7 @@ impl ServerFormView {
                 is_tmux: self.is_tmux,
                 had_extras: false,
                 is_legacy: self.is_legacy,
+                text_encoding: self.text_encoding.clone(),
                 had_legacy: false,
                 created_at: now,
                 updated_at: now,
@@ -1146,6 +1153,7 @@ impl ServerFormView {
                 is_tmux: self.is_tmux,
                 had_extras: false,
                 is_legacy: self.is_legacy,
+                text_encoding: self.text_encoding.clone(),
                 had_legacy: false,
                 created_at: *created_at,
                 updated_at: now,
@@ -1843,6 +1851,7 @@ impl Render for ServerFormView {
                         .child(self.render_tmux(cx))
                         .when(self.is_old_encryption_shown(cx), |el| {
                             el.child(self.render_old_encryption(cx))
+                                .child(self.render_text_encoding(cx))
                         })
                         .child(self.render_forwards_section(cx)),
                 )
@@ -2091,6 +2100,7 @@ impl ServerFormView {
             .chain(proxy_command.map(str::to_string))
             .chain(self.is_tmux.then(|| tr("Opens in tmux").to_string()))
             .chain(self.is_legacy.then(|| tr("Old encryption").to_string()))
+            .chain(self.text_encoding.as_deref().map(encoding_label))
             .collect()
     }
 
@@ -2225,8 +2235,12 @@ impl ServerFormView {
     }
 
     fn is_old_encryption_shown(&self, cx: &App) -> bool {
-        let was_legacy = self.initial.as_ref().is_some_and(|form| form.is_legacy);
-        offers_old_encryption(cx.global::<Preferences>(), was_legacy || self.is_legacy)
+        let had_it = self
+            .initial
+            .as_ref()
+            .is_some_and(|form| form.is_legacy || form.text_encoding.is_some());
+        let has_it = had_it || self.is_legacy || self.text_encoding.is_some();
+        offers_old_encryption(cx.global::<Preferences>(), has_it)
     }
 
     fn render_old_encryption(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2248,6 +2262,40 @@ impl ServerFormView {
                     .child(tr(
                         "For old routers and switches that know nothing newer. Weak: someone on \
                          the network could read the session.",
+                    )),
+            )
+    }
+
+    fn render_text_encoding(&self, cx: &Context<Self>) -> impl IntoElement {
+        let (label, label_color) = match &self.text_encoding {
+            None => ("UTF-8".to_string(), crate::theme::muted_gray()),
+            Some(name) => (encoding_label(name), cx.theme().foreground),
+        };
+        let encodings = TEXT_ENCODINGS
+            .iter()
+            .map(|(encoding, label)| (Some(*encoding), label.to_string()));
+        let choices = std::iter::once((None, "UTF-8".to_string()))
+            .chain(encodings)
+            .collect();
+        v_flex()
+            .gap(rems_from_px(6.))
+            .child(field_label(tr("Text encoding")))
+            .child(self.dropdown(
+                "encoding-dropdown",
+                label,
+                label_color,
+                choices,
+                |this, encoding: Option<TextEncoding>| {
+                    this.text_encoding = encoding.map(|encoding| encoding.name().to_string())
+                },
+                cx,
+            ))
+            .child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(crate::theme::muted_gray())
+                    .child(tr(
+                        "For old servers whose terminal does not use UTF-8. Not used in tmux.",
                     )),
             )
     }
@@ -3538,6 +3586,15 @@ fn suggestion_popup(list: gpui::Div) -> impl IntoElement {
         .child(deferred(list.occlude()).with_priority(DROPDOWN_PRIORITY))
 }
 
+/// A name from a newer version shows as it is.
+fn encoding_label(name: &str) -> String {
+    TEXT_ENCODINGS
+        .iter()
+        .find(|(encoding, _)| encoding.name() == name)
+        .map_or(name, |(_, label)| label)
+        .to_string()
+}
+
 /// A host that has it must show it, also to someone who hid the choice.
 fn offers_old_encryption(preferences: &Preferences, has_it: bool) -> bool {
     preferences.is_old_servers_shown || has_it
@@ -3573,6 +3630,12 @@ mod tests {
     }
 
     #[test]
+    fn an_encoding_shows_by_its_known_name_and_a_newer_one_as_stored() {
+        assert_eq!(encoding_label("IBM866"), "CP866");
+        assert_eq!(encoding_label("KOI9-X"), "KOI9-X");
+    }
+
+    #[test]
     fn a_changed_field_makes_the_form_differ_from_how_it_opened() {
         let values = || FormValues {
             texts: vec![Zeroizing::new("web-1".to_string())],
@@ -3583,6 +3646,7 @@ mod tests {
             forward_agent: false,
             is_tmux: false,
             is_legacy: false,
+            text_encoding: None,
             color: None,
             proxy: ProxyChoice::Default,
             tag_names: Vec::new(),
@@ -3614,6 +3678,11 @@ mod tests {
             ..values()
         };
         assert!(old_server != values());
+        let encoded = FormValues {
+            text_encoding: Some("KOI8-R".into()),
+            ..values()
+        };
+        assert!(encoded != values());
         let mut rule = forward(ForwardKind::Local, "127.0.0.1", 8080);
         let before = FormValues {
             forwards: format!("{:?}", [&rule]),

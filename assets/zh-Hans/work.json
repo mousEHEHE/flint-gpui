@@ -771,6 +771,7 @@
   "sftp channel closed": "SFTP 通道已关闭",
   "sftp reply dropped": "SFTP 响应丢失",
   "sftp-server ended": "sftp-server 已退出",
+  "the server has no SFTP": "服务器没有 SFTP",
   "ss, netstat and lsof are missing or do not work here.": "ss、netstat 和 lsof 在此缺失或无法运行。",
   "stopped": "已停止",
   "sudo ended without a word": "sudo 未给出任何信息就结束了",

@@ -410,6 +410,7 @@ mod tests {
             totp: None,
             forward_agent: false,
             is_legacy: false,
+            text_encoding: None,
             entry_id: entry_id.to_string(),
             label: entry_id.to_string(),
             host: format!("{entry_id}.internal"),

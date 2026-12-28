@@ -28,6 +28,7 @@ use crate::preferences::Preferences;
 use crate::settings_sync::{self, Decision};
 use crate::ssh::{AuthCredential, ForwardState, SshRoute, TransferOutcome};
 use crate::ssh_target::{find_saved_host, find_saved_jump_host, SshTarget};
+use crate::text_encoding::find_encoding;
 use crate::tmux::TmuxStart;
 use crate::ui::agent_question::AgentQuestion;
 use crate::ui::app_menu::{About, SendFeedback, ShowShortcuts};
@@ -4360,10 +4361,13 @@ impl AppView {
                         let forwards = forward_runtimes(entry, is_team_host);
                         this.push_edits_to_session(id, forwards, entry.is_tmux, cx);
                         // Also in the sessions that go through this host.
+                        let encoding = find_encoding(entry.text_encoding.as_deref());
                         for session in &this.tabs {
-                            session
-                                .read(cx)
-                                .set_legacy(&id.to_string(), entry.is_legacy);
+                            session.read(cx).set_old_server_options(
+                                &id.to_string(),
+                                entry.is_legacy,
+                                encoding,
+                            );
                         }
                     }
                     this.key_share_asked = None;
@@ -5175,6 +5179,7 @@ fn quick_connect_entry(
         is_tmux: false,
         had_extras: false,
         is_legacy: false,
+        text_encoding: None,
         had_legacy: false,
         created_at: now,
         updated_at: now,

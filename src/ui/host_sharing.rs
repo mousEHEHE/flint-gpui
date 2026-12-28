@@ -239,6 +239,7 @@ pub(crate) mod tests {
             is_tmux: false,
             had_extras: false,
             is_legacy: false,
+            text_encoding: None,
             had_legacy: false,
             created_at: 0,
             updated_at: 0,
