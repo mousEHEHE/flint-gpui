@@ -1,3 +1,19 @@
+# 0.3.1
+
+Nouveautés
+- La recherche est maintenant dans la barre latérale
+- Les groupes se distinguent mieux dans la liste des hôtes
+- Les réglages sont plus faciles à lire
+- Le rôle dans l’équipe se change dans un seul menu
+- Nouveaux écrans d’ouverture et de connexion
+- Des animations au premier lancement
+
+Modifié
+- Si un fichier du même nom existe déjà, Entrée garde les deux
+
+Corrections
+- L’erreur après la saisie du mot de passe ne disparaît plus aussitôt
+
 # 0.3.0
 
 Serveur

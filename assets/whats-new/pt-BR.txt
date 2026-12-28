@@ -1,3 +1,19 @@
+# 0.3.1
+
+Novidades
+- A busca agora fica na barra lateral
+- Os grupos são mais fáceis de distinguir na lista de hosts
+- As configurações são mais fáceis de ler
+- A função na equipe muda em um só menu
+- Novas telas de entrada e de conexão
+- Animações na primeira abertura
+
+Alterado
+- Se já existe um arquivo com esse nome, Enter mantém os dois
+
+Correções
+- O erro ao digitar a senha não some mais na hora
+
 # 0.3.0
 
 Servidor

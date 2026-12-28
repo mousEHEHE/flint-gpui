@@ -1,3 +1,19 @@
+# 0.3.1
+
+New
+- Search is now in the sidebar
+- Groups are easier to tell apart in the host list
+- Settings are easier to read
+- A team member's role changes in one menu
+- New sign-in and connection screens
+- Animations on the first start
+
+Changed
+- If a file with the same name is already there, Enter keeps both
+
+Fixed
+- An error after entering the password no longer disappears at once
+
 # 0.3.0
 
 Server

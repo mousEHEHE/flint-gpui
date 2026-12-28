@@ -1,3 +1,19 @@
+# 0.3.1
+
+Neu
+- Die Suche ist jetzt in der Seitenleiste
+- Gruppen in der Hostliste sind leichter zu unterscheiden
+- Die Einstellungen sind leichter zu lesen
+- Die Rolle im Team wird in einem Menü geändert
+- Neue Bildschirme für Anmeldung und Verbindung
+- Animationen beim ersten Start
+
+Geändert
+- Gibt es schon eine Datei mit diesem Namen, behält Enter beide
+
+Behoben
+- Ein Fehler nach der Passworteingabe verschwindet nicht mehr sofort
+
 # 0.3.0
 
 Server
