@@ -13,7 +13,7 @@ use crate::vault::SettingsState;
 /// The preferences that suit every device, by JSON key, with the banner's name for each.
 /// Sizes of this screen and window, see-through, security, the recording of sessions and the
 /// sidebar layout (synced on its own) stay on each device.
-const SYNCED_SETTINGS: [(&str, &str); 29] = [
+const SYNCED_SETTINGS: [(&str, &str); 30] = [
     ("theme", key!("theme")),
     ("dark_theme", key!("dark theme")),
     ("light_theme", key!("light theme")),
@@ -24,6 +24,7 @@ const SYNCED_SETTINGS: [(&str, &str); 29] = [
     ("terminal_font_family", key!("terminal font")),
     ("terminal_font_size", key!("terminal font size")),
     ("terminal_scheme", key!("terminal colors")),
+    ("terminal_highlights", key!("highlighted words")),
     ("terminal_cursor_shape", key!("cursor")),
     ("is_terminal_cursor_blinking", key!("cursor")),
     ("terminal_line_height", key!("line height")),
@@ -365,6 +366,10 @@ mod tests {
             "terminal_font_size": "huge",
             "is_copy_on_select": "yes",
             "terminal_scheme": "no-such-scheme",
+            "terminal_highlights": [
+                {"pattern": "ok", "color": "no-such-color"},
+                {"pattern": "error", "color": "red"}
+            ],
             "is_sidebar_compact": true
         }"#;
         let applied = apply_portable(&current, json, true, installed);
@@ -374,6 +379,7 @@ mod tests {
         assert_eq!(applied.terminal_font_size, current.terminal_font_size);
         assert!(!applied.is_copy_on_select);
         assert!(applied.is_sidebar_compact);
+        assert_eq!(applied.terminal_highlights.len(), 1);
         for garbage in ["", "not json", "[1]", "null", r#"{"theme":"#] {
             apply_portable(&current, garbage, true, installed);
         }

@@ -28,6 +28,7 @@ use super::agents_pane::AgentsPane;
 use super::appearance::{pane_slider, transparency_slider, PANES};
 pub(crate) use super::common::back_button;
 use super::common::column_page;
+use super::highlight_words::HighlightRow;
 use super::keys::PemSource;
 use super::proxy::ProxyEditorMode;
 use super::search;
@@ -174,6 +175,7 @@ pub struct SettingsView {
     pub(super) shortcuts_pane: Entity<ShortcutsPane>,
     pub(super) agents_pane: Entity<AgentsPane>,
     pub(super) open_dropdown: OpenDropdown,
+    pub(super) highlight_rows: Vec<HighlightRow>,
     pub(super) ui_font_select: ListSelect,
     pub(super) data_font_select: ListSelect,
     pub(super) terminal_font_select: ListSelect,
@@ -353,6 +355,7 @@ impl SettingsView {
             shortcuts_pane,
             agents_pane,
             open_dropdown: OpenDropdown::default(),
+            highlight_rows: Vec::new(),
             ui_font_select,
             data_font_select,
             terminal_font_select,
@@ -534,6 +537,7 @@ impl SettingsView {
         self.snippet_view_mode = SnippetEditMode::View;
         self.proxy_error = None;
         self.initial_editor = None;
+        self.highlight_rows.clear();
         self.vault_pane
             .update(cx, |pane, cx| pane.close_forms(window, cx));
         self.sync_pane

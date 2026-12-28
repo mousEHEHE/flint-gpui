@@ -807,6 +807,7 @@
   "file": "файл",
   "first {size} shown": "показаны первые {size}",
   "flint cannot fill in {forms}. If it is empty on the host, the command runs without it.": "flint не может подставить {forms}. Если на хосте там пусто, команда выполнится без этого значения.",
+  "flint is already open. Its window may be minimized or on another desktop.": "flint уже открыт. Возможно, его окно свёрнуто или находится на другом рабочем столе.",
   "folder": "папка",
   "from {from} to {to}": "с {from} на {to}",
   "ignores {options}": "без учёта {options}",

@@ -787,6 +787,7 @@
   "file": "फ़ाइल",
   "first {size} shown": "पहले {size} दिखाए गए",
   "flint cannot fill in {forms}. If it is empty on the host, the command runs without it.": "flint {forms} नहीं भर सकता। अगर यह होस्ट पर खाली है, तो कमांड इसके बिना चलती है।",
+  "flint is already open. Its window may be minimized or on another desktop.": "flint पहले से खुला है। हो सकता है कि इसकी विंडो मिनिमाइज़ हो या किसी दूसरे डेस्कटॉप पर हो।",
   "folder": "फ़ोल्डर",
   "from {from} to {to}": "{from} से {to} पर",
   "ignores {options}": "{options} को अनदेखा करता है",

@@ -1,3 +1,4 @@
+use flint_core::highlight::{HighlightColor, HighlightRange, HighlightRule, Highlighter};
 use gpui::{
     fill, font, outline, px, relative, size, App, BorderStyle, Bounds, CursorStyle, DispatchPhase,
     Element, ElementId, Entity, Font, FontStyle, FontWeight, GlobalElementId, Hitbox,
@@ -493,8 +494,78 @@ fn cursor_shape(app_shape: Option<AppCursorShape>, cx: &App) -> TerminalCursorSh
     }
 }
 
+/// The compiled rules of the preferences, shared by every terminal.
+struct CompiledHighlights {
+    rules: Vec<HighlightRule>,
+    highlighter: Rc<Highlighter>,
+}
+
+impl gpui::Global for CompiledHighlights {}
+
+/// `None` without rules. Compiles only when the rules changed.
+fn highlighter(cx: &mut App) -> Option<Rc<Highlighter>> {
+    let rules = Preferences::terminal_highlights(cx);
+    if rules.is_empty() {
+        return None;
+    }
+    let compiled = cx.try_global::<CompiledHighlights>();
+    if let Some(compiled) = compiled.filter(|compiled| compiled.rules == rules) {
+        return Some(compiled.highlighter.clone());
+    }
+    let rules = rules.to_vec();
+    let highlighter = Rc::new(Highlighter::new(&rules));
+    cx.set_global(CompiledHighlights {
+        rules,
+        highlighter: highlighter.clone(),
+    });
+    Some(highlighter)
+}
+
+/// The rule colour of each cell, row after row. Empty without highlights.
+fn highlighted_cells(
+    highlights: &[HighlightRange],
+    cell_count: usize,
+) -> Vec<Option<HighlightColor>> {
+    if highlights.is_empty() {
+        return Vec::new();
+    }
+    let mut cells = vec![None; cell_count];
+    for highlight in highlights {
+        cells[highlight.cells.clone()].fill(Some(highlight.color));
+    }
+    cells
+}
+
+/// Text and ground of a cell whose own text colour is `fg`, and whether the text was changed
+/// to stay readable.
+fn cell_colors(
+    cell: &SnapshotCell,
+    fg: &SnapshotColor,
+    colors: &TerminalColors,
+) -> (Hsla, Hsla, bool) {
+    // Inverse swaps the two colours first, then dim fades the foreground.
+    let mut text = colors.resolve(fg, false);
+    let mut ground = colors.resolve(&cell.bg, true);
+    if cell.inverse {
+        std::mem::swap(&mut text, &mut ground);
+    }
+    let is_own_pair = matches!(
+        (fg, &cell.bg),
+        (SnapshotColor::Default, SnapshotColor::Default)
+    );
+    let readable = (!cell.inverse && !is_own_pair)
+        .then(|| colors.readable(text, &cell.bg, cell.c))
+        .flatten();
+    text = readable.unwrap_or(text);
+    if cell.dim {
+        text.a *= 0.7;
+    }
+    (text, ground, readable.is_some())
+}
+
 fn layout_grid(
     snapshot: &TermSnapshot,
+    highlights: &[HighlightRange],
     term_font: &Font,
     font_size: Pixels,
     colors: &TerminalColors,
@@ -526,6 +597,8 @@ fn layout_grid(
     // The cell right after the last run that holds one character.
     let mut own_run_end: Option<(i32, i32)> = None;
 
+    let columns = usize::from(snapshot.cols);
+    let highlighted = highlighted_cells(highlights, snapshot.cells.len() * columns);
     let cursor_row = snapshot.cursor.0 as i32;
     let cursor_col = snapshot.cursor.1 as i32;
 
@@ -575,23 +648,15 @@ fn layout_grid(
                 continue;
             }
 
-            // Inverse swaps the two colours first, then dim fades the foreground.
-            let mut fg = colors.resolve(&cell.fg, false);
-            let mut bg = colors.resolve(&cell.bg, true);
-            if cell.inverse {
-                std::mem::swap(&mut fg, &mut bg);
-            }
-            let is_own_pair = matches!(
-                (&cell.fg, &cell.bg),
-                (SnapshotColor::Default, SnapshotColor::Default)
-            );
-            let readable = (!cell.inverse && !is_own_pair)
-                .then(|| colors.readable(fg, &cell.bg, cell.c))
-                .flatten();
-            fg = readable.unwrap_or(fg);
-            if cell.dim {
-                fg.a *= 0.7;
-            }
+            // A highlighted cell is drawn as if the program had printed it in that colour.
+            let highlight = highlighted
+                .get(row_idx * columns + col_idx)
+                .copied()
+                .flatten()
+                .filter(|_| !cell.inverse)
+                .map(|color| SnapshotColor::Indexed(color.ansi_index()));
+            let cell_fg = highlight.as_ref().unwrap_or(&cell.fg);
+            let (fg, bg, is_fg_changed) = cell_colors(cell, cell_fg, colors);
 
             let cell_bg_key = if cell.inverse {
                 BgKey::Inverted(terminal_palette::color_key(&cell.fg))
@@ -602,9 +667,9 @@ fn layout_grid(
                 fg_source: if cell.inverse {
                     terminal_palette::color_key(&cell.bg)
                 } else {
-                    terminal_palette::color_key(&cell.fg)
+                    terminal_palette::color_key(cell_fg)
                 },
-                changed_for: readable.map(|_| terminal_palette::color_key(&cell.bg)),
+                changed_for: is_fg_changed.then(|| terminal_palette::color_key(&cell.bg)),
                 inverse: cell.inverse,
                 bold: cell.bold,
                 italic: cell.italic,
@@ -652,7 +717,7 @@ fn layout_grid(
                 cursor = Some(CursorLayout {
                     line,
                     col,
-                    fg_under: fg,
+                    fg_under: cell_colors(cell, &cell.fg, colors).0,
                     bg_under: bg,
                     text_under: cell_text(cell),
                 });
@@ -945,7 +1010,7 @@ impl Element for TerminalElement {
         }
 
         let generation = crate::theme::generation();
-        let prepared = self.view.update(cx, |view, _cx| {
+        let prepared = self.view.update(cx, |view, cx| {
             let snapshot = view.last_snapshot.as_ref()?;
             let version = view.snapshot_version;
 
@@ -956,7 +1021,17 @@ impl Element for TerminalElement {
                 Some((v, g, cached)) if *v == version && *g == generation => {
                     GridSource::Cached(cached.clone())
                 }
-                _ => GridSource::Fresh(layout_grid(snapshot, &term_font, font_size, &colors)),
+                _ => {
+                    let highlights = highlighter(cx).map(|words| words.ranges(snapshot));
+                    let highlights = highlights.unwrap_or_default();
+                    GridSource::Fresh(layout_grid(
+                        snapshot,
+                        &highlights,
+                        &term_font,
+                        font_size,
+                        &colors,
+                    ))
+                }
             };
 
             Some(Prepared {
@@ -1575,19 +1650,25 @@ mod tests {
         let mut emulator = flint_core::term_emulator::TermEmulator::new(1, 40);
         emulator.advance(line.as_bytes());
         let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
-        layout_grid(&emulator.snapshot(), &gpui::font("Menlo"), px(13.), &colors)
-            .text_runs
-            .into_iter()
-            .map(|run| {
-                assert_eq!(run.style.len, run.text.len());
-                (
-                    run.start_col,
-                    run.text.trim_end().to_string(),
-                    run.glyph_cells,
-                )
-            })
-            .filter(|(_, text, _)| !text.is_empty())
-            .collect()
+        layout_grid(
+            &emulator.snapshot(),
+            &[],
+            &gpui::font("Menlo"),
+            px(13.),
+            &colors,
+        )
+        .text_runs
+        .into_iter()
+        .map(|run| {
+            assert_eq!(run.style.len, run.text.len());
+            (
+                run.start_col,
+                run.text.trim_end().to_string(),
+                run.glyph_cells,
+            )
+        })
+        .filter(|(_, text, _)| !text.is_empty())
+        .collect()
     }
 
     fn run(start_col: i32, text: &str, glyph_cells: Option<u8>) -> (i32, String, Option<u8>) {
@@ -1640,7 +1721,13 @@ mod tests {
         let mut emulator = flint_core::term_emulator::TermEmulator::new(1, 10);
         emulator.advance("и\u{306}\r".as_bytes());
         let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
-        let grid = layout_grid(&emulator.snapshot(), &gpui::font("Menlo"), px(13.), &colors);
+        let grid = layout_grid(
+            &emulator.snapshot(),
+            &[],
+            &gpui::font("Menlo"),
+            px(13.),
+            &colors,
+        );
         assert_eq!(grid.cursor.unwrap().text_under.as_ref(), "и\u{306}");
     }
 
@@ -1652,7 +1739,13 @@ mod tests {
             let output = format!("{prompt}ls\r\n\x1b]133;C\x07x\r\n\x1b]133;D;{code}\x07{prompt}");
             emulator.advance(output.as_bytes());
             let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
-            layout_grid(&emulator.snapshot(), &gpui::font("Menlo"), px(13.), &colors)
+            layout_grid(
+                &emulator.snapshot(),
+                &[],
+                &gpui::font("Menlo"),
+                px(13.),
+                &colors,
+            )
         };
         let (failed, fine) = (grid_of("1"), grid_of("0"));
         assert_eq!(failed.failed_lines, [0]);
@@ -1689,7 +1782,7 @@ mod tests {
         let snapshot = snapshot_of(vec![plain('$'), plain(' '), pasted('l'), pasted('s')]);
         let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
 
-        let grid = layout_grid(&snapshot, &gpui::font("Menlo"), px(13.), &colors);
+        let grid = layout_grid(&snapshot, &[], &gpui::font("Menlo"), px(13.), &colors);
 
         let runs: Vec<(&str, Hsla)> = grid
             .text_runs
@@ -1704,5 +1797,77 @@ mod tests {
             .find(|rect| rect.start_col == 2)
             .unwrap();
         assert_eq!((highlight.num_cells, highlight.color), (2, colors.fg));
+    }
+
+    #[test]
+    fn highlighted_words_change_only_the_colour_of_their_own_text() {
+        let rule = |pattern: &str, color| HighlightRule {
+            pattern: pattern.into(),
+            color,
+        };
+        let rules = [
+            rule("not ok|日本", HighlightColor::Red),
+            rule("ok", HighlightColor::Green),
+        ];
+        let colors = TerminalColors::for_scheme(TerminalScheme::Andromeda);
+        let (red, green) = (colors.ansi(1), colors.ansi(2));
+        let grid_of = |rules: &[HighlightRule], line: &str| {
+            let mut emulator = flint_core::term_emulator::TermEmulator::new(1, 20);
+            emulator.advance(line.as_bytes());
+            let snapshot = emulator.snapshot();
+            let highlights = Highlighter::new(rules).ranges(&snapshot);
+            layout_grid(
+                &snapshot,
+                &highlights,
+                &gpui::font("Menlo"),
+                px(13.),
+                &colors,
+            )
+        };
+        let runs = |line: &str| {
+            let runs = grid_of(&rules, line).text_runs.into_iter();
+            runs.map(|run| (run.start_col, run.text.trim().to_string(), run.style.color))
+                .filter(|(_, text, _)| !text.is_empty())
+                .collect::<Vec<_>>()
+        };
+        let part = |start_col, text: &str, color| (start_col, text.to_string(), color);
+
+        // The later rule wins where both match.
+        assert_eq!(
+            runs("is not ok!"),
+            [
+                part(0, "is", colors.fg),
+                part(3, "not", red),
+                part(7, "ok", green),
+                part(9, "!", colors.fg),
+            ]
+        );
+        assert_eq!(
+            runs("日本x"),
+            [
+                part(0, "日", red),
+                part(2, "本", red),
+                part(4, "x", colors.fg)
+            ]
+        );
+        // Its own colour gives way, reverse video stays as it is.
+        assert_eq!(runs("\x1b[34mok"), [part(0, "ok", green)]);
+        assert_eq!(runs("\x1b[7mok"), [part(0, "ok", colors.bg)]);
+
+        // The ground and the cursor on a coloured letter are as without rules.
+        let line = "\x1b[44mok\x1b[2D";
+        let (with, without) = (grid_of(&rules, line), grid_of(&[], line));
+        assert_eq!(with.text_runs[0].style.color, green);
+        let grounds = |grid: &GridLayout| {
+            let rects = grid.bg_rects.iter();
+            rects
+                .map(|r| (r.start_col, r.num_cells, r.color))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(grounds(&with), grounds(&without));
+        assert_eq!(
+            with.cursor.unwrap().fg_under,
+            without.cursor.unwrap().fg_under
+        );
     }
 }

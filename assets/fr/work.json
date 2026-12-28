@@ -787,6 +787,7 @@
   "file": "fichier",
   "first {size} shown": "{size} premiers affichés",
   "flint cannot fill in {forms}. If it is empty on the host, the command runs without it.": "flint ne peut pas remplir {forms}. Si la valeur est vide sur l’hôte, la commande s’exécute sans elle.",
+  "flint is already open. Its window may be minimized or on another desktop.": "flint est déjà ouvert. Sa fenêtre est peut-être réduite ou sur un autre bureau.",
   "folder": "dossier",
   "from {from} to {to}": "de {from} vers {to}",
   "ignores {options}": "ignore {options}",

@@ -11,6 +11,7 @@ use gpui_component::{theme::ThemeMode, Root};
 mod announcement;
 mod app_discovery;
 mod app_icon;
+mod app_lock;
 mod assets;
 mod authorized_keys;
 mod avatar;
@@ -66,6 +67,8 @@ fn main() {
     }
 
     logging::init();
+    // Before the cleanup: it would remove the update that a running flint is installing.
+    app_lock::claim_data_folder();
     std::thread::spawn(self_update::remove_leftovers);
 
     let platform = gpui_platform::current_platform(false);

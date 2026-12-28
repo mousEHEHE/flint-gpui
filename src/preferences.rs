@@ -12,6 +12,7 @@ use crate::i18n::Language;
 use crate::i18n::{tr, tr_in};
 use crate::key;
 use crate::window_placement::WindowPlacement;
+use flint_core::highlight::{HighlightRule, MAX_RULES};
 use flint_core::vault::SidebarLayout;
 use serde::{Deserialize, Serialize};
 
@@ -548,6 +549,8 @@ pub struct Preferences {
     pub terminal_font: TerminalFont,
     #[serde(default, deserialize_with = "or_default")]
     pub terminal_scheme: TerminalScheme,
+    #[serde(default, deserialize_with = "valid_highlights")]
+    pub terminal_highlights: Vec<HighlightRule>,
     /// Any installed family; wins over `terminal_font` when set.
     #[serde(default, deserialize_with = "or_default")]
     pub terminal_font_family: Option<String>,
@@ -834,6 +837,21 @@ where
     Ok(shortcuts)
 }
 
+/// A broken rule, or one with a colour of a newer flint, is dropped and the others stay.
+/// Whether a pattern compiles is not checked: that is slow, and settings are read often.
+fn valid_highlights<'de, D>(deserializer: D) -> Result<Vec<HighlightRule>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let entries: Vec<serde_json::Value> = or_default(deserializer)?;
+    let rules = entries
+        .into_iter()
+        .filter_map(|entry| HighlightRule::deserialize(entry).ok())
+        .filter(HighlightRule::has_valid_length)
+        .take(MAX_RULES);
+    Ok(rules.collect())
+}
+
 fn default_true() -> bool {
     true
 }
@@ -970,6 +988,7 @@ impl Default for Preferences {
             terminal_font_size: DEFAULT_TERMINAL_FONT_SIZE,
             terminal_font: TerminalFont::default(),
             terminal_scheme: TerminalScheme::default(),
+            terminal_highlights: Vec::new(),
             terminal_font_family: None,
             terminal_cursor_shape: TerminalCursorShape::default(),
             is_terminal_cursor_blinking: false,
@@ -1138,6 +1157,11 @@ impl Preferences {
             .map_or(DEFAULT_TERMINAL_SCROLLBACK_LINES, |prefs| {
                 prefs.clamped_scrollback_lines()
             })
+    }
+
+    pub fn terminal_highlights(cx: &gpui::App) -> &[HighlightRule] {
+        cx.try_global::<Self>()
+            .map_or(&[], |prefs| &prefs.terminal_highlights)
     }
 
     pub fn terminal_bell(cx: &gpui::App) -> TerminalBell {
@@ -2361,6 +2385,38 @@ mod tests {
         assert_eq!(clamp_terminal_padding(edited.terminal_padding), 0.);
         assert_eq!(edited.clamped_scrollback_lines(), 1_000);
         assert_eq!(edited.clamped_keepalive_secs(), 600);
+    }
+
+    #[test]
+    fn a_broken_highlight_rule_is_skipped_and_the_rest_is_kept() {
+        let long = "a".repeat(201);
+        let file = format!(
+            r#"{{"theme":"light","terminal_highlights":[
+                {{"pattern":"error","color":"red"}}, {{"pattern":"ok","color":"later"}},
+                {{"pattern":"ok"}}, {{"pattern":"","color":"red"}}, 7, null,
+                {{"pattern":"{long}","color":"red"}}, {{"pattern":"done","color":"cyan"}}]}}"#
+        );
+        let prefs: Preferences = serde_json::from_str(&file).unwrap();
+        assert_eq!(prefs.theme, ThemePreference::Light);
+        let patterns = |prefs: &Preferences| {
+            let rules = prefs.terminal_highlights.iter();
+            rules.map(|rule| rule.pattern.clone()).collect::<Vec<_>>()
+        };
+        assert_eq!(patterns(&prefs), ["error", "done"]);
+
+        let json = serde_json::to_string(&prefs).unwrap();
+        let back: Preferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.terminal_highlights, prefs.terminal_highlights);
+
+        let not_a_list = r#"{"theme":"light","terminal_highlights":"error"}"#;
+        let prefs: Preferences = serde_json::from_str(not_a_list).unwrap();
+        assert_eq!(prefs.theme, ThemePreference::Light);
+        assert!(prefs.terminal_highlights.is_empty());
+
+        let rule = r#"{"pattern":"x","color":"red"}"#;
+        let many = format!(r#"{{"terminal_highlights":[{}]}}"#, [rule; 21].join(","));
+        let prefs: Preferences = serde_json::from_str(&many).unwrap();
+        assert_eq!(prefs.terminal_highlights.len(), MAX_RULES);
     }
 
     #[test]

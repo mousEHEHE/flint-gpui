@@ -325,6 +325,12 @@ const ENTRIES: &[SearchEntry] = &[
     ),
     entry(
         Terminal,
+        key!("Highlight words"),
+        "terminal color colour keyword pattern regular expression error warning терминал цвет \
+         выделить ключевые регулярное выражение шаблон ошибки",
+    ),
+    entry(
+        Terminal,
         key!("Suggest commands from history"),
         "autocomplete suggestions автодополнение подсказки",
     ),

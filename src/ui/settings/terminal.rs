@@ -112,6 +112,7 @@ impl SettingsView {
                 ),
             )
             .into_any_element(),
+            self.render_highlight_words(window, cx).into_any_element(),
         ]
     }
 
@@ -566,6 +567,7 @@ fn reset_terminal(_: &mut Window, cx: &mut App) {
         p.terminal_font = d.terminal_font;
         p.terminal_font_family = d.terminal_font_family;
         p.terminal_scheme = d.terminal_scheme;
+        p.terminal_highlights = d.terminal_highlights;
         p.terminal_line_height = d.terminal_line_height;
         p.terminal_padding = d.terminal_padding;
         p.terminal_cursor_shape = d.terminal_cursor_shape;

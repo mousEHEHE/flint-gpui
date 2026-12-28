@@ -33,6 +33,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Port forwarding: local, remote and dynamic.
 - Docker and Podman containers, systemd services with their logs, processes, open ports and tmux sessions of a server, in the Tools tab of the side panel. A port can be forwarded with one click.
 - Terminal with tabs and search, also by regular expression. It can suggest commands from shell history of the server.
+- Color words or regular expressions in the terminal, such as "error" in red. Off until you add some in Settings > Terminal.
 - Save the output of a terminal to a text file, from its right-click menu.
 - Record what servers print in the terminal to text files. Off by default, the files are not encrypted.
 - Jump to the previous or next command with Cmd+Up and Cmd+Down (Ctrl+Up and Ctrl+Down on Windows and Linux), copy the output of one command, and see which one failed, when the shell marks its commands (OSC 133). Settings > Terminal has the line for bash and zsh.

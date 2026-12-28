@@ -4,6 +4,7 @@ mod appearance;
 mod backup_form;
 mod common;
 mod files;
+mod highlight_words;
 mod keys;
 mod proxy;
 pub(crate) mod search;

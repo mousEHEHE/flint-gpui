@@ -3,10 +3,12 @@
 //! A lock file says whether a flint is alive: the system lets go of the lock when a process
 //! dies, so what a crash left behind can be told from the socket of a running app.
 
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::Path;
 use std::time::Duration;
+
+use crate::app_lock::lock_file;
 
 #[cfg(unix)]
 pub use unix::{connect, Listener, Stream};
@@ -18,21 +20,14 @@ const LOCK_TRIES: u32 = 10;
 const LOCK_PAUSE: Duration = Duration::from_millis(30);
 
 fn take_lock(dir: &Path) -> io::Result<File> {
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(false);
-    let file = options.open(dir.join(LOCK_FILE))?;
     // A flint that is just quitting, and a program it is just starting, hold on for a moment.
-    for _ in 0..LOCK_TRIES {
-        match file.try_lock() {
-            Ok(()) => return Ok(file),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(LOCK_PAUSE),
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
+    match lock_file(&dir.join(LOCK_FILE), LOCK_TRIES, LOCK_PAUSE) {
+        Err(TryLockError::WouldBlock) => Err(io::Error::new(
+            io::ErrorKind::AddrInUse,
+            "another running flint already serves coding agents",
+        )),
+        lock => Ok(lock?),
     }
-    Err(io::Error::new(
-        io::ErrorKind::AddrInUse,
-        "another running flint already serves coding agents",
-    ))
 }
 
 #[cfg(unix)]

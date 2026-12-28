@@ -727,6 +727,7 @@
   "file": "파일",
   "first {size} shown": "처음 {size}만 표시",
   "flint cannot fill in {forms}. If it is empty on the host, the command runs without it.": "flint에서 {forms}은(는) 채울 수 없습니다. 호스트에서 값이 비어 있으면 명령은 그 값 없이 실행됩니다.",
+  "flint is already open. Its window may be minimized or on another desktop.": "flint가 이미 열려 있습니다. 창이 최소화되어 있거나 다른 데스크톱에 있을 수 있습니다.",
   "folder": "폴더",
   "from {from} to {to}": "{from} → {to}",
   "ignores {options}": "{options} 무시",

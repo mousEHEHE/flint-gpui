@@ -727,6 +727,7 @@
   "file": "ファイル",
   "first {size} shown": "最初の{size}のみ表示",
   "flint cannot fill in {forms}. If it is empty on the host, the command runs without it.": "flintは{forms}を埋められません。ホスト上で空の場合、コマンドはその値なしで実行されます。",
+  "flint is already open. Its window may be minimized or on another desktop.": "flintはすでに開いています。ウインドウが最小化されているか、別のデスクトップにある可能性があります。",
   "folder": "フォルダ",
   "from {from} to {to}": "{from}から{to}へ",
   "ignores {options}": "{options}は無視",

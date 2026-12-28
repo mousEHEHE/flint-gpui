@@ -727,6 +727,7 @@
   "file": "文件",
   "first {size} shown": "仅显示前 {size}",
   "flint cannot fill in {forms}. If it is empty on the host, the command runs without it.": "flint 无法填写 {forms}。如果它在主机上为空，命令将在没有它的情况下运行。",
+  "flint is already open. Its window may be minimized or on another desktop.": "flint 已经打开。它的窗口可能已最小化，或在另一个桌面上。",
   "folder": "文件夹",
   "from {from} to {to}": "从 {from} 到 {to}",
   "ignores {options}": "忽略 {options}",

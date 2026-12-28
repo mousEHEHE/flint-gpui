@@ -787,6 +787,7 @@
   "file": "arquivo",
   "first {size} shown": "mostrando os primeiros {size}",
   "flint cannot fill in {forms}. If it is empty on the host, the command runs without it.": "O flint não consegue preencher {forms}. Se estiver vazio no host, o comando é executado sem isso.",
+  "flint is already open. Its window may be minimized or on another desktop.": "O flint já está aberto. A janela pode estar minimizada ou em outra área de trabalho.",
   "folder": "pasta",
   "from {from} to {to}": "de {from} para {to}",
   "ignores {options}": "ignora {options}",
