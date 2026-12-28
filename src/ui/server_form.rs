@@ -19,6 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::core_errors::tr_error;
 use crate::i18n::{tr, tr_in};
+use crate::preferences::Preferences;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::controls::{self, OpenDropdown, TabStop as _, TrPlaceholder as _};
 use crate::{key, trf, trn};
@@ -99,6 +100,7 @@ struct FormValues {
     startup: Startup,
     forward_agent: bool,
     is_tmux: bool,
+    is_legacy: bool,
     color: Option<u8>,
     proxy: ProxyChoice,
     tag_names: Vec<String>,
@@ -146,6 +148,7 @@ pub struct ServerFormView {
     host_snippets: Vec<HostSnippet>,
     forward_agent: bool,
     is_tmux: bool,
+    is_legacy: bool,
     /// Kept as it is when a newer build chose one this build does not know.
     color: Option<u8>,
     proxy: ProxyChoice,
@@ -496,6 +499,7 @@ impl ServerFormView {
             host_snippets,
             forward_agent: prefill.as_ref().is_some_and(|e| e.forward_agent),
             is_tmux: prefill.as_ref().is_some_and(|e| e.is_tmux),
+            is_legacy: prefill.as_ref().is_some_and(|e| e.is_legacy),
             color: prefill.as_ref().and_then(|e| e.color),
             proxy: prefill.as_ref().map(|e| e.proxy).unwrap_or_default(),
             proxy_command_input,
@@ -505,6 +509,7 @@ impl ServerFormView {
                     || !e.forwards.is_empty()
                     || e.forward_agent
                     || e.is_tmux
+                    || e.is_legacy
                     || e.proxy != ProxyChoice::Default
                     || e.proxy_command.is_some()
             }),
@@ -601,6 +606,7 @@ impl ServerFormView {
             startup: self.startup,
             forward_agent: self.forward_agent,
             is_tmux: self.is_tmux,
+            is_legacy: self.is_legacy,
             color: self.color,
             proxy: self.proxy,
             tag_names: self.tag_names.clone(),
@@ -1107,6 +1113,8 @@ impl ServerFormView {
                 totp,
                 is_tmux: self.is_tmux,
                 had_extras: false,
+                is_legacy: self.is_legacy,
+                had_legacy: false,
                 created_at: now,
                 updated_at: now,
             },
@@ -1137,6 +1145,8 @@ impl ServerFormView {
                 totp,
                 is_tmux: self.is_tmux,
                 had_extras: false,
+                is_legacy: self.is_legacy,
+                had_legacy: false,
                 created_at: *created_at,
                 updated_at: now,
             },
@@ -1831,6 +1841,9 @@ impl Render for ServerFormView {
                         .child(self.render_proxy_command(cx))
                         .child(self.render_agent_forwarding(cx))
                         .child(self.render_tmux(cx))
+                        .when(self.is_old_encryption_shown(cx), |el| {
+                            el.child(self.render_old_encryption(cx))
+                        })
                         .child(self.render_forwards_section(cx)),
                 )
             });
@@ -2077,6 +2090,7 @@ impl ServerFormView {
             .chain(agent.map(str::to_string))
             .chain(proxy_command.map(str::to_string))
             .chain(self.is_tmux.then(|| tr("Opens in tmux").to_string()))
+            .chain(self.is_legacy.then(|| tr("Old encryption").to_string()))
             .collect()
     }
 
@@ -2206,6 +2220,34 @@ impl ServerFormView {
                     .child(tr(
                         "Programs in the terminal go on when the connection drops or you close \
                          the tab. Needs tmux on the host.",
+                    )),
+            )
+    }
+
+    fn is_old_encryption_shown(&self, cx: &App) -> bool {
+        let was_legacy = self.initial.as_ref().is_some_and(|form| form.is_legacy);
+        offers_old_encryption(cx.global::<Preferences>(), was_legacy || self.is_legacy)
+    }
+
+    fn render_old_encryption(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        v_flex()
+            .gap_1()
+            .child(
+                Checkbox::new("old-encryption")
+                    .checked(self.is_legacy)
+                    .label(tr("Allow old encryption"))
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.is_legacy = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(crate::theme::muted_gray())
+                    .child(tr(
+                        "For old routers and switches that know nothing newer. Weak: someone on \
+                         the network could read the session.",
                     )),
             )
     }
@@ -3496,6 +3538,11 @@ fn suggestion_popup(list: gpui::Div) -> impl IntoElement {
         .child(deferred(list.occlude()).with_priority(DROPDOWN_PRIORITY))
 }
 
+/// A host that has it must show it, also to someone who hid the choice.
+fn offers_old_encryption(preferences: &Preferences, has_it: bool) -> bool {
+    preferences.is_old_servers_shown || has_it
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3514,6 +3561,18 @@ mod tests {
     }
 
     #[test]
+    fn old_encryption_is_offered_when_it_was_chosen_or_the_host_has_it() {
+        let hidden = Preferences::default();
+        let shown = Preferences {
+            is_old_servers_shown: true,
+            ..Preferences::default()
+        };
+        assert!(!offers_old_encryption(&hidden, false));
+        assert!(offers_old_encryption(&hidden, true));
+        assert!(offers_old_encryption(&shown, false));
+    }
+
+    #[test]
     fn a_changed_field_makes_the_form_differ_from_how_it_opened() {
         let values = || FormValues {
             texts: vec![Zeroizing::new("web-1".to_string())],
@@ -3523,6 +3582,7 @@ mod tests {
             startup: Startup::None,
             forward_agent: false,
             is_tmux: false,
+            is_legacy: false,
             color: None,
             proxy: ProxyChoice::Default,
             tag_names: Vec::new(),
@@ -3549,6 +3609,11 @@ mod tests {
             ..values()
         };
         assert!(in_tmux != values());
+        let old_server = FormValues {
+            is_legacy: true,
+            ..values()
+        };
+        assert!(old_server != values());
         let mut rule = forward(ForwardKind::Local, "127.0.0.1", 8080);
         let before = FormValues {
             forwards: format!("{:?}", [&rule]),

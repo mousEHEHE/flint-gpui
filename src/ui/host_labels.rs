@@ -204,6 +204,8 @@ mod tests {
             totp: None,
             is_tmux: false,
             had_extras: false,
+            is_legacy: false,
+            had_legacy: false,
             created_at: 1,
             updated_at: 1,
         }

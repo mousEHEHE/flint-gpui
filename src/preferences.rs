@@ -362,10 +362,19 @@ pub enum PanelSection {
     Addresses,
     Connection,
     Snippets,
+    Tools,
 }
 
 impl PanelSection {
-    pub const ALL: [PanelSection; 8] = [
+    /// The sections that need live readings from the server.
+    const METRICS: [PanelSection; 4] = [
+        PanelSection::Cpu,
+        PanelSection::Memory,
+        PanelSection::Network,
+        PanelSection::Disks,
+    ];
+
+    pub const ALL: [PanelSection; 9] = [
         PanelSection::Cpu,
         PanelSection::Memory,
         PanelSection::Network,
@@ -374,6 +383,7 @@ impl PanelSection {
         PanelSection::Addresses,
         PanelSection::Connection,
         PanelSection::Snippets,
+        PanelSection::Tools,
     ];
 
     pub fn label(self) -> &'static str {
@@ -386,9 +396,61 @@ impl PanelSection {
             PanelSection::Addresses => tr("IP addresses"),
             PanelSection::Connection => tr("Connection"),
             PanelSection::Snippets => tr("Snippets tab"),
+            PanelSection::Tools => tr("Tools tab"),
         }
     }
 }
+
+/// An answer to "What do you use?". It only shows or hides parts of the app.
+pub struct UsedFeature {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub description: &'static str,
+    pub is_shown: fn(&Preferences) -> bool,
+    pub set_shown: fn(&mut Preferences, bool),
+}
+
+pub static USED_FEATURES: [UsedFeature; 5] = [
+    UsedFeature {
+        id: "uses-tools",
+        title: key!("Docker and services"),
+        description: key!("Containers, services, processes, ports and tmux of a server"),
+        is_shown: |prefs| prefs.has_panel_section(PanelSection::Tools),
+        set_shown: |prefs, is_shown| prefs.set_panel_section(PanelSection::Tools, is_shown),
+    },
+    UsedFeature {
+        id: "uses-metrics",
+        title: key!("Server load"),
+        description: key!("CPU, memory, disks and network"),
+        is_shown: Preferences::has_any_metric,
+        set_shown: |prefs, is_shown| {
+            for section in PanelSection::METRICS {
+                prefs.set_panel_section(section, is_shown);
+            }
+        },
+    },
+    UsedFeature {
+        id: "uses-local-terminal",
+        title: key!("Terminal on this computer"),
+        description: key!("A local shell next to your servers"),
+        is_shown: |prefs| prefs.is_local_terminal_shown,
+        set_shown: |prefs, is_shown| prefs.is_local_terminal_shown = is_shown,
+    },
+    UsedFeature {
+        id: "uses-agents",
+        title: key!("AI agents"),
+        description: key!("Let Claude Code and others work on hosts you choose"),
+        is_shown: |prefs| prefs.is_agents_shown,
+        set_shown: |prefs, is_shown| prefs.is_agents_shown = is_shown,
+    },
+    UsedFeature {
+        id: "uses-old-servers",
+        title: key!("Old servers and routers"),
+        description: key!("Allows old, weak encryption for the hosts you pick"),
+        is_shown: |prefs| prefs.is_old_servers_shown,
+        set_shown: |prefs, is_shown| prefs.is_old_servers_shown = is_shown,
+    },
+];
 
 pub const RECENT_HOSTS_LIMITS: [usize; 3] = [3, 6, 10];
 const DEFAULT_RECENT_HOSTS_LIMIT: usize = 6;
@@ -607,6 +669,14 @@ pub struct Preferences {
     pub is_sidebar_pinned_shown: bool,
     #[serde(default = "default_true")]
     pub is_feedback_button_shown: bool,
+    /// The buttons that open a terminal on this computer.
+    #[serde(default = "default_true")]
+    pub is_local_terminal_shown: bool,
+    /// Off for a new user. A file without it is from someone who already had the section.
+    #[serde(default = "default_true")]
+    pub is_agents_shown: bool,
+    #[serde(default)]
+    pub is_old_servers_shown: bool,
     /// The sidebar card offering the Termius import was closed or used.
     #[serde(default)]
     pub is_termius_offer_retired: bool,
@@ -932,6 +1002,9 @@ impl Default for Preferences {
             is_sidebar_groups_shown: true,
             is_sidebar_pinned_shown: true,
             is_feedback_button_shown: true,
+            is_local_terminal_shown: true,
+            is_agents_shown: false,
+            is_old_servers_shown: false,
             is_termius_offer_retired: false,
             file_sort: Default::default(),
             is_copy_on_select: false,
@@ -1267,20 +1340,46 @@ impl Preferences {
         Self::update(cx, |prefs| move_pin(&mut prefs.pinned_hosts, id, onto));
     }
 
+    fn has_panel_section(&self, section: PanelSection) -> bool {
+        !self.hidden_panel_sections.contains(&section)
+    }
+
+    fn set_panel_section(&mut self, section: PanelSection, is_shown: bool) {
+        self.hidden_panel_sections
+            .retain(|hidden| *hidden != section);
+        if !is_shown {
+            self.hidden_panel_sections.push(section);
+        }
+    }
+
+    fn has_any_metric(&self) -> bool {
+        PanelSection::METRICS
+            .into_iter()
+            .any(|section| self.has_panel_section(section))
+    }
+
     pub fn is_panel_section_shown(section: PanelSection, cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
-            .is_none_or(|prefs| !prefs.hidden_panel_sections.contains(&section))
+            .is_none_or(|prefs| prefs.has_panel_section(section))
     }
 
     pub fn set_panel_section_shown(section: PanelSection, is_shown: bool, cx: &mut gpui::App) {
-        Self::update(cx, |prefs| {
-            prefs
-                .hidden_panel_sections
-                .retain(|hidden| *hidden != section);
-            if !is_shown {
-                prefs.hidden_panel_sections.push(section);
-            }
-        });
+        Self::update(cx, |prefs| prefs.set_panel_section(section, is_shown));
+    }
+
+    /// With every metric hidden the server is not asked for readings.
+    pub fn is_any_metric_shown(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>().is_none_or(Self::has_any_metric)
+    }
+
+    pub fn is_local_terminal_shown(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_none_or(|prefs| prefs.is_local_terminal_shown)
+    }
+
+    pub fn is_agents_shown(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.is_agents_shown)
     }
 
     pub fn is_recent_hosts_shown(cx: &gpui::App) -> bool {
@@ -1496,7 +1595,10 @@ impl Preferences {
             // No `seen_version` here: it would save over the file the user may still repair.
             Err(e) => {
                 tracing::warn!(?e, "invalid preferences.json, using defaults");
-                Self::default()
+                Self {
+                    is_agents_shown: true,
+                    ..Self::default()
+                }
             }
         };
         Self {
@@ -1998,6 +2100,58 @@ mod tests {
             serde_json::from_str(r#"{"theme":"light","hidden_panel_sections":["later"]}"#).unwrap();
         assert_eq!(unknown.theme, ThemePreference::Light);
         assert!(unknown.hidden_panel_sections.is_empty());
+    }
+
+    #[test]
+    fn who_already_uses_flint_keeps_the_agents_and_a_new_user_starts_without() {
+        assert!(!Preferences::default().is_agents_shown);
+        let old: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert!(old.is_agents_shown);
+        assert!(old.is_local_terminal_shown);
+        assert!(!old.is_old_servers_shown);
+        let imported = Preferences::import_json(&Preferences::default(), br#"{"theme":"light"}"#);
+        assert!(imported.unwrap().is_agents_shown);
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("preferences.json");
+        assert!(!Preferences::load_from(&path).is_agents_shown);
+        std::fs::write(&path, r#"{"terminal_font_size":"big"}"#).unwrap();
+        assert!(Preferences::load_from(&path).is_agents_shown);
+
+        Preferences::default().save_to(&path).unwrap();
+        assert!(!Preferences::load_from(&path).is_agents_shown);
+    }
+
+    #[test]
+    fn a_used_feature_is_switched_and_saved() {
+        let new_user = Preferences::default();
+        let is_on = USED_FEATURES.each_ref().map(|f| (f.is_shown)(&new_user));
+        assert_eq!(is_on, [true, true, true, false, false]);
+
+        for feature in &USED_FEATURES {
+            for is_shown in [false, true] {
+                let mut prefs = Preferences::default();
+                (feature.set_shown)(&mut prefs, is_shown);
+                let file = prefs.export_json().unwrap();
+                let back = Preferences::import_json(&new_user, &file).unwrap();
+                assert_eq!((feature.is_shown)(&back), is_shown, "{}", feature.title);
+            }
+        }
+    }
+
+    #[test]
+    fn server_load_is_all_four_metrics() {
+        let load = &USED_FEATURES[1];
+        let mut prefs = Preferences {
+            hidden_panel_sections: vec![PanelSection::Cpu, PanelSection::Snippets],
+            ..Preferences::default()
+        };
+        assert!((load.is_shown)(&prefs));
+        (load.set_shown)(&mut prefs, false);
+        assert!(!(load.is_shown)(&prefs));
+        assert_eq!(prefs.hidden_panel_sections.len(), 5);
+        (load.set_shown)(&mut prefs, true);
+        assert_eq!(prefs.hidden_panel_sections, [PanelSection::Snippets]);
     }
 
     #[test]

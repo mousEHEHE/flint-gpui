@@ -38,7 +38,7 @@ impl ServerPanel {
         let sample = self
             .last_sample
             .as_ref()
-            .filter(|_| super::is_any_metric_shown(cx));
+            .filter(|_| Preferences::is_any_metric_shown(cx));
         let subtitle = match sample {
             Some(sample) => trf!(
                 "{host} \u{b7} up {uptime}",

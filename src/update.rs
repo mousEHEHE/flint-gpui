@@ -509,7 +509,7 @@ fn safe_file_name(name: &str) -> Option<String> {
 
 /// "NUL", "con.dmg", "COM1.exe": Windows opens a device for these names, with
 /// any extension, and not a file.
-fn is_windows_device_name(name: &str) -> bool {
+pub(crate) fn is_windows_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
     let is_numbered_port = stem.len() == 4
         && (stem.starts_with("COM") || stem.starts_with("LPT"))

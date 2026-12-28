@@ -191,6 +191,34 @@ const ENTRIES: &[SearchEntry] = &[
     ),
     entry(
         SidebarPanels,
+        key!("Docker and services"),
+        "what you use containers systemd processes ports tmux tools чем пользуетесь докер \
+         контейнеры службы процессы порты инструменты",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Server load"),
+        "what you use cpu memory disks network metrics чем пользуетесь процессор память диски \
+         сеть нагрузка",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Terminal on this computer"),
+        "what you use local shell чем пользуетесь локальный терминал",
+    ),
+    entry(
+        SidebarPanels,
+        key!("AI agents"),
+        "what you use mcp claude code чем пользуетесь ассистент ии",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Old servers and routers"),
+        "what you use legacy weak encryption algorithms чем пользуетесь старые слабое \
+         шифрование алгоритмы роутер",
+    ),
+    entry(
+        SidebarPanels,
         key!("Show recent hosts"),
         "sidebar recent боковая панель последние",
     ),
@@ -268,6 +296,12 @@ const ENTRIES: &[SearchEntry] = &[
         SidebarPanels,
         key!("Snippets tab"),
         "server panel section inspector commands панель сервера команды",
+    ),
+    entry(
+        SidebarPanels,
+        key!("Tools tab"),
+        "server panel section inspector docker containers services processes ports tmux \
+         панель сервера контейнеры службы процессы порты",
     ),
     entry(
         SidebarPanels,
@@ -616,6 +650,18 @@ mod tests {
                 assert!(is_found, "{} is not found", theme.name);
             }
         }
+    }
+
+    #[test]
+    fn used_features_are_found_and_so_is_the_agents_section() {
+        for feature in &crate::preferences::USED_FEATURES {
+            let first = search(feature.title)[0];
+            assert_eq!(first.label, feature.title);
+            assert!(first.section == SidebarPanels);
+        }
+        assert!(search("AI agents")
+            .iter()
+            .any(|entry| entry.section == Agents));
     }
 
     #[test]

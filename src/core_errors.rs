@@ -33,6 +33,7 @@ const _: &[&str] = &[
     key!("This host has no sudo."),
     key!("This host lets sudo run only in a terminal (requiretty)."),
     key!("This link cannot be read."),
+    key!("This server only knows old, weak algorithms. Turn on “Old servers and routers” in Settings > Sidebar & panels, then “Allow old encryption” in this host's settings."),
     key!("This link is not a one-time code link (otpauth://totp/...)."),
     key!("This text is too long for a code secret."),
     key!("Too many wrong passwords. Try again in an hour."),

@@ -32,7 +32,7 @@ use crate::ui::settings::{self, search::SearchEntry, SettingsSection, SECTION_GR
 use crate::ui::shortcut_hints;
 use crate::ui::sync_service::SyncService;
 use crate::ui::VaultState;
-use crate::vault::ServerEntrySummary;
+use crate::vault::{AgentPermission, ServerEntrySummary, VaultManager};
 use crate::{key, trf};
 
 const SIDEBAR_GROUP: &str = "sidebar-host-row";
@@ -1813,9 +1813,18 @@ fn settings_head(
         .child(crate::ui::controls::filter_field(search, window, cx).w_full())
 }
 
+/// Agents can connect, or a host is open to them: the user must see where to stop it.
+fn has_agent_access(vault: &VaultManager, entries: &[ServerEntrySummary]) -> bool {
+    vault.is_agent_access_on()
+        || entries
+            .iter()
+            .any(|entry| vault.agent_permission(entry.id) != AgentPermission::Off)
+}
+
 /// The settings sections in their groups, or what the search finds.
 fn settings_nav(
     current: SettingsSection,
+    is_agents_listed: bool,
     search: &Entity<InputState>,
     cx: &mut Context<Sidebar>,
 ) -> Vec<AnyElement> {
@@ -1895,7 +1904,11 @@ fn settings_nav(
                 .bg(flint_theme::border());
             rows.push(line.into_any_element());
         }
-        rows.extend(sections.iter().copied().map(section_row));
+        let listed = sections
+            .iter()
+            .copied()
+            .filter(|section| is_agents_listed || *section != SettingsSection::Agents);
+        rows.extend(listed.map(section_row));
     }
     rows
 }
@@ -2039,7 +2052,12 @@ impl Render for Sidebar {
         entries.retain(|e| !crate::ui::hidden_hosts::is_hidden(e.id, cx));
         self.host_colors = crate::ui::host_color::all(&self.vault_state, cx);
         let content = match self.settings_section {
-            Some(section) => settings_nav(section, &self.settings_search, cx),
+            Some(section) => {
+                let vault = self.vault_state.read(cx).manager();
+                let is_agents_listed = Preferences::is_agents_shown(cx)
+                    || vault.is_some_and(|vault| has_agent_access(vault, &entries));
+                settings_nav(section, is_agents_listed, &self.settings_search, cx)
+            }
             None => self.host_list(&entries, cx),
         };
 
@@ -2189,6 +2207,38 @@ mod tests {
         assert_eq!(tab_order(&sessions, &[c, Uuid::new_v4(), b]), [2, 1, 0]);
         assert_eq!(tab_order(&sessions, &[]), [0, 1, 2]);
         assert_eq!(tab_order(&[], &[a]), Vec::<usize>::new());
+    }
+
+    #[test]
+    fn agent_access_is_seen_when_it_is_on_or_a_host_is_open_to_agents() {
+        use crate::ui::host_sharing::tests::entry;
+        use crate::vault::{format::KdfParams, AuthMethod};
+
+        let dir = tempfile::tempdir().unwrap();
+        let kdf = KdfParams {
+            m_cost: 8,
+            t_cost: 1,
+            p_cost: 1,
+        };
+        let password = secrecy::SecretString::new("pw".to_string());
+        let path = dir.path().join("vault.bin");
+        let (mut vault, _) = VaultManager::create_with_params(&path, &password, kdf).unwrap();
+        let host = entry(AuthMethod::Agent);
+        let id = host.id;
+        vault.add_entry(host).unwrap();
+        let has_access =
+            |vault: &VaultManager| has_agent_access(vault, &vault.list_entries().unwrap());
+        assert!(!has_access(&vault));
+
+        vault
+            .set_agent_permission(id, AgentPermission::Ask)
+            .unwrap();
+        assert!(has_access(&vault));
+        vault
+            .set_agent_permission(id, AgentPermission::Off)
+            .unwrap();
+        vault.set_agent_access_on(true).unwrap();
+        assert!(has_access(&vault));
     }
 
     fn host(label: &str, last_opened_at: Option<i64>) -> ServerEntrySummary {

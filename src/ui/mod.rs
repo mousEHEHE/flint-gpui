@@ -42,6 +42,7 @@ pub mod peer_link;
 pub mod phrase_panel;
 pub mod phrase_view;
 pub mod root_view;
+mod save_output;
 pub mod server_form;
 pub mod server_panel;
 pub mod server_session;

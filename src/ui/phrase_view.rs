@@ -38,8 +38,8 @@ impl Focusable for PhraseView {
     }
 }
 
-/// Writes the phrase file. On Unix only the current user can read it.
-fn write_phrase_file(path: &Path, text: &str) -> std::io::Result<()> {
+/// On Unix only the current user can read the file.
+pub(crate) fn write_private_file(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write as _;
 
     let mut options = std::fs::OpenOptions::new();
@@ -51,7 +51,7 @@ fn write_phrase_file(path: &Path, text: &str) -> std::io::Result<()> {
     }
     let mut file = options.open(path)?;
     // The open mode only applies to a new file. An overwritten file keeps its
-    // old mode, so narrow it before the words are written.
+    // old mode, so narrow it before the text is written.
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt as _;
@@ -161,7 +161,7 @@ impl PhraseView {
             let shown_path = path.display().to_string();
             let written = cx
                 .background_executor()
-                .spawn(async move { write_phrase_file(&path, &text) })
+                .spawn(async move { write_private_file(&path, &text) })
                 .await;
             let result = match written {
                 Ok(()) => {
@@ -268,19 +268,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn write_phrase_file_replaces_existing_content() {
+    fn write_private_file_replaces_existing_content() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("phrase.txt");
         std::fs::write(&path, "an older and much longer file body").unwrap();
 
-        write_phrase_file(&path, "alpha beta\n").unwrap();
+        write_private_file(&path, "alpha beta\n").unwrap();
 
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "alpha beta\n");
     }
 
     #[cfg(unix)]
     #[test]
-    fn write_phrase_file_narrows_the_mode_of_an_existing_file() {
+    fn write_private_file_narrows_the_mode_of_an_existing_file() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir().unwrap();
@@ -288,7 +288,7 @@ mod tests {
         std::fs::write(&path, "old").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-        write_phrase_file(&path, "alpha beta\n").unwrap();
+        write_private_file(&path, "alpha beta\n").unwrap();
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);
@@ -296,12 +296,12 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn write_phrase_file_is_private_to_the_user() {
+    fn write_private_file_is_private_to_the_user() {
         use std::os::unix::fs::PermissionsExt as _;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("phrase.txt");
-        write_phrase_file(&path, "alpha beta\n").unwrap();
+        write_private_file(&path, "alpha beta\n").unwrap();
 
         let mode = std::fs::metadata(&path).unwrap().permissions().mode();
         assert_eq!(mode & 0o777, 0o600);

@@ -968,6 +968,8 @@ fn write_selected(
                 totp: None,
                 is_tmux: false,
                 had_extras: false,
+                is_legacy: false,
+                had_legacy: false,
                 created_at: now,
                 updated_at: now,
             };
@@ -2173,6 +2175,8 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
             totp: None,
             is_tmux: false,
             had_extras: false,
+            is_legacy: false,
+            had_legacy: false,
             created_at: 1,
             updated_at: 1,
         }

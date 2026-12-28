@@ -13,7 +13,7 @@ use crate::vault::SettingsState;
 /// The preferences that suit every device, by JSON key, with the banner's name for each.
 /// Sizes of this screen and window, see-through, security and the sidebar layout (synced on
 /// its own) stay on each device.
-const SYNCED_SETTINGS: [(&str, &str); 26] = [
+const SYNCED_SETTINGS: [(&str, &str); 29] = [
     ("theme", key!("theme")),
     ("dark_theme", key!("dark theme")),
     ("light_theme", key!("light theme")),
@@ -40,6 +40,9 @@ const SYNCED_SETTINGS: [(&str, &str); 26] = [
     ("editor_command", key!("editor")),
     ("is_editor_default_open", key!("editor")),
     ("shortcuts", key!("shortcuts")),
+    ("is_local_terminal_shown", key!("what you use")),
+    ("is_agents_shown", key!("what you use")),
+    ("is_old_servers_shown", key!("what you use")),
 ];
 
 /// A family that is missing here would fall back to the default, so the local one stays.
@@ -83,6 +86,11 @@ pub fn apply_portable(
     ) else {
         return current.clone();
     };
+    // A new device of someone whose settings are older than this choice: they had the section,
+    // and "hidden" from here would later reach their other devices.
+    if current.applied_settings_version.is_none() && !remote.contains_key("is_agents_shown") {
+        merged.insert("is_agents_shown".into(), true.into());
+    }
     for (key, _) in SYNCED_SETTINGS {
         let Some(value) = remote.get(key) else {
             continue;
@@ -306,6 +314,7 @@ mod tests {
     fn a_font_missing_here_keeps_the_local_one() {
         let current = Preferences {
             terminal_font_family: Some("Fira Code".into()),
+            applied_settings_version: Some(Uuid::new_v4()),
             ..Preferences::default()
         };
         let json =
@@ -330,7 +339,10 @@ mod tests {
     #[test]
     fn shortcuts_apply_only_on_the_same_os() {
         let json = r#"{"shortcuts":{"new_tab":"cmd-y"}}"#;
-        let current = Preferences::default();
+        let current = Preferences {
+            applied_settings_version: Some(Uuid::new_v4()),
+            ..Preferences::default()
+        };
         let applied = apply_portable(&current, json, true, installed);
         assert_eq!(applied.shortcuts["new_tab"].as_deref(), Some("cmd-y"));
         assert!(apply_portable(&current, json, false, installed)
@@ -365,6 +377,29 @@ mod tests {
         for garbage in ["", "not json", "[1]", "null", r#"{"theme":"#] {
             apply_portable(&current, garbage, true, installed);
         }
+    }
+
+    #[test]
+    fn settings_from_before_the_choice_do_not_hide_the_agents() {
+        let old = r#"{"theme":"light"}"#;
+        let is_shown_after = |is_agents_shown, applied_settings_version, json| {
+            let current = Preferences {
+                is_agents_shown,
+                applied_settings_version,
+                ..Preferences::default()
+            };
+            apply_portable(&current, json, true, installed).is_agents_shown
+        };
+        let applied = Some(Uuid::new_v4());
+        assert!(is_shown_after(true, applied, old));
+        assert!(is_shown_after(true, None, old));
+        // A new device takes them over as they were; later its own choice stays.
+        assert!(is_shown_after(false, None, old));
+        assert!(!is_shown_after(false, applied, old));
+
+        let hidden = r#"{"is_agents_shown":false}"#;
+        assert!(!is_shown_after(true, applied, hidden));
+        assert!(!is_shown_after(false, None, hidden));
     }
 
     #[test]

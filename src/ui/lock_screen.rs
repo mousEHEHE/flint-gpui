@@ -25,9 +25,9 @@ const FOOTER_LINE: f32 = 16.;
 const FOOTER_MIN_WINDOW_HEIGHT: f32 = 480.;
 
 /// The way to the first vault: the onboarding screens, the password, the phrase.
-pub const SETUP_STEPS: usize = 6;
-pub const PASSWORD_STEP: usize = 4;
-pub const PHRASE_STEP: usize = 5;
+pub const SETUP_STEPS: usize = 7;
+pub const PASSWORD_STEP: usize = 5;
+pub const PHRASE_STEP: usize = 6;
 
 /// How long the way from one step to the next is on screen.
 const TURN: Duration = Duration::from_millis(300);
@@ -368,7 +368,7 @@ mod tests {
 
     #[test]
     fn a_turn_starts_on_the_old_step_and_ends_on_the_new_one() {
-        for (from, to) in [(1, 2), (2, 1), (0, 3), (3, 4), (4, 3)] {
+        for (from, to) in [(1, 2), (2, 1), (0, 4), (4, 5), (5, 4)] {
             let at = |t| Turn { from, to, t };
             assert_eq!((at(0.).leaving(), at(0.).coming()), (1., 0.));
             assert_eq!((at(1.).leaving(), at(1.).coming()), (0., 1.));

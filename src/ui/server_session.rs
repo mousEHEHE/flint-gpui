@@ -1382,6 +1382,7 @@ impl ServerSession {
                 expected_host_key: None,
                 totp: None,
                 forward_agent: false,
+                is_legacy: false,
             },
             proxy: None,
         };
@@ -2127,6 +2128,15 @@ impl ServerSession {
             is_transient: false,
         };
         self.give_up(failure, cx);
+    }
+
+    /// The host may be the target, a jump host or the server in the left pane.
+    pub(crate) fn set_legacy(&self, entry_id: &str, is_legacy: bool) {
+        let peer_route = self.peer.as_ref().map(|peer| &peer.route);
+        for route in std::iter::once(&self.route).chain(peer_route) {
+            let mut route = route.lock().expect("route mutex");
+            set_hop_legacy(&mut route, entry_id, is_legacy);
+        }
     }
 
     /// Leave the error card and let the parked reconnect loop try again with
@@ -3386,6 +3396,13 @@ pub(crate) fn set_hop_password(
     true
 }
 
+/// `is_legacy` of a host that was edited, for the next connect over this route.
+fn set_hop_legacy(route: &mut SshRoute, entry_id: &str, is_legacy: bool) {
+    for hop in route.hops_mut().filter(|hop| hop.entry_id == entry_id) {
+        hop.is_legacy = is_legacy;
+    }
+}
+
 /// The hop signs in with a password and none is saved: the server saw an
 /// empty one, so there is nothing to call rejected.
 fn is_hop_password_empty(route: &SshRoute, entry_id: &str) -> bool {
@@ -3839,6 +3856,7 @@ mod tests {
         crate::ssh::SshHop {
             totp: None,
             forward_agent: false,
+            is_legacy: false,
             entry_id: entry_id.to_string(),
             label: entry_id.to_string(),
             host: format!("{entry_id}.internal"),
@@ -4188,6 +4206,23 @@ mod tests {
     fn capitalize_first_handles_empty_and_non_ascii() {
         assert_eq!(capitalize_first(""), "");
         assert_eq!(capitalize_first("échec"), "Échec");
+    }
+
+    #[test]
+    fn an_edited_host_is_an_old_server_wherever_it_stands_on_the_route() {
+        let mut route = SshRoute {
+            jumps: vec![hop("gate"), hop("inner")],
+            target: hop("web"),
+            proxy: None,
+        };
+        let marked =
+            |route: &SshRoute| -> Vec<bool> { route.hops().map(|hop| hop.is_legacy).collect() };
+        set_hop_legacy(&mut route, "gate", true);
+        assert_eq!(marked(&route), [true, false, false]);
+        set_hop_legacy(&mut route, "web", true);
+        set_hop_legacy(&mut route, "gate", false);
+        set_hop_legacy(&mut route, "other", true);
+        assert_eq!(marked(&route), [false, false, true]);
     }
 
     #[test]

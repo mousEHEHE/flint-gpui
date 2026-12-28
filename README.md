@@ -1,8 +1,5 @@
 # flint
 
-> [!WARNING]
-> This is experimental software, primarily built with AI.
-
 SSH and SFTP client for desktop. Terminal and file manager in one window, and your hosts and keys are stored in encrypted file on your disk. I made it for myself because I hate Electron.
 
 It is written in Rust with [GPUI](https://www.gpui.rs/), the UI framework from Zed.
@@ -13,7 +10,7 @@ It is written in Rust with [GPUI](https://www.gpui.rs/), the UI framework from Z
 
 ![local and remote files over a terminal](docs/split.png)
 
-I work on it with my friend Opus. It works for me, but there are bugs for sure and many things are not done yet. Please don't expect too much.
+It works for me, but there are bugs for sure and many things are not done yet.
 
 ## Download
 
@@ -30,11 +27,13 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Always open a host in tmux, so programs go on when the connection drops.
 - Jump hosts, SOCKS5 and HTTP proxy, and `ProxyCommand` (also read from `~/.ssh/config`).
 - Agent forwarding, turned on per host.
+- Old routers and servers that only know SHA-1 key exchange and CBC ciphers, turned on per host.
 - New ed25519 keys made in the app, in the same format `ssh-keygen` writes.
 - Add a key to a host's `authorized_keys` from Settings, over the sign-in the host already has.
 - Port forwarding: local, remote and dynamic.
 - Docker and Podman containers, systemd services with their logs, processes, open ports and tmux sessions of a server, in the Tools tab of the side panel. A port can be forwarded with one click.
-- Terminal with tabs and search. It can suggest commands from shell history of the server.
+- Terminal with tabs and search, also by regular expression. It can suggest commands from shell history of the server.
+- Save the output of a terminal to a text file, from its right-click menu.
 - Jump to the previous or next command with Cmd+Up and Cmd+Down (Ctrl+Up and Ctrl+Down on Windows and Linux), copy the output of one command, and see which one failed, when the shell marks its commands (OSC 133). Settings > Terminal has the line for bash and zsh.
 - Two terminals side by side: Cmd+D (Ctrl+Shift+D on Windows and Linux), again to join them.
 - A grid of terminals from all open hosts: Cmd+G (Ctrl+Shift+G on Windows and Linux). Switch tiles on to type into several of them at once.
@@ -50,8 +49,10 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Snippets.
 - Import from `~/.ssh/config`, with jump hosts, port forwards and remote commands, and from PuTTY on Windows with its `.ppk` keys. Also from files of MobaXterm, Xshell and SecureCRT, and from CSV. The passwords in these are not read. A `.ppk` key can also be added in Settings.
 - Claude Code and other AI agents can run commands and read and write files on the hosts you choose (`flint mcp`). Off by default, asks before each call or allows a host, and never gives them a password or key.
+- On first start you choose what you use, and the rest is hidden. You can change it in Settings.
 - Interface in ten languages: English, Russian, German, Spanish, French, Portuguese (Brazil), Hindi, Chinese (simplified), Japanese and Korean.
 - Everything is kept in a vault with master password and a 24-word recovery phrase.
+- The vault can lock by itself after 5, 15 or 60 minutes without keys or mouse, and when the computer sleeps. Both are off until you turn them on in settings.
 - Export of your own hosts, keys and snippets to one encrypted file, and import from it.
 - Deleted hosts, keys and snippets can be restored for 30 days on the same computer.
 - Updates install from the app, then it restarts. The app checks that the build is signed with my key before it installs it.
@@ -92,7 +93,6 @@ sudo apt install build-essential clang cmake pkg-config \
 ## What is missing
 
 - No X11 forwarding.
-- The vault does not lock by itself, only when you lock it.
 - A paused file transfer does not survive closing its tab or the app.
 - Linux build is almost not tested.
 - Nobody did a security audit of it.

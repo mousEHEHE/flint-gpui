@@ -254,8 +254,13 @@ impl ServerSession {
             true => None,
             false => self.sudo_offer(),
         };
+        let host_name = match is_local {
+            true => tr("Local"),
+            false => self.conn_info.display_name(),
+        };
         let terminal = cx.new(|cx| {
             let mut view = TerminalView::new(shell, cx);
+            view.host_name = host_name.to_string();
             view.is_local = is_local;
             view.tmux = tmux;
             view.sudo_offer = sudo_offer;
@@ -1445,7 +1450,7 @@ impl ServerSession {
                     })
                     .on_click(cx.listener(|this, _, _, cx| this.open_extra_terminal(cx))),
             );
-            if !self.is_local {
+            if !self.is_local && Preferences::is_local_terminal_shown(cx) {
                 strip = strip.child(
                     header_button("terminal-tab-local")
                         .map(|el| {

@@ -179,7 +179,7 @@ impl ServerPanel {
             return NextStep::Wait(CONNECT_RETRY);
         };
         let needs_info = self.info.is_none();
-        let needs_sample = !self.is_unsupported && is_any_metric_shown(cx);
+        let needs_sample = !self.is_unsupported && Preferences::is_any_metric_shown(cx);
         if !needs_info && !needs_sample {
             return NextStep::Wait(TICK);
         }
@@ -266,15 +266,19 @@ impl ServerPanel {
     }
 
     pub(crate) fn show_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        if !Preferences::is_panel_section_shown(PanelSection::Tools, cx) {
+            Preferences::set_panel_section_shown(PanelSection::Tools, true, cx);
+        }
         self.set_tab(Tab::Tools, cx);
         self.tools.update(cx, |tools, cx| tools.pick(tool, cx));
     }
 
-    /// The Snippets tab can be hidden in Settings.
+    /// The Snippets and Tools tabs can be hidden in Settings.
     fn visible_tab(&self, cx: &gpui::App) -> Tab {
-        let is_snippets_shown = Preferences::is_panel_section_shown(PanelSection::Snippets, cx);
+        let is_shown = |section| Preferences::is_panel_section_shown(section, cx);
         match self.tab {
-            Tab::Snippets if !is_snippets_shown => Tab::Overview,
+            Tab::Snippets if !is_shown(PanelSection::Snippets) => Tab::Overview,
+            Tab::Tools if !is_shown(PanelSection::Tools) => Tab::Overview,
             tab => tab,
         }
     }
@@ -338,21 +342,23 @@ impl ServerPanel {
             segment(id, label, visible_tab == tab, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
         };
-        let is_snippets_shown = Preferences::is_panel_section_shown(PanelSection::Snippets, cx);
+        let is_shown = |section| Preferences::is_panel_section_shown(section, cx);
         segments()
             .child(option(
                 "server-panel-overview",
                 Tab::Overview,
                 tr("Overview"),
             ))
-            .when(is_snippets_shown, |el| {
+            .when(is_shown(PanelSection::Snippets), |el| {
                 el.child(option(
                     "server-panel-snippets",
                     Tab::Snippets,
                     tr("Snippets"),
                 ))
             })
-            .child(option("server-panel-tools", Tab::Tools, tr("Tools")))
+            .when(is_shown(PanelSection::Tools), |el| {
+                el.child(option("server-panel-tools", Tab::Tools, tr("Tools")))
+            })
     }
 
     /// The vault entry of the session's host.
@@ -588,19 +594,6 @@ fn format_bytes(bytes: u64) -> String {
     } else {
         format!("{value:.1} {}", tr(UNITS[unit]))
     }
-}
-
-/// The live readings feed only these sections; with all of them hidden the
-/// server is not asked every two seconds.
-fn is_any_metric_shown(cx: &gpui::App) -> bool {
-    [
-        PanelSection::Cpu,
-        PanelSection::Memory,
-        PanelSection::Network,
-        PanelSection::Disks,
-    ]
-    .into_iter()
-    .any(|section| Preferences::is_panel_section_shown(section, cx))
 }
 
 #[cfg(test)]

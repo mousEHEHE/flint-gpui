@@ -4314,6 +4314,12 @@ impl AppView {
                             .is_some_and(|vm| vm.is_team_record(id));
                         let forwards = forward_runtimes(entry, is_team_host);
                         this.push_edits_to_session(id, forwards, entry.is_tmux, cx);
+                        // Also in the sessions that go through this host.
+                        for session in &this.tabs {
+                            session
+                                .read(cx)
+                                .set_legacy(&id.to_string(), entry.is_legacy);
+                        }
                     }
                     this.key_share_asked = None;
                     this.close_server_form(window, cx);
@@ -5108,6 +5114,8 @@ fn quick_connect_entry(
         totp: None,
         is_tmux: false,
         had_extras: false,
+        is_legacy: false,
+        had_legacy: false,
         created_at: now,
         updated_at: now,
     }

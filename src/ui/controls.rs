@@ -29,7 +29,7 @@ pub(crate) const PAGE_MARGIN: f32 = 48.;
 /// Room on the right when the window is narrower than the column.
 pub(crate) const PAGE_END: f32 = 24.;
 /// Side padding of every row in a card.
-const ROW_INSET: f32 = 16.;
+pub(crate) const ROW_INSET: f32 = 16.;
 /// How far a hover or selection plate reaches past the text on both sides. It stays
 /// `PLATE_GAP` away from the card's edges and the lines between rows.
 pub(crate) const PLATE_OUTSET: f32 = ROW_INSET - PLATE_GAP;

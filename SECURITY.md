@@ -44,13 +44,15 @@ What a removed member already downloaded stays on their device. Change the passw
 
 ## Updates
 
-The app checks for a new version on `flint.mouse.pw`. You can turn it off in settings. It downloads the file to your Downloads folder and checks size and SHA-256, but never runs it.
+The app checks for a new version on `flint.mouse.pw`. You can turn it off in settings. When you press Update, it downloads the file to your Downloads folder, puts the new version in place of the old one and restarts.
 
-There is no signature check. The hash comes from the same server as the file, so it only shows that the download is not broken. The macOS build is signed and notarized, so macOS checks it. The Windows build is not signed.
+Every build is signed with my Ed25519 key, and the public half is inside the app. The signature covers the platform, the version and the SHA-256 of the file. The app does not offer a build without a valid signature, and does not install a file with another size or hash. So someone who takes over the server can't push their own build. On macOS the app also checks that the new version has my Apple developer signature.
+
+The first download from the site is not checked this way. The macOS build is signed and notarized, so macOS checks it. The Windows build has no Windows code signature, so Windows shows a warning.
 
 ## Known problems
 
-- The vault does not lock by itself.
+- The vault does not lock by itself until you turn it on in settings. It can lock after some time without keys or mouse, and when the computer sleeps. Unsaved changes hold the lock back for a while.
 - Open sessions keep passwords and keys in memory to reconnect, also when the vault is locked. Close the tab to drop them.
 - Only the vault key is wiped from memory on lock. Other secrets are freed but not zeroed.
 - The log file is plain text and has host names and user names in it.

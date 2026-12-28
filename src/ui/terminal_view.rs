@@ -129,6 +129,8 @@ pub struct TerminalView {
     pub(crate) title: Option<String>,
     /// The title the program in the terminal set.
     pub(crate) program_title: Option<String>,
+    /// The host the shell runs on, as the tabs call it.
+    pub(crate) host_name: String,
     /// A shell on this computer, also when it sits in a server's tab.
     pub(crate) is_local: bool,
     /// Set for a terminal of a host that always opens in tmux.
@@ -337,6 +339,7 @@ impl TerminalView {
             startup_label: None,
             title: None,
             program_title: None,
+            host_name: String::new(),
             is_local: false,
             tmux: None,
             last_snapshot: None,
@@ -658,7 +661,7 @@ impl TerminalView {
     }
 
     /// Items for the right-click menu. Copy/Paste appear only when there's
-    /// something to act on; Select All and Clear are always available.
+    /// something to act on; the items from Select All on are always available.
     fn terminal_menu_items(&self, cx: &mut Context<Self>) -> Vec<ContextMenuItem> {
         let has_selection = self.selection.is_some();
         let has_clipboard = cx.read_from_clipboard().is_some_and(|item| {
@@ -717,6 +720,15 @@ impl TerminalView {
             cx.listener(|this, _, window, cx| {
                 this.context_menu = None;
                 this.on_select_all(&SelectAll, window, cx);
+            }),
+        ));
+        items.push(ContextMenuItem::new(
+            "term-save-output",
+            tr("Save Output\u{2026}"),
+            cx.listener(|this, _, window, cx| {
+                this.context_menu = None;
+                this.save_output(window, cx);
+                cx.notify();
             }),
         ));
         items.push(ContextMenuItem::new(

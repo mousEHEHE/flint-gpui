@@ -409,6 +409,7 @@ mod tests {
         SshHop {
             totp: None,
             forward_agent: false,
+            is_legacy: false,
             entry_id: entry_id.to_string(),
             label: entry_id.to_string(),
             host: format!("{entry_id}.internal"),

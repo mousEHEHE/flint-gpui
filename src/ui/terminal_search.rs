@@ -5,13 +5,14 @@
 //! scrollback and scroll them into view. The matching itself happens in the shell
 //! worker, which owns the terminal buffer: see [`flint_core::term_emulator`].
 
+use flint_core::term_emulator::BadPattern;
 use gpui::prelude::*;
 use gpui::{actions, div, AnyElement, App, Context, Entity, Focusable as _, KeyBinding, Window};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
-    Icon, IconName, Sizable as _,
+    ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _,
 };
 
 use crate::i18n::tr;
@@ -53,7 +54,36 @@ pub struct SearchState {
     position: usize,
     /// Matches in the whole buffer. `None` = not counted (yet, or at all,
     /// because the session ended), which must not be shown as "no matches".
-    total: Option<usize>,
+    total: Option<Result<usize, BadPattern>>,
+    /// The query is a regular expression. Kept while the terminal lives.
+    is_regex: bool,
+}
+
+impl SearchState {
+    /// Whether a reply of the worker still belongs to what is searched now.
+    fn is_current(&self, query: &str, is_regex: bool) -> bool {
+        self.query == query && self.is_regex == is_regex
+    }
+
+    fn has_matches(&self) -> bool {
+        matches!(self.total, Some(Ok(total)) if total > 0)
+    }
+
+    /// Text on the right of the field: how many hits there are, and which one the
+    /// user is on once they start stepping. Stays empty while the count is
+    /// unknown, so a session that ended mid-search claims nothing.
+    fn status(&self) -> String {
+        if self.query.is_empty() {
+            return String::new();
+        }
+        match (self.position, self.total) {
+            (_, None) => String::new(),
+            (_, Some(Err(BadPattern))) => tr("bad pattern").to_string(),
+            (_, Some(Ok(0))) => tr("no matches").to_string(),
+            (0, Some(Ok(total))) => trf!("{total} found", total = total),
+            (position, Some(Ok(total))) => format!("{position}/{total}"),
+        }
+    }
 }
 
 impl TerminalView {
@@ -130,12 +160,13 @@ impl TerminalView {
         cx.notify();
 
         let shell = self.shell.clone();
+        let is_regex = self.search.is_regex;
         cx.spawn(async move |this, cx| {
-            let total = shell.set_search(query.clone()).await;
+            let total = shell.set_search(query.clone(), is_regex).await;
             let _ = this.update(cx, |view, cx| {
                 // Typing while the worker was counting: the reply belongs to a
                 // query that is already gone.
-                if view.search.query != query {
+                if !view.search.is_current(&query, is_regex) {
                     return;
                 }
                 view.search.total = total;
@@ -153,28 +184,38 @@ impl TerminalView {
         self.set_search_query(self.search.query.clone(), cx);
     }
 
+    fn toggle_regex(&mut self, cx: &mut Context<Self>) {
+        self.search.is_regex = !self.search.is_regex;
+        self.recount_search(cx);
+        cx.notify();
+    }
+
     fn step_search(&mut self, forward: bool, cx: &mut Context<Self>) {
         // Nothing to step through, or the session is gone and the buffer can no
         // longer be searched.
-        if !matches!(self.search.total, Some(total) if total > 0) {
+        if !self.search.has_matches() {
             return;
         }
 
         let query = self.search.query.clone();
+        let is_regex = self.search.is_regex;
         let shell = self.shell.clone();
         cx.spawn(async move |this, cx| {
             let progress = shell.step_search(forward).await;
             let _ = this.update(cx, |view, cx| {
                 // Counting the whole scrollback takes a moment; by now the user
                 // may have typed on, and these numbers belong to the old query.
-                if view.search.query != query {
+                // A step into a bad pattern must not turn it into "no matches".
+                if !view.search.is_current(&query, is_regex)
+                    || matches!(view.search.total, Some(Err(_)))
+                {
                     return;
                 }
                 let Some((position, total)) = progress else {
                     return;
                 };
                 view.search.position = position;
-                view.search.total = Some(total);
+                view.search.total = Some(Ok(total));
                 cx.notify();
             });
         })
@@ -192,7 +233,7 @@ impl TerminalView {
 
         let shell = self.shell.clone();
         cx.spawn(async move |_, _| {
-            shell.set_search(String::new()).await;
+            shell.set_search(String::new(), false).await;
         })
         .detach();
 
@@ -200,19 +241,24 @@ impl TerminalView {
         cx.notify();
     }
 
-    /// Text on the right of the field: how many hits there are, and which one the
-    /// user is on once they start stepping. Stays empty while the count is
-    /// unknown, so a session that ended mid-search claims nothing.
-    fn search_status(&self) -> String {
-        if self.search.query.is_empty() {
-            return String::new();
-        }
-        match (self.search.position, self.search.total) {
-            (_, None) => String::new(),
-            (_, Some(0)) => tr("no matches").to_string(),
-            (0, Some(total)) => trf!("{total} found", total = total),
-            (position, Some(total)) => format!("{position}/{total}"),
-        }
+    fn render_regex_toggle(&self, cx: &mut Context<Self>) -> Button {
+        let is_on = self.search.is_regex;
+        Button::new("search-regex")
+            .ghost()
+            .small()
+            .size(rems_from_px(24.))
+            .px_0()
+            .selected(is_on)
+            .toggled(is_on)
+            .text_color(if is_on {
+                cx.theme().foreground
+            } else {
+                flint_theme::text_dim()
+            })
+            .when(is_on, |button| button.bg(flint_theme::row_selected()))
+            .child(".*")
+            .tooltip(tr("Regular expression"))
+            .on_click(cx.listener(|this, _, _window, cx| this.toggle_regex(cx)))
     }
 
     pub(crate) fn render_search_bar(
@@ -262,6 +308,7 @@ impl TerminalView {
                 .child(
                     div()
                         .flex_1()
+                        .min_w_0()
                         .child(Input::new(input).small().appearance(false)),
                 )
                 .child(
@@ -269,8 +316,9 @@ impl TerminalView {
                         .flex_none()
                         .text_size(rems_from_px(12.))
                         .text_color(flint_theme::text_dim())
-                        .child(self.search_status()),
+                        .child(self.search.status()),
                 )
+                .child(self.render_regex_toggle(cx))
                 .child(
                     Button::new("search-prev")
                         .ghost()
@@ -300,5 +348,43 @@ impl TerminalView {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reply_for_another_query_or_mode_is_stale() {
+        let mut search = SearchState {
+            query: "a.c".into(),
+            ..SearchState::default()
+        };
+        assert!(search.is_current("a.c", false));
+        assert!(!search.is_current("a.", false));
+        assert!(!search.is_current("a.c", true));
+        search.is_regex = true;
+        assert!(!search.is_current("a.c", false));
+        assert!(search.is_current("a.c", true));
+    }
+
+    #[test]
+    fn a_bad_pattern_is_not_shown_as_no_matches() {
+        let search = |total, position| SearchState {
+            query: "a(".into(),
+            total,
+            position,
+            ..SearchState::default()
+        };
+        let bad = search(Some(Err(BadPattern)), 0);
+        assert_eq!(bad.status(), "bad pattern");
+        assert!(!bad.has_matches());
+        let none = search(Some(Ok(0)), 0);
+        assert_eq!(none.status(), "no matches");
+        assert!(!none.has_matches());
+        assert_eq!(search(None, 0).status(), "");
+        assert_eq!(search(Some(Ok(3)), 2).status(), "2/3");
+        assert!(search(Some(Ok(3)), 0).has_matches());
     }
 }

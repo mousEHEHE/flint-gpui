@@ -3,7 +3,9 @@ use gpui::{App, Context, SharedString, Window};
 use gpui_component::v_flex;
 
 use crate::i18n::tr;
-use crate::preferences::{HostSubtitle, PanelSection, Preferences, RECENT_HOSTS_LIMITS};
+use crate::preferences::{
+    HostSubtitle, PanelSection, Preferences, RECENT_HOSTS_LIMITS, USED_FEATURES,
+};
 use crate::ui::confirm_dialog::{self, Question};
 
 use super::common::{is_modified, reset_to_default, row, with_reset};
@@ -13,6 +15,7 @@ use crate::ui::controls::{self, group, Choice};
 impl SettingsView {
     pub(super) fn render_sidebar_panels(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         v_flex()
+            .child(group(tr("What you use"), render_used_features(cx)))
             .child(group(tr("Sidebar"), self.render_sidebar_options(cx)))
             .child(group(tr("Server panel"), render_panel_section_options(cx)))
             .child(group("", vec![render_reset_all(cx).into_any_element()]))
@@ -117,7 +120,21 @@ impl SettingsView {
     }
 }
 
-/// A switch row with its reset button.
+fn render_used_features(cx: &App) -> Vec<gpui::AnyElement> {
+    USED_FEATURES
+        .iter()
+        .map(|feature| {
+            let control = switch_with_reset(feature.id, feature.is_shown, feature.set_shown, cx);
+            row(
+                tr(feature.title),
+                Some(tr(feature.description).into()),
+                control,
+            )
+            .into_any_element()
+        })
+        .collect()
+}
+
 fn switch_row(
     id: &'static str,
     label: &'static str,
@@ -125,18 +142,26 @@ fn switch_row(
     set: fn(&mut Preferences, bool),
     cx: &App,
 ) -> gpui::AnyElement {
+    row(label, None, switch_with_reset(id, get, set, cx)).into_any_element()
+}
+
+fn switch_with_reset(
+    id: &'static str,
+    get: fn(&Preferences) -> bool,
+    set: fn(&mut Preferences, bool),
+    cx: &App,
+) -> gpui::Div {
     let is_on = get(cx.global::<Preferences>());
     let switch = controls::switch(id, is_on, move |is_on, _, cx| {
         Preferences::update(cx, |prefs| set(prefs, is_on))
     });
-    let control = with_reset(
+    with_reset(
         SharedString::from(format!("{id}-reset")),
         is_on != get(&Preferences::default()),
         move |_, cx| reset_to_default(cx, |prefs, default| set(prefs, get(&default))),
         switch,
         cx,
-    );
-    row(label, None, control).into_any_element()
+    )
 }
 
 /// Which blocks the server panel shows. The panel's own menu does the same.
@@ -187,6 +212,9 @@ fn reset_sidebar_panels(_: &mut Window, cx: &mut App) {
         p.is_sidebar_groups_shown = default.is_sidebar_groups_shown;
         p.is_sidebar_pinned_shown = default.is_sidebar_pinned_shown;
         p.is_feedback_button_shown = default.is_feedback_button_shown;
+        p.is_local_terminal_shown = default.is_local_terminal_shown;
+        p.is_agents_shown = default.is_agents_shown;
+        p.is_old_servers_shown = default.is_old_servers_shown;
         p.hidden_panel_sections = default.hidden_panel_sections;
     });
 }

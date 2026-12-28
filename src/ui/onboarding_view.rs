@@ -3,10 +3,10 @@ use gpui::{
     div, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
     Stateful, Window,
 };
-use gpui_component::{button::Button, h_flex, v_flex, Icon, IconName};
+use gpui_component::{button::Button, checkbox::Checkbox, h_flex, v_flex, Icon, IconName};
 
 use crate::i18n::tr;
-use crate::preferences::{Preferences, ThemePreference, UpdateChecks};
+use crate::preferences::{Preferences, ThemePreference, UpdateChecks, UsedFeature, USED_FEATURES};
 use crate::theme::ThemeLibrary;
 use crate::ui::controls::{self, row, ListSelect, OpenDropdown};
 use crate::ui::sync_picture::{self, sync_picture};
@@ -26,13 +26,15 @@ enum Screen {
     Theme,
     Terminal,
     Basics,
+    Features,
     Storage,
 }
 
-const SCREENS: [Screen; 4] = [
+const SCREENS: [Screen; 5] = [
     Screen::Theme,
     Screen::Terminal,
     Screen::Basics,
+    Screen::Features,
     Screen::Storage,
 ];
 
@@ -284,6 +286,27 @@ impl OnboardingView {
         }
     }
 
+    fn render_features(&self, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        let prefs = cx.global::<Preferences>();
+        let rows = USED_FEATURES
+            .iter()
+            .map(|feature| render_feature(feature, (feature.is_shown)(prefs)))
+            .collect();
+        let body = controls::group_body(rows).w(rems_from_px(ROWS_WIDTH));
+        let top = page_top()
+            .child(lock_screen::header(
+                tr("What do you use?"),
+                Some(tr(
+                    "The rest stays out of your way. You can change this any time in Settings.",
+                )),
+            ))
+            .child(lock_screen::scroll_area("onboarding-features", body).flex_1());
+        Page {
+            top,
+            bottom: self.continue_button(window, cx),
+        }
+    }
+
     fn render_storage(&self, window: &mut Window, cx: &mut Context<Self>) -> Page {
         let finish = |wants_sign_in| {
             cx.listener(move |_, _, _, cx| cx.emit(OnboardingEvent::Finished { wants_sign_in }))
@@ -370,6 +393,7 @@ impl OnboardingView {
             Screen::Theme => self.render_theme(window, cx),
             Screen::Terminal => self.render_terminal(window, cx),
             Screen::Basics => self.render_basics(window, cx),
+            Screen::Features => self.render_features(window, cx),
             Screen::Storage => self.render_storage(window, cx),
         }
     }
@@ -430,6 +454,31 @@ fn page_layer(screen: Screen) -> Stateful<Div> {
         .pb(rems_from_px(16.))
         .gap(rems_from_px(16.))
         .items_center()
+}
+
+/// A click anywhere on the row toggles it, up to the edges of the card.
+fn render_feature(feature: &'static UsedFeature, is_shown: bool) -> AnyElement {
+    let toggle =
+        move |cx: &mut App| Preferences::update(cx, |prefs| (feature.set_shown)(prefs, !is_shown));
+    let checkbox = Checkbox::new(feature.id)
+        .checked(is_shown)
+        .accessibility_label(tr(feature.title))
+        .on_click(move |_, _, cx| {
+            // The row would toggle it back.
+            cx.stop_propagation();
+            toggle(cx);
+        });
+    row(
+        tr(feature.title),
+        Some(tr(feature.description).into()),
+        checkbox,
+    )
+    .id(format!("{}-row", feature.id))
+    .mx(rems_from_px(-controls::ROW_INSET))
+    .px(rems_from_px(controls::ROW_INSET))
+    .cursor_pointer()
+    .on_click(move |_, _, cx| toggle(cx))
+    .into_any_element()
 }
 
 fn storage_card(
