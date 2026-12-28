@@ -88,6 +88,11 @@
   "VNC, not SSH": "VNC, а не SSH",
   "Welcome to flint": "Добро пожаловать во flint",
   "What do you use?": "Чем вы пользуетесь?",
+  "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": [
+    "Окна с хоста выключены у {count} хоста. Включите их в настройках хоста, если доверяете ему.",
+    "Окна с хоста выключены у {count} хостов. Включите их в настройках хоста, если доверяете ему.",
+    "Окна с хоста выключены у {count} хостов. Включите их в настройках хоста, если доверяете ему."
+  ],
   "Where should your hosts live?": "Где хранить ваши хосты?",
   "You can change these any time in Settings.": "Их всегда можно изменить в настройках.",
   "You can turn sync on or off later in Settings.": "Синхронизацию можно включить или выключить позже в настройках.",

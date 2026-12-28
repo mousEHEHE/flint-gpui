@@ -60,6 +60,7 @@
   "VNC, not SSH": "是 VNC，不是 SSH",
   "Welcome to flint": "欢迎使用 flint",
   "What do you use?": "你会用到哪些功能？",
+  "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": "{count} 台主机的窗口显示现已关闭。请在你信任的主机的设置中开启。",
   "Where should your hosts live?": "主机信息要保存在哪里？",
   "You can change these any time in Settings.": "这些设置之后随时可在设置中更改。",
   "You can turn sync on or off later in Settings.": "之后可在设置中开启或关闭同步。",

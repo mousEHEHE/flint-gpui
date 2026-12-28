@@ -137,8 +137,10 @@ async fn drive_peer(conn: SshConnection, this: &WeakEntity<ServerSession>, cx: &
                 .update(cx, |session, cx| {
                     session.show_code_wait(Link::Peer, &entry_id, wait, cx)
                 }),
-            // Nothing starts a forward on this connection.
-            SshConnectionEvent::ForwardChanged { .. } => Ok(()),
+            // Nothing starts a forward or a shell on this connection.
+            SshConnectionEvent::ForwardChanged { .. } | SshConnectionEvent::X11Failed { .. } => {
+                Ok(())
+            }
             SshConnectionEvent::Disconnected => break,
         };
         if handled.is_err() {
@@ -409,6 +411,7 @@ mod tests {
         SshHop {
             totp: None,
             forward_agent: false,
+            forward_x11: None,
             is_legacy: false,
             text_encoding: None,
             entry_id: entry_id.to_string(),

@@ -39,6 +39,8 @@ const _: &[&str] = &[
     key!("Too many wrong passwords. Try again in an hour."),
     key!("Wrong password for this account."),
     key!("The host closed the connection."),
+    key!("The host refused to show its windows here. Its sshd_config needs “X11Forwarding yes”, and xauth must be installed on it."),
+    key!("A program on the host wants to open a window, but no X server answers on this computer. Install an X server and start it."),
     key!("The root session ended."),
     key!("Wrong password."),
     key!("You stopped reconnecting."),
@@ -170,6 +172,7 @@ const TEMPLATES: &[&str] = &[
         "the server rejected this key for user '{user}'. Its certificate is valid only from {date}"
     ),
     key!("the server rejected this key for user '{user}'. Its certificate expired on {date}"),
+    key!("A program on the host wants to open a window, but no X server answers on this computer. Install {name} and start it."),
     key!("'{name}' is a team host with a ProxyCommand, and flint never runs one from a team."),
     key!("{path} is written, but the rest of the old file could not be cut off: {reason}"),
     key!("'{name}' uses an encrypted key. Save its passphrase with the key in Settings."),

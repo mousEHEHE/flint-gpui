@@ -81,6 +81,10 @@
   "VNC, not SSH": "VNC, não SSH",
   "Welcome to flint": "Boas-vindas ao flint",
   "What do you use?": "O que você usa?",
+  "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": [
+    "As janelas do host agora estão desativadas em {count} host. Ative-as nas configurações de um host em que você confia.",
+    "As janelas do host agora estão desativadas em {count} hosts. Ative-as nas configurações de um host em que você confia."
+  ],
   "Where should your hosts live?": "Onde seus hosts devem ficar?",
   "You can change these any time in Settings.": "Você pode mudar isso quando quiser em Configurações.",
   "You can turn sync on or off later in Settings.": "Você pode ativar ou desativar a sincronização depois em Configurações.",

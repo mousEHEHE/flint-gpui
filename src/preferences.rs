@@ -411,7 +411,7 @@ pub struct UsedFeature {
     pub set_shown: fn(&mut Preferences, bool),
 }
 
-pub static USED_FEATURES: [UsedFeature; 5] = [
+pub static USED_FEATURES: [UsedFeature; 6] = [
     UsedFeature {
         id: "uses-tools",
         title: key!("Docker and services"),
@@ -450,6 +450,13 @@ pub static USED_FEATURES: [UsedFeature; 5] = [
         description: key!("Allows old, weak encryption for the hosts you pick"),
         is_shown: |prefs| prefs.is_old_servers_shown,
         set_shown: |prefs, is_shown| prefs.is_old_servers_shown = is_shown,
+    },
+    UsedFeature {
+        id: "uses-x11",
+        title: key!("Programs with windows on servers"),
+        description: key!("Shows their windows here, for the hosts you pick"),
+        is_shown: |prefs| prefs.is_x11_shown,
+        set_shown: |prefs, is_shown| prefs.is_x11_shown = is_shown,
     },
 ];
 
@@ -687,6 +694,8 @@ pub struct Preferences {
     pub is_agents_shown: bool,
     #[serde(default)]
     pub is_old_servers_shown: bool,
+    #[serde(default)]
+    pub is_x11_shown: bool,
     /// The sidebar card offering the Termius import was closed or used.
     #[serde(default)]
     pub is_termius_offer_retired: bool,
@@ -1033,6 +1042,7 @@ impl Default for Preferences {
             is_local_terminal_shown: true,
             is_agents_shown: false,
             is_old_servers_shown: false,
+            is_x11_shown: false,
             is_termius_offer_retired: false,
             file_sort: Default::default(),
             is_copy_on_select: false,
@@ -2161,7 +2171,7 @@ mod tests {
         let old: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert!(old.is_agents_shown);
         assert!(old.is_local_terminal_shown);
-        assert!(!old.is_old_servers_shown);
+        assert!(!old.is_old_servers_shown && !old.is_x11_shown);
         let imported = Preferences::import_json(&Preferences::default(), br#"{"theme":"light"}"#);
         assert!(imported.unwrap().is_agents_shown);
 
@@ -2179,7 +2189,7 @@ mod tests {
     fn a_used_feature_is_switched_and_saved() {
         let new_user = Preferences::default();
         let is_on = USED_FEATURES.each_ref().map(|f| (f.is_shown)(&new_user));
-        assert_eq!(is_on, [true, true, true, false, false]);
+        assert_eq!(is_on, [true, true, true, false, false, false]);
 
         for feature in &USED_FEATURES {
             for is_shown in [false, true] {

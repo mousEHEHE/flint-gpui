@@ -27,6 +27,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Always open a host in tmux, so programs go on when the connection drops.
 - Jump hosts, SOCKS5 and HTTP proxy, and `ProxyCommand` (also read from `~/.ssh/config`).
 - Agent forwarding, turned on per host.
+- X11 forwarding, turned on per host: a program with a window, started on a server, opens on your computer. Needs XQuartz on macOS or VcXsrv on Windows.
 - Old routers and servers that only know SHA-1 key exchange and CBC ciphers, turned on per host.
 - Terminal text in KOI8-R, Windows-1251, GBK and other old encodings, chosen per host.
 - New ed25519 keys made in the app, in the same format `ssh-keygen` writes.
@@ -96,7 +97,6 @@ sudo apt install build-essential clang cmake pkg-config \
 
 ## What is missing
 
-- No X11 forwarding.
 - A paused file transfer does not survive closing its tab.
 - Linux build is almost not tested.
 - Nobody did a security audit of it.

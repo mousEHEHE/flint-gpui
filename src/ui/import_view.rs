@@ -733,6 +733,8 @@ pub struct ImportCounts {
     autostarts_off: usize,
     /// Hosts of a backup that no longer forward the agent.
     agents_off: usize,
+    /// Hosts of a backup that no longer show their windows here.
+    x11_off: usize,
     /// Hosts of a backup whose startup snippet was not chosen.
     startups_lost: usize,
     /// Why the vault file could not be written. The entries are in the
@@ -802,6 +804,14 @@ impl ImportCounts {
                 ),
             ),
             (
+                self.x11_off,
+                trn!(
+                    self.x11_off,
+                    "Windows from the host are now off for {count} host. Turn them on in the settings of a host you trust.",
+                    "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust."
+                ),
+            ),
+            (
                 self.startups_lost,
                 trn!(
                     self.startups_lost,
@@ -867,6 +877,7 @@ fn write_all(
         counts.keys_missing = brought.keys_missing;
         counts.autostarts_off = brought.autostarts_off;
         counts.agents_off = brought.agents_off;
+        counts.x11_off = brought.x11_off;
         counts.startups_lost = brought.startups_lost;
     });
     if let Err(e) = saved {
@@ -970,6 +981,7 @@ fn write_selected(
                 had_extras: false,
                 is_legacy: false,
                 text_encoding: None,
+                forward_x11: false,
                 had_legacy: false,
                 created_at: now,
                 updated_at: now,
@@ -2171,6 +2183,7 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
             startup_snippet: None,
             snippets: Vec::new(),
             forward_agent: false,
+            forward_x11: false,
             proxy_command: Some("nc %h %p".to_string()),
             color: None,
             totp: None,

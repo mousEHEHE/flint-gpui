@@ -979,6 +979,12 @@ async fn drive_connection(
                     return SessionOutcome::Gone;
                 }
             }
+            SshConnectionEvent::X11Failed { reason } => {
+                let told = this.update(cx, |session, cx| session.tell_x11_failure(reason, cx));
+                if told.is_err() {
+                    return SessionOutcome::Gone;
+                }
+            }
             SshConnectionEvent::Disconnected => break,
         }
     }
@@ -1003,6 +1009,8 @@ pub struct ServerSession {
     pub(crate) os: Option<String>,
     /// The host's colour index, as of the vault's last change.
     pub(crate) color: Option<u8>,
+    /// Why programs on the host cannot open windows here, as last told.
+    told_x11_failure: Option<String>,
     pub(crate) tmux: TmuxSessions,
     /// The start of the attempt, or the last answer the user gave during it.
     connecting_since: Instant,
@@ -1296,6 +1304,7 @@ impl ServerSession {
             conn_info: stored_conn,
             os: None,
             color: None,
+            told_x11_failure: None,
             tmux: TmuxSessions::default(),
             connecting_since: Instant::now(),
             is_files_focus_pending: false,
@@ -1386,6 +1395,7 @@ impl ServerSession {
                 expected_host_key: None,
                 totp: None,
                 forward_agent: false,
+                forward_x11: None,
                 is_legacy: false,
                 text_encoding: None,
             },
@@ -1396,6 +1406,7 @@ impl ServerSession {
             conn_info,
             os: None,
             color: None,
+            told_x11_failure: None,
             tmux: TmuxSessions::default(),
             connecting_since: Instant::now(),
             is_files_focus_pending: false,
@@ -2311,6 +2322,15 @@ impl ServerSession {
             cx.emit(ServerSessionEvent::Failed(message));
         }
         cx.notify();
+    }
+
+    /// Once: every program and every reconnect would say the same again.
+    fn tell_x11_failure(&mut self, reason: String, cx: &mut Context<Self>) {
+        if self.told_x11_failure.as_ref() == Some(&reason) {
+            return;
+        }
+        cx.emit(ServerSessionEvent::Failed(tr_error(&reason)));
+        self.told_x11_failure = Some(reason);
     }
 
     /// The forwards to start on a new connection.
@@ -3889,6 +3909,7 @@ mod tests {
         crate::ssh::SshHop {
             totp: None,
             forward_agent: false,
+            forward_x11: None,
             is_legacy: false,
             text_encoding: None,
             entry_id: entry_id.to_string(),

@@ -219,6 +219,12 @@ const ENTRIES: &[SearchEntry] = &[
     ),
     entry(
         SidebarPanels,
+        key!("Programs with windows on servers"),
+        "what you use x11 forwarding gui xquartz vcxsrv чем пользуетесь окна графика \
+         программы проброс",
+    ),
+    entry(
+        SidebarPanels,
         key!("Show recent hosts"),
         "sidebar recent боковая панель последние",
     ),

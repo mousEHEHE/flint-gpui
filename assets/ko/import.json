@@ -60,6 +60,7 @@
   "VNC, not SSH": "SSH가 아닌 VNC",
   "Welcome to flint": "flint에 오신 것을 환영합니다",
   "What do you use?": "무엇을 사용하시나요?",
+  "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": "호스트 {count}개의 창 표시가 꺼졌습니다. 신뢰하는 호스트의 설정에서 켜세요.",
   "Where should your hosts live?": "호스트를 어디에 보관할까요?",
   "You can change these any time in Settings.": "설정에서 언제든지 바꿀 수 있습니다.",
   "You can turn sync on or off later in Settings.": "동기화는 나중에 설정에서 켜거나 끌 수 있습니다.",

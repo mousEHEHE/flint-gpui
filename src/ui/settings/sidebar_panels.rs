@@ -215,6 +215,7 @@ fn reset_sidebar_panels(_: &mut Window, cx: &mut App) {
         p.is_local_terminal_shown = default.is_local_terminal_shown;
         p.is_agents_shown = default.is_agents_shown;
         p.is_old_servers_shown = default.is_old_servers_shown;
+        p.is_x11_shown = default.is_x11_shown;
         p.hidden_panel_sections = default.hidden_panel_sections;
     });
 }

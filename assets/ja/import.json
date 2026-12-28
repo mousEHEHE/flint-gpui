@@ -60,6 +60,7 @@
   "VNC, not SSH": "SSHではなくVNC",
   "Welcome to flint": "flintへようこそ",
   "What do you use?": "何を使いますか?",
+  "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": "{count}件のホストでウィンドウの表示をオフにしました。信頼するホストは、そのホストの設定でオンにしてください。",
   "Where should your hosts live?": "ホストをどこに保存しますか?",
   "You can change these any time in Settings.": "これらは「設定」でいつでも変更できます。",
   "You can turn sync on or off later in Settings.": "同期は後から「設定」でオン／オフできます。",

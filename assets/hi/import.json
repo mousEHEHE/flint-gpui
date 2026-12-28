@@ -81,6 +81,10 @@
   "VNC, not SSH": "VNC, SSH नहीं",
   "Welcome to flint": "flint में आपका स्वागत है",
   "What do you use?": "आप क्या इस्तेमाल करते हैं?",
+  "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": [
+    "{count} होस्ट के लिए होस्ट की विंडो अब बंद हैं। जिस होस्ट पर आप भरोसा करते हैं, उसकी सेटिंग्स में इन्हें चालू करें।",
+    "{count} होस्ट के लिए होस्ट की विंडो अब बंद हैं। जिस होस्ट पर आप भरोसा करते हैं, उसकी सेटिंग्स में इन्हें चालू करें।"
+  ],
   "Where should your hosts live?": "आपके होस्ट कहाँ रहें?",
   "You can change these any time in Settings.": "आप इन्हें सेटिंग्स में कभी भी बदल सकते हैं।",
   "You can turn sync on or off later in Settings.": "आप सिंक को बाद में सेटिंग्स में चालू या बंद कर सकते हैं।",

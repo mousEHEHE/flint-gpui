@@ -13,7 +13,7 @@ use crate::vault::SettingsState;
 /// The preferences that suit every device, by JSON key, with the banner's name for each.
 /// Sizes of this screen and window, see-through, security, the recording of sessions and the
 /// sidebar layout (synced on its own) stay on each device.
-const SYNCED_SETTINGS: [(&str, &str); 30] = [
+const SYNCED_SETTINGS: [(&str, &str); 31] = [
     ("theme", key!("theme")),
     ("dark_theme", key!("dark theme")),
     ("light_theme", key!("light theme")),
@@ -44,6 +44,7 @@ const SYNCED_SETTINGS: [(&str, &str); 30] = [
     ("is_local_terminal_shown", key!("what you use")),
     ("is_agents_shown", key!("what you use")),
     ("is_old_servers_shown", key!("what you use")),
+    ("is_x11_shown", key!("what you use")),
 ];
 
 /// A family that is missing here would fall back to the default, so the local one stays.

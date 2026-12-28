@@ -38,6 +38,7 @@ use crate::vault::{
     AuthMethod, HostSnippet, PortForward, ProxyChoice, ProxyDefSummary, ServerEntry,
     ServerEntrySummary, VaultError,
 };
+use crate::x11_forward::X_SERVER;
 
 #[derive(Clone, Copy)]
 pub enum FormMode {
@@ -103,6 +104,7 @@ struct FormValues {
     is_tmux: bool,
     is_legacy: bool,
     text_encoding: Option<String>,
+    forward_x11: bool,
     color: Option<u8>,
     proxy: ProxyChoice,
     tag_names: Vec<String>,
@@ -152,6 +154,7 @@ pub struct ServerFormView {
     is_tmux: bool,
     is_legacy: bool,
     text_encoding: Option<String>,
+    forward_x11: bool,
     /// Kept as it is when a newer build chose one this build does not know.
     color: Option<u8>,
     proxy: ProxyChoice,
@@ -504,6 +507,7 @@ impl ServerFormView {
             is_tmux: prefill.as_ref().is_some_and(|e| e.is_tmux),
             is_legacy: prefill.as_ref().is_some_and(|e| e.is_legacy),
             text_encoding: prefill.as_ref().and_then(|e| e.text_encoding.clone()),
+            forward_x11: prefill.as_ref().is_some_and(|e| e.forward_x11),
             color: prefill.as_ref().and_then(|e| e.color),
             proxy: prefill.as_ref().map(|e| e.proxy).unwrap_or_default(),
             proxy_command_input,
@@ -515,6 +519,7 @@ impl ServerFormView {
                     || e.is_tmux
                     || e.is_legacy
                     || e.text_encoding.is_some()
+                    || e.forward_x11
                     || e.proxy != ProxyChoice::Default
                     || e.proxy_command.is_some()
             }),
@@ -613,6 +618,7 @@ impl ServerFormView {
             is_tmux: self.is_tmux,
             is_legacy: self.is_legacy,
             text_encoding: self.text_encoding.clone(),
+            forward_x11: self.forward_x11,
             color: self.color,
             proxy: self.proxy,
             tag_names: self.tag_names.clone(),
@@ -1121,6 +1127,7 @@ impl ServerFormView {
                 had_extras: false,
                 is_legacy: self.is_legacy,
                 text_encoding: self.text_encoding.clone(),
+                forward_x11: self.forward_x11,
                 had_legacy: false,
                 created_at: now,
                 updated_at: now,
@@ -1154,6 +1161,7 @@ impl ServerFormView {
                 had_extras: false,
                 is_legacy: self.is_legacy,
                 text_encoding: self.text_encoding.clone(),
+                forward_x11: self.forward_x11,
                 had_legacy: false,
                 created_at: *created_at,
                 updated_at: now,
@@ -1848,6 +1856,7 @@ impl Render for ServerFormView {
                         .children(proxy_field)
                         .child(self.render_proxy_command(cx))
                         .child(self.render_agent_forwarding(cx))
+                        .when(self.is_x11_shown(cx), |el| el.child(self.render_x11(cx)))
                         .child(self.render_tmux(cx))
                         .when(self.is_old_encryption_shown(cx), |el| {
                             el.child(self.render_old_encryption(cx))
@@ -2093,10 +2102,12 @@ impl ServerFormView {
         };
         let agent =
             (self.forward_agent && !self.is_team_host(cx)).then_some(tr("Forwards the agent"));
+        let x11 = (self.forward_x11 && !self.is_team_host(cx)).then_some(tr("Shows its windows"));
         let proxy_command = self.proxy_command(cx).is_some().then_some("ProxyCommand");
         [jump, forwards, startup]
             .into_iter()
             .chain(agent.map(str::to_string))
+            .chain(x11.map(str::to_string))
             .chain(proxy_command.map(str::to_string))
             .chain(self.is_tmux.then(|| tr("Opens in tmux").to_string()))
             .chain(self.is_legacy.then(|| tr("Old encryption").to_string()))
@@ -2323,6 +2334,53 @@ impl ServerFormView {
                     .label(tr("Forward SSH agent"))
                     .on_click(cx.listener(|this, checked: &bool, _, cx| {
                         this.forward_agent = *checked;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                div()
+                    .text_size(rems_from_px(12.))
+                    .text_color(crate::theme::muted_gray())
+                    .child(note),
+            )
+    }
+
+    /// Also when the choice is hidden, a host that has it shows it.
+    fn is_x11_shown(&self, cx: &App) -> bool {
+        let had_it = self.initial.as_ref().is_some_and(|form| form.forward_x11);
+        cx.global::<Preferences>().is_x11_shown || had_it || self.forward_x11
+    }
+
+    fn render_x11(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let is_team_host = self.is_team_host(cx);
+        let note = match X_SERVER {
+            _ if is_team_host => tr(
+                "Not for team hosts: anyone who edits the host could see the windows of everyone \
+                 who connects to it, and what they type.",
+            )
+            .to_string(),
+            Some(program) => trf!(
+                "For programs with windows, over X11. Needs {program} on this computer. The host \
+                 can then see your other X11 windows and what you type in them, so turn it on \
+                 only for hosts you trust.",
+                program = program
+            ),
+            None => tr(
+                "For programs with windows, over X11. Needs an X server on this computer. The \
+                 host can then see your other X11 windows and what you type in them, so turn it \
+                 on only for hosts you trust.",
+            )
+            .to_string(),
+        };
+        v_flex()
+            .gap_1()
+            .child(
+                Checkbox::new("forward-x11")
+                    .checked(self.forward_x11 && !is_team_host)
+                    .disabled(is_team_host)
+                    .label(tr("Show windows from the host"))
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.forward_x11 = *checked;
                         cx.notify();
                     })),
             )
@@ -3644,6 +3702,7 @@ mod tests {
             jump_id: None,
             startup: Startup::None,
             forward_agent: false,
+            forward_x11: false,
             is_tmux: false,
             is_legacy: false,
             text_encoding: None,
@@ -3683,6 +3742,11 @@ mod tests {
             ..values()
         };
         assert!(encoded != values());
+        let with_x11 = FormValues {
+            forward_x11: true,
+            ..values()
+        };
+        assert!(with_x11 != values());
         let mut rule = forward(ForwardKind::Local, "127.0.0.1", 8080);
         let before = FormValues {
             forwards: format!("{:?}", [&rule]),

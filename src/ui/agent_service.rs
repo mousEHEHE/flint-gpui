@@ -559,6 +559,7 @@ impl AgentService {
             route::route_for(vault, &entry, credential).map_err(|_| failed(NOT_CONNECTED))?;
         // The agent's commands must not sign in elsewhere with the user's keys.
         route.target.forward_agent = false;
+        route.target.forward_x11 = None;
         Ok(route)
     }
 

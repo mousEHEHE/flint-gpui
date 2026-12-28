@@ -233,6 +233,7 @@ pub(crate) mod tests {
             startup_snippet: None,
             snippets: Vec::new(),
             forward_agent: false,
+            forward_x11: false,
             proxy_command: None,
             color: None,
             totp: None,
