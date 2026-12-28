@@ -61,9 +61,7 @@ pub fn remember(window: &Window, cx: &mut App) {
             WindowBounds::Fullscreen(_) => WindowState::Fullscreen,
         },
     };
-    if Preferences::window_placement(cx) != Some(placement) {
-        Preferences::update(cx, |prefs| prefs.window_placement = Some(placement));
-    }
+    Preferences::set_window_placement(placement, cx);
 }
 
 /// Where to open the window. `None` when nothing usable was saved.

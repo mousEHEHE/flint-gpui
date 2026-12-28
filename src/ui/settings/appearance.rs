@@ -633,7 +633,7 @@ pub(crate) fn apply_appearance(window: &mut Window, cx: &mut App) {
     crate::theme::apply_fonts(cx);
     let theme = cx.global::<Preferences>().theme;
     crate::theme::apply_preference(theme, Some(window), cx);
-    window.set_background_appearance(crate::theme::window_background(cx));
+    crate::theme::apply_window_background(window, cx);
     crate::app_icon::apply(cx);
     crate::theme::apply_ui_scale(cx);
 }
@@ -642,6 +642,7 @@ pub(crate) fn apply_appearance(window: &mut Window, cx: &mut App) {
 pub(crate) fn set_theme_preference(pref: ThemePreference, window: &mut Window, cx: &mut App) {
     Preferences::update(cx, |prefs| prefs.theme = pref);
     crate::theme::apply_preference(pref, Some(window), cx);
+    crate::theme::apply_window_background(window, cx);
 }
 
 /// Why the terminal stays the same after a theme change.

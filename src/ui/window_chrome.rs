@@ -152,7 +152,8 @@ pub fn title_leading(
     #[cfg(not(target_os = "macos"))]
     let left_pad = {
         let _ = window;
-        px(6.)
+        // As far from the side as from the top.
+        px(10.)
     };
     h_flex()
         .flex_none()
@@ -171,14 +172,6 @@ pub fn title_leading(
                 on_click,
             )
         }))
-        .when(cfg!(not(target_os = "macos")), |row| {
-            row.child(
-                div()
-                    .text_size(rems_from_px(12.))
-                    .text_color(crate::theme::muted_gray())
-                    .child("Flint"),
-            )
-        })
 }
 
 /// The left end of the main column's title row, up to its first text. The
@@ -196,7 +189,7 @@ pub fn title_margin(leading: Option<Div>) -> Div {
 pub fn taken_width(has_leading: bool, has_update_mark: bool, has_controls: bool) -> f32 {
     let mut width = 0.;
     if has_leading {
-        width += 152.;
+        width += if cfg!(target_os = "macos") { 152. } else { 78. };
     }
     if has_update_mark {
         width += 130.;

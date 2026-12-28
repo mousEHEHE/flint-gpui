@@ -711,6 +711,15 @@ pub fn window_background(cx: &App) -> WindowBackgroundAppearance {
     }
 }
 
+/// Turns the blur behind the window on or off, as the preferences say.
+pub fn apply_window_background(window: &Window, cx: &App) {
+    let background = window_background(cx);
+    #[cfg(windows)]
+    crate::native_window::set_background(window, background, is_light());
+    #[cfg(not(windows))]
+    window.set_background_appearance(background);
+}
+
 /// What the root paints under every screen where the window can blur: nothing
 /// while it does, so the panes' own fills show, else the solid panel colour
 /// that gpui-component's root paints elsewhere.
@@ -779,7 +788,7 @@ pub fn set_theme_choice(is_light: bool, id: String, cx: &mut App) {
 /// 0 turns the blur off and paints every pane solid.
 pub fn set_translucency(amount: u8, window: &mut Window, cx: &mut App) {
     Preferences::update(cx, |prefs| prefs.translucency = amount.min(100));
-    window.set_background_appearance(window_background(cx));
+    apply_window_background(window, cx);
     reapply(cx);
 }
 

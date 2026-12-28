@@ -1915,6 +1915,8 @@ impl ServersView {
                                             .min_w(rems_from_px(
                                                 8. * host_count.to_string().len() as f32,
                                             ))
+                                            // gpui lines up the boxes, not the letters in them.
+                                            .pb(rems_from_px(1.))
                                             .text_size(rems_from_px(13.))
                                             .font_weight(gpui::FontWeight::MEDIUM)
                                             .text_color(text_dim)

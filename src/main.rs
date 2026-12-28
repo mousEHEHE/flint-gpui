@@ -24,6 +24,8 @@ mod import;
 mod import_files;
 mod logging;
 mod mcp;
+#[cfg(windows)]
+mod native_window;
 mod open_tabs;
 mod preferences;
 mod release_message;
@@ -153,11 +155,11 @@ fn main() {
                 |window, cx| {
                     window
                         .observe_window_appearance(|window, cx| {
-                            if cx.global::<Preferences>().theme != ThemePreference::System {
-                                return;
+                            if cx.global::<Preferences>().theme == ThemePreference::System {
+                                let mode = ThemeMode::from(window.appearance());
+                                theme::apply_mode(mode, Some(window), cx);
                             }
-                            let mode = ThemeMode::from(window.appearance());
-                            theme::apply_mode(mode, Some(window), cx);
+                            theme::apply_window_background(window, cx);
                         })
                         .detach();
 
@@ -169,6 +171,9 @@ fn main() {
                         })
                         .detach();
 
+                    #[cfg(windows)]
+                    native_window::keep_drag_smooth(window);
+                    theme::apply_window_background(window, cx);
                     theme::sync_ui_scale(window, cx);
                     let view = cx.new(|cx| RootView::new(window, cx));
                     // gpui defaults every line box to 1.618x the font size, which

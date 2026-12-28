@@ -2,6 +2,7 @@
 //!
 //! Lives next to `file_associations.json` so the app keeps one config folder.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -451,7 +452,7 @@ pub struct Preferences {
     #[serde(default, deserialize_with = "or_default")]
     pub folder_bookmarks: FolderBookmarks,
     #[serde(default, deserialize_with = "or_default")]
-    pub window_placement: Option<WindowPlacement>,
+    pub window_placement: Cell<Option<WindowPlacement>>,
     #[serde(default, deserialize_with = "or_default")]
     pub language: Language,
     #[serde(default, deserialize_with = "or_default")]
@@ -881,7 +882,7 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             folder_bookmarks: FolderBookmarks::default(),
-            window_placement: None,
+            window_placement: Cell::new(None),
             language: Language::default(),
             theme: ThemePreference::default(),
             dark_theme: default_dark_theme(),
@@ -1233,7 +1234,17 @@ impl Preferences {
     }
 
     pub fn window_placement(cx: &gpui::App) -> Option<WindowPlacement> {
-        cx.try_global::<Self>()?.window_placement
+        cx.try_global::<Self>()?.window_placement.get()
+    }
+
+    /// Tells no observer: they would redraw every view on each step of a drag.
+    pub fn set_window_placement(placement: WindowPlacement, cx: &mut gpui::App) {
+        let Some(prefs) = cx.try_global::<Self>() else {
+            return;
+        };
+        if prefs.window_placement.replace(Some(placement)) != Some(placement) {
+            Self::save_when_settled(cx);
+        }
     }
 
     pub fn is_sidebar_group_open(id: uuid::Uuid, cx: &gpui::App) -> bool {
@@ -1552,7 +1563,7 @@ impl Preferences {
             lock_after: current.lock_after,
             is_locked_on_sleep: current.is_locked_on_sleep,
             folder_bookmarks: current.folder_bookmarks.clone(),
-            window_placement: current.window_placement,
+            window_placement: current.window_placement.clone(),
             pinned_hosts: current.pinned_hosts.clone(),
             open_sidebar_groups: current.open_sidebar_groups.clone(),
             device_id: current.device_id,
@@ -1638,7 +1649,7 @@ mod tests {
             r#"{"x": 1.0, "y": 2.0, "width": 1000.0, "height": 700.0, "state": "maximized"}"#,
         )
         .unwrap();
-        assert!(prefs.window_placement.is_some());
+        assert!(prefs.window_placement.get().is_some());
 
         let file = serde_json::to_vec(&prefs).unwrap();
         let read: Preferences = serde_json::from_slice(&file).unwrap();
@@ -1658,7 +1669,7 @@ mod tests {
         let broken = r#"{"folder_bookmarks": {"hosts": 3}, "window_placement": {"x": "left"}}"#;
         let broken: Preferences = serde_json::from_str(broken).unwrap();
         assert_eq!(broken.folder_bookmarks, FolderBookmarks::default());
-        assert!(broken.window_placement.is_none());
+        assert!(broken.window_placement.get().is_none());
     }
 
     #[test]
