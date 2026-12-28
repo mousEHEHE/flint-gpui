@@ -71,11 +71,8 @@ impl Tiles {
     }
 
     pub(crate) fn move_border(&mut self, border: usize, x: f32, y: f32) {
-        let Some(layout) = &mut self.layout else {
-            return;
-        };
-        if let Some(ratio) = layout.borders().get(border).map(|b| b.ratio_at(x, y)) {
-            layout.set_ratio(border, ratio);
+        if let Some(layout) = &mut self.layout {
+            layout.move_border(border, x, y);
         }
     }
 
@@ -106,7 +103,7 @@ impl Tiles {
             return false;
         }
         match &mut self.layout {
-            Some(layout) => layout.split(beside, new),
+            Some(layout) => layout.split(beside, new, layout.longer_side(beside)),
             None => self.layout = Some(Pane::Leaf(new)),
         }
         self.maximized = None;

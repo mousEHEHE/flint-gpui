@@ -43,6 +43,7 @@ use crate::ui::feedback_view::{FeedbackEvent, FeedbackView};
 use crate::ui::hidden_hosts;
 use crate::ui::host_labels::{self, LabelChange};
 use crate::ui::import_view::{ImportView, ImportViewEvent};
+use crate::ui::kept_transfers::{kept_note, KeptTransfers};
 use crate::ui::name_dialog::{self, NameRequest};
 use crate::ui::passphrase_prompt::{PassphrasePromptEvent, PassphrasePromptView};
 use crate::ui::server_form::{FormEvent, FormMode, ServerFormView};
@@ -86,6 +87,7 @@ actions!(
         NewTerminal,
         OpenLocalTerminal,
         SplitTerminal,
+        JoinTerminals,
         SplitLocalTerminal,
         ToggleSftpPane,
         ToggleSidebar,
@@ -96,7 +98,8 @@ actions!(
         NextTerminalTab,
         PrevTerminalTab,
         CloseTerminalTab,
-        FocusOtherPane,
+        FocusNextPane,
+        FocusPreviousPane,
         ActivateTab1,
         ActivateTab2,
         ActivateTab3,
@@ -235,7 +238,12 @@ impl AppView {
         let servers_view = cx.new(|cx| ServersView::new(vault_state.clone(), window, cx));
         let sidebar = cx.new(|cx| Sidebar::new(vault_state.clone(), window, cx));
 
-        cx.observe(&vault_state, |this, _, cx| {
+        cx.observe(&vault_state, |this, vault_state, cx| {
+            vault_state.update(cx, |vault_state, cx| {
+                if let Some(vault) = vault_state.manager() {
+                    cx.default_global::<KeptTransfers>().follow_vault(vault);
+                }
+            });
             this.follow_renamed_hosts(cx);
             this.follow_host_colors(cx);
         })
@@ -469,6 +477,7 @@ impl AppView {
                     // macOS keeps running without this view, so no quit would do it.
                     if can_close {
                         this.rescue_editors(cx);
+                        this.keep_transfers(cx);
                         this.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
                     }
                     can_close
@@ -478,11 +487,7 @@ impl AppView {
 
         cx.on_app_quit(|this, cx| {
             this.rescue_editors(cx);
-            let part_files: Vec<_> = this
-                .tabs
-                .iter()
-                .flat_map(|session| session.update(cx, |s, cx| s.remove_part_files(cx)))
-                .collect();
+            let part_files = this.keep_transfers(cx);
             this.delete_hidden_hosts(&hidden_hosts::all(cx), cx);
             this.save_vault_now(cx);
             // gpui waits 200 ms at most (`SHUTDOWN_TIMEOUT`).
@@ -1013,7 +1018,8 @@ impl AppView {
             PaletteCommand::ToggleGrid => self.toggle_grid(window, cx),
             PaletteCommand::ReopenClosedTab => self.reopen_closed_tab(window, cx),
             PaletteCommand::NewTerminal => self.open_extra_terminal(cx),
-            PaletteCommand::ToggleSplit => self.toggle_split(cx),
+            PaletteCommand::SplitTerminal => self.split_terminal(cx),
+            PaletteCommand::JoinTerminals => self.join_terminals(cx),
             PaletteCommand::SwapPanes => {
                 if let Some(session) = self.tabs.get(self.active_tab) {
                     session.update(cx, |session, cx| session.swap_panes(cx));
@@ -3085,13 +3091,12 @@ impl AppView {
         }
     }
 
-    /// How many run, and how many are paused.
-    fn transfer_counts(&self, cx: &App) -> (usize, usize) {
-        let counts = self
-            .tabs
+    /// Before the app quits. The answers come when the servers are done with the transfers.
+    fn keep_transfers(&self, cx: &mut Context<Self>) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+        self.tabs
             .iter()
-            .map(|session| session.read(cx).transfer_counts());
-        counts.fold((0, 0), |sum, count| (sum.0 + count.0, sum.1 + count.1))
+            .flat_map(|session| session.update(cx, |s, cx| s.keep_transfers(cx)))
+            .collect()
     }
 
     fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3119,9 +3124,18 @@ impl AppView {
             .map(|session| session.read(cx).full_screen_count(cx))
             .sum();
         let mut losses = Vec::new();
-        let (transfers, paused) = self.transfer_counts(cx);
-        losses.extend(running_work_note(transfers, programs, None, Closing::App));
-        losses.extend(paused_note(paused));
+        let (mut lost, mut lost_paused, mut kept) = (0, 0, 0);
+        for session in &self.tabs {
+            let session = session.read(cx);
+            let (running, paused) = session.transfer_counts();
+            let (kept_running, kept_paused) = session.transfers_kept_on_quit(cx);
+            lost += running.saturating_sub(kept_running);
+            lost_paused += paused.saturating_sub(kept_paused);
+            kept += kept_running;
+        }
+        losses.extend(running_work_note(lost, programs, None, Closing::App));
+        losses.extend(paused_note(lost_paused));
+        losses.extend(kept_note(kept));
         for session in &self.tabs {
             let session = session.read(cx);
             losses.extend(unsent_note(
@@ -4493,11 +4507,18 @@ impl AppView {
         session.update(cx, |session, cx| session.open_local_beside(cx));
     }
 
-    fn toggle_split(&mut self, cx: &mut Context<Self>) {
+    fn split_terminal(&mut self, cx: &mut Context<Self>) {
         let Some(session) = self.session_on_screen() else {
             return;
         };
-        session.update(cx, |session, cx| session.toggle_split(cx));
+        session.update(cx, |session, cx| session.split_terminal(cx));
+    }
+
+    fn join_terminals(&mut self, cx: &mut Context<Self>) {
+        let Some(session) = self.session_on_screen() else {
+            return;
+        };
+        session.update(cx, |session, cx| session.join_terminals(cx));
     }
 
     fn toggle_sftp_pane(&mut self, cx: &mut Context<Self>) {
@@ -4944,7 +4965,12 @@ impl Render for AppView {
             }))
             .on_action(cx.listener(|this, _: &SplitTerminal, window, cx| {
                 if !this.is_overlay_open(window, cx) {
-                    this.toggle_split(cx);
+                    this.split_terminal(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &JoinTerminals, window, cx| {
+                if !this.is_overlay_open(window, cx) {
+                    this.join_terminals(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &SplitLocalTerminal, window, cx| {
@@ -5017,8 +5043,11 @@ impl Render for AppView {
                     session.update(cx, |session, cx| session.close_active_terminal(window, cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &FocusOtherPane, window, cx| {
-                this.shortcut_in_session(window, cx, |session, _, cx| session.focus_other_pane(cx))
+            .on_action(cx.listener(|this, _: &FocusNextPane, window, cx| {
+                this.shortcut_in_session(window, cx, |session, _, cx| session.step_pane(1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &FocusPreviousPane, window, cx| {
+                this.shortcut_in_session(window, cx, |session, _, cx| session.step_pane(-1, cx))
             }))
             .on_action(cx.listener(|this, _: &ActivateTab1, window, cx| {
                 this.shortcut_activate_tab(0, window, cx)

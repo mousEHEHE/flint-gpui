@@ -1,5 +1,5 @@
-//! How the tiles of the terminal grid share the screen: a tree of halves. Sizes are
-//! fractions of the whole grid.
+//! How the tiles of the terminal grid, or the panes of a session, share the screen: a tree
+//! of halves. Sizes are fractions of the whole.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -167,8 +167,14 @@ impl Pane {
         }
     }
 
-    /// Move the border at this position in `borders`.
-    pub(crate) fn set_ratio(&mut self, border: usize, ratio: f32) {
+    /// Move the border at this position in `borders` under a point of the grid.
+    pub(crate) fn move_border(&mut self, border: usize, x: f32, y: f32) {
+        if let Some(ratio) = self.borders().get(border).map(|b| b.ratio_at(x, y)) {
+            self.set_ratio(border, ratio);
+        }
+    }
+
+    fn set_ratio(&mut self, border: usize, ratio: f32) {
         let mut left = border;
         if let Some(split) = self.split_at_position(&mut left) {
             split.ratio = ratio.clamp(0.1, 0.9);
@@ -190,17 +196,19 @@ impl Pane {
         }
     }
 
-    /// Give half of the tile `at` to `new`, along its longer side.
-    pub(crate) fn split(&mut self, at: TileId, new: TileId) {
+    /// The longer side of a tile when the whole is a window.
+    pub(crate) fn longer_side(&self, tile: TileId) -> Axis {
         // A window is about this much wider than high.
         const WINDOW_SHAPE: f32 = 1.6;
-        let Some((_, area)) = self.rects().into_iter().find(|(tile, _)| *tile == at) else {
-            return;
-        };
-        let axis = match area.width * WINDOW_SHAPE >= area.height {
-            true => Axis::Horizontal,
-            false => Axis::Vertical,
-        };
+        let mut rects = self.rects().into_iter();
+        match rects.find(|(id, _)| *id == tile) {
+            Some((_, area)) if area.width * WINDOW_SHAPE < area.height => Axis::Vertical,
+            _ => Axis::Horizontal,
+        }
+    }
+
+    /// Give half of the tile `at` to `new`.
+    pub(crate) fn split(&mut self, at: TileId, new: TileId, axis: Axis) {
         self.replace(
             at,
             &Self::Split(Box::new(Split {
@@ -221,6 +229,27 @@ impl Pane {
                 split.second.replace(tile, with);
             }
         }
+    }
+
+    /// Exchange two tiles. One that has no place here takes the place of the other.
+    pub(crate) fn swap(&mut self, a: TileId, b: TileId) {
+        match self {
+            Self::Leaf(leaf) if *leaf == a => *leaf = b,
+            Self::Leaf(leaf) if *leaf == b => *leaf = a,
+            Self::Leaf(_) => {}
+            Self::Split(split) => {
+                split.first.swap(a, b);
+                split.second.swap(a, b);
+            }
+        }
+    }
+
+    /// The tile `step` places after `from`, past the ends too.
+    pub(crate) fn step(&self, from: TileId, step: isize) -> Option<TileId> {
+        let tiles = self.tiles();
+        let at = tiles.iter().position(|tile| *tile == from)? as isize;
+        let next = (at + step).rem_euclid(tiles.len() as isize);
+        tiles.get(next as usize).copied()
     }
 
     /// The other half takes the room of a closed tile. `None` when it was the last one.
@@ -348,19 +377,42 @@ mod tests {
 
     #[test]
     fn a_split_halves_the_longer_side() {
+        let split = |pane: &mut Pane, at, new| {
+            pane.split(TileId(at), TileId(new), pane.longer_side(TileId(at)))
+        };
         let mut pane = even(1);
-        pane.split(TileId(0), TileId(1));
+        split(&mut pane, 0, 1);
         assert_eq!(rows(&pane), [2]);
-        pane.split(TileId(1), TileId(2));
-        pane.split(TileId(2), TileId(3));
+        split(&mut pane, 1, 2);
+        split(&mut pane, 2, 3);
         // A quarter of the width is higher than wide.
         let rect = |tile| pane.rects().iter().find(|(id, _)| *id == tile).unwrap().1;
         assert_eq!(rect(TileId(2)).width, 0.25);
         assert_eq!(rect(TileId(3)).height, 0.5);
 
         let before = pane.clone();
-        pane.split(TileId(9), TileId(10));
+        split(&mut pane, 9, 10);
         assert_eq!(pane, before, "no such tile");
+    }
+
+    #[test]
+    fn a_swap_exchanges_two_tiles_or_puts_a_new_one_in() {
+        let mut pane = even(3);
+        pane.swap(TileId(0), TileId(2));
+        assert_eq!(pane.tiles(), [TileId(2), TileId(1), TileId(0)]);
+        pane.swap(TileId(1), TileId(7));
+        assert_eq!(pane.tiles(), [TileId(2), TileId(7), TileId(0)]);
+        pane.swap(TileId(7), TileId(7));
+        assert_eq!(pane.tiles(), [TileId(2), TileId(7), TileId(0)]);
+    }
+
+    #[test]
+    fn a_step_goes_round_the_tiles() {
+        let pane = even(3);
+        assert_eq!(pane.step(TileId(0), 1), Some(TileId(1)));
+        assert_eq!(pane.step(TileId(2), 1), Some(TileId(0)));
+        assert_eq!(pane.step(TileId(0), -1), Some(TileId(2)));
+        assert_eq!(pane.step(TileId(9), 1), None);
     }
 
     #[test]

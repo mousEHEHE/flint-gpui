@@ -16,6 +16,8 @@ All hosts, passwords and keys are in one file, `vault.bin`.
 
 When you change the master password, the data key stays the same. An old copy of `vault.bin` still opens with the old password.
 
+Uploads and downloads that wait for the next start are in `transfers.bin` next to the vault, encrypted with a key derived from the data key, with host ids, paths and file names but no host addresses or passwords.
+
 ## Sync
 
 Sync is optional. The server is not open source, so I can only describe what the client sends.
@@ -55,6 +57,7 @@ The first download from the site is not checked this way. The macOS build is sig
 - The vault does not lock by itself until you turn it on in settings. It can lock after some time without keys or mouse, and when the computer sleeps. Unsaved changes hold the lock back for a while.
 - Open sessions keep passwords and keys in memory to reconnect, also when the vault is locked. Close the tab to drop them.
 - Only the vault key is wiped from memory on lock. Other secrets are freed but not zeroed.
+- The key of `transfers.bin` and the paths and file names of the transfers in it stay in memory after a lock, so that they can be saved when you quit from the lock screen.
 - The log file is plain text and has host names and user names in it.
 - Recordings of server sessions are plain text files without encryption, with everything the servers print. They are off by default, and flint does not delete old ones.
 - Remote files you open or drag out are saved in a cache folder without encryption. Small files from folders you open are also copied there, so drag and drop is fast.

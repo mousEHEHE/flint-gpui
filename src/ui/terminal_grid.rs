@@ -110,17 +110,13 @@ fn is_asking(session: &ServerSession) -> bool {
 struct Borrowed {
     session: WeakEntity<ServerSession>,
     terminal: Option<TileId>,
-    split: Option<(TileId, TileId)>,
+    split: SplitPanes,
 }
 
 impl ServerSession {
     /// Bring the terminal of a tile to the front.
     pub(crate) fn show_tile(&mut self, tile: TileId, cx: &mut Context<Self>) {
-        let ix = self
-            .terminals
-            .iter()
-            .position(|terminal| terminal.read(cx).tile_id == tile);
-        if let Some(ix) = ix {
+        if let Some(ix) = self.tab_of(tile, cx) {
             self.activate_terminal(ix, cx);
         }
     }
@@ -461,14 +457,10 @@ impl TerminalGrid {
         }
         let Some(active) = active else { return };
         if self.borrowed.is_none() {
-            self.borrowed = Some(active.session.update(cx, |session, cx| {
-                let id = |ix: usize| Some(session.terminals.get(ix)?.read(cx).tile_id);
-                let split = session.split;
-                Borrowed {
-                    session: cx.weak_entity(),
-                    terminal: id(session.active_terminal),
-                    split: split.and_then(|(left, right)| Some((id(left)?, id(right)?))),
-                }
+            self.borrowed = Some(active.session.update(cx, |session, cx| Borrowed {
+                session: cx.weak_entity(),
+                terminal: session.active_tile(cx),
+                split: session.split.take(),
             }));
         }
         active.session.update(cx, |session, _| {
@@ -485,17 +477,7 @@ impl TerminalGrid {
             return;
         };
         session.update(cx, |session, cx| {
-            let ids: Vec<TileId> = session
-                .terminals
-                .iter()
-                .map(|terminal| terminal.read(cx).tile_id)
-                .collect();
-            (session.active_terminal, session.split) = panes_given_back(
-                &ids,
-                session.active_terminal,
-                borrowed.terminal,
-                borrowed.split,
-            );
+            session.set_open_panes(borrowed.split, borrowed.terminal, cx)
         });
     }
 
@@ -1027,23 +1009,31 @@ impl TerminalGrid {
     }
 
     fn on_border_drag(&mut self, event: &DragMoveEvent<DraggedBorder>, cx: &mut Context<Self>) {
-        let DraggedBorder(border) = *event.drag(cx);
-        let (area, pointer) = (event.bounds, event.event.position);
-        if area.size.width <= px(0.) || area.size.height <= px(0.) {
-            return;
+        if let Some((border, x, y)) = dragged_border(event, cx) {
+            self.tiles.move_border(border, x, y);
+            cx.notify();
         }
-        self.tiles.move_border(
-            border,
-            (pointer.x - area.left()) / area.size.width,
-            (pointer.y - area.top()) / area.size.height,
-        );
-        cx.notify();
     }
 }
 
-/// The position of a dragged border in `Tiles::borders`. Also the (empty) drag preview.
+/// The border being dragged and where the pointer is, in fractions of the area.
+pub(crate) fn dragged_border(
+    event: &DragMoveEvent<DraggedBorder>,
+    cx: &App,
+) -> Option<(usize, f32, f32)> {
+    let DraggedBorder(border) = *event.drag(cx);
+    let (area, pointer) = (event.bounds, event.event.position);
+    if area.size.width <= px(0.) || area.size.height <= px(0.) {
+        return None;
+    }
+    let x = (pointer.x - area.left()) / area.size.width;
+    let y = (pointer.y - area.top()) / area.size.height;
+    Some((border, x, y))
+}
+
+/// The position of a dragged border in `Pane::borders`. Also the (empty) drag preview.
 #[derive(Clone, Copy)]
-struct DraggedBorder(usize);
+pub(crate) struct DraggedBorder(usize);
 
 impl Render for DraggedBorder {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -1051,7 +1041,8 @@ impl Render for DraggedBorder {
     }
 }
 
-fn render_border(ix: usize, border: Border) -> impl IntoElement {
+/// The strip to drag a border by. The tiles draw their own edges.
+pub(crate) fn render_border(ix: usize, border: Border) -> impl IntoElement {
     let area = border.area;
     let group = SharedString::from(format!("grid-border-{ix}"));
     let line = div()
@@ -1076,7 +1067,10 @@ fn render_border(ix: usize, border: Border) -> impl IntoElement {
             .cursor_row_resize()
             .child(line.top(px(2.)).h(px(2.)).w_full()),
     };
-    strip.on_drag(DraggedBorder(ix), |border, _, _, cx| cx.new(|_| *border))
+    // The press would take the keys from the terminal.
+    strip
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .on_drag(DraggedBorder(ix), |border, _, _, cx| cx.new(|_| *border))
 }
 
 impl Render for TerminalGrid {
@@ -1121,52 +1115,5 @@ impl Render for TerminalGrid {
                     .children(tiles)
                     .children(borders.map(|(ix, border)| render_border(ix, border))),
             )
-    }
-}
-
-/// The active tab and the panes a session gets back when its terminals are `ids` now.
-/// `current` is the active tab until then.
-fn panes_given_back(
-    ids: &[TileId],
-    current: usize,
-    terminal: Option<TileId>,
-    split: Option<(TileId, TileId)>,
-) -> (usize, SplitPanes) {
-    let position = |tile: TileId| ids.iter().position(|id| *id == tile);
-    let (left, right) = match split {
-        Some((left, right)) => (position(left), position(right)),
-        None => (None, None),
-    };
-    // A split pane that closed leaves the keys to the other one.
-    let active = terminal
-        .and_then(position)
-        .or(left)
-        .or(right)
-        .unwrap_or(current.min(ids.len().saturating_sub(1)));
-    (active, left.zip(right))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_session_gets_its_panes_back() {
-        let ids: Vec<TileId> = (0..4).map(|_| TileId::next()).collect();
-        let [a, b, c, _] = ids[..] else { panic!() };
-        // The grid had the keys in the last tab.
-        let split = Some((a, c));
-        assert_eq!(panes_given_back(&ids, 3, Some(c), split), (2, Some((0, 2))));
-        assert_eq!(panes_given_back(&ids, 3, Some(b), None), (1, None));
-        // The tab before them closed meanwhile.
-        assert_eq!(
-            panes_given_back(&[b, c, a], 0, Some(c), split),
-            (1, Some((2, 1)))
-        );
-        // One pane closed: the split ends and the other one has the keys.
-        assert_eq!(panes_given_back(&[b, a], 0, Some(c), split), (1, None));
-        // Everything it showed is gone.
-        assert_eq!(panes_given_back(&[b], 5, Some(c), None), (0, None));
-        assert_eq!(panes_given_back(&[], 0, Some(c), split), (0, None));
     }
 }

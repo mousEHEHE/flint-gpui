@@ -1112,11 +1112,10 @@ pub struct ServerSession {
     pub(crate) server_panel: Entity<ServerPanel>,
     /// A terminal on this computer: no connection, no file panes, no panel.
     pub(crate) is_local: bool,
-    /// Two terminal tabs side by side; see `terminal_tabs::split_after_activate`.
+    /// Several terminal tabs on screen at once.
     pub(crate) split: crate::ui::terminal_tabs::SplitPanes,
-    /// The shell being opened goes into a new right pane.
+    /// The shell being opened goes into a new pane.
     pub(crate) is_split_pending: bool,
-    pub(crate) terminal_split_state: Entity<ResizableState>,
     pub(crate) unseen: UnseenOutput,
 }
 
@@ -1347,7 +1346,6 @@ impl ServerSession {
             is_local: false,
             split: None,
             is_split_pending: false,
-            terminal_split_state: cx.new(|_| ResizableState::default()),
             unseen: UnseenOutput::default(),
         }
     }
@@ -1447,7 +1445,6 @@ impl ServerSession {
             is_local: true,
             split: None,
             is_split_pending: false,
-            terminal_split_state: cx.new(|_| ResizableState::default()),
             unseen: UnseenOutput::default(),
         };
         local.add_terminal(shell, true, None, cx);
@@ -1764,6 +1761,12 @@ impl ServerSession {
         (self.transfers.len() - paused, paused)
     }
 
+    /// Those of them that a quit does not lose.
+    pub(crate) fn transfers_kept_on_quit(&self, cx: &App) -> (usize, usize) {
+        let browser = self.browser.as_ref();
+        browser.map_or((0, 0), |browser| browser.read(cx).kept_on_quit(cx))
+    }
+
     fn has_running_transfer(&self) -> bool {
         self.transfers.iter().any(|t| !t.is_paused)
     }
@@ -2030,6 +2033,7 @@ impl ServerSession {
             if let Some(old) = old_browser {
                 old.update(cx, |old, _| browser.adopt_stopped_transfers(old));
             }
+            browser.restore_kept(cx);
         });
         self.browser = Some(browser);
         self.restore_peer(left_server, cx);
@@ -2665,12 +2669,21 @@ impl ServerSession {
         })
     }
 
-    /// The app quits: nothing else removes the part files of transfers.
-    /// The answers come when the servers are done with it.
-    pub(crate) fn remove_part_files(
+    /// The app quits: keep the transfers that can go on after the next start.
+    /// The answers come when the servers are done with the others.
+    pub(crate) fn keep_transfers(
         &self,
         cx: &mut Context<Self>,
     ) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+        let Some(browser) = &self.browser else {
+            return Vec::new();
+        };
+        browser.update(cx, |browser, cx| browser.keep_transfers(cx))
+    }
+
+    /// Nothing else removes the part files of transfers when the tab closes.
+    /// The answers come when the servers are done with it.
+    fn remove_part_files(&self, cx: &mut Context<Self>) -> Vec<tokio::sync::oneshot::Receiver<()>> {
         let Some(browser) = &self.browser else {
             return Vec::new();
         };

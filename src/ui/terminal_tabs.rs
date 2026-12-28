@@ -7,13 +7,12 @@
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, ClickEvent, Context, Entity, Focusable as _, MouseButton,
-    MouseDownEvent, SharedString, Window,
+    div, px, relative, AnyElement, App, Axis, ClickEvent, Context, Entity, Focusable as _,
+    MouseButton, MouseDownEvent, SharedString, Window,
 };
 use gpui_component::{
     h_flex,
     input::{Input, InputEvent, InputState},
-    resizable::{h_resizable, resizable_panel},
     tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, StyledExt as _, WindowExt as _,
 };
@@ -29,6 +28,7 @@ use crate::tmux::TmuxStart;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::controls::{self, TabStop as _};
+use crate::ui::grid_layout::{Pane, Rect, TileId};
 use crate::ui::image_paste;
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
@@ -38,6 +38,7 @@ use crate::ui::session_recording;
 use crate::ui::shortcut_hints;
 use crate::ui::sidebar::unseen_dot;
 use crate::ui::sudo_prompt::SudoOffer;
+use crate::ui::terminal_grid::{dragged_border, render_border};
 use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
 use crate::ui::tmux_tabs::{self, TmuxTab};
@@ -75,61 +76,30 @@ fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
 
-/// Which tab is active after the one at `closed` is removed, leaving
-/// `remaining` tabs. The active shell stays active; closing it moves to the
-/// tab that slid into its place.
-fn active_after_close(active: usize, closed: usize, remaining: usize) -> usize {
-    let next = if closed < active { active - 1 } else { active };
-    next.min(remaining.saturating_sub(1))
-}
+/// The terminals a session tab shows at once. `None` when it is one.
+pub(crate) type SplitPanes = Option<Pane>;
 
-/// Two terminals side by side: the tab indices of the left and right panes.
-pub(crate) type SplitPanes = Option<(usize, usize)>;
-
-/// The panes after the tab at `closed` is removed. A pane's own tab closing
-/// ends the split; the tabs after it move down one.
-fn split_after_close(split: SplitPanes, closed: usize) -> SplitPanes {
-    let (left, right) = split?;
-    if closed == left || closed == right {
-        return None;
+/// The panes and the active tab when only the terminals in `open` are left. A closed pane
+/// gives its room to its neighbour, and the keys too if it was `active`. `tab` is the active
+/// tab until then.
+fn panes_left(
+    mut split: SplitPanes,
+    mut active: Option<TileId>,
+    tab: usize,
+    open: &[TileId],
+) -> (SplitPanes, usize) {
+    let panes = split.as_ref().map(Pane::tiles).unwrap_or_default();
+    for closed in panes.into_iter().filter(|pane| !open.contains(pane)) {
+        if active == Some(closed) {
+            active = split.as_ref().and_then(|layout| layout.heir(closed));
+        }
+        split = split.and_then(|layout| layout.close(closed));
     }
-    let shift = |ix: usize| if ix > closed { ix - 1 } else { ix };
-    Some((shift(left), shift(right)))
-}
-
-/// Where each tab lands after a reconnect brought `shells` fresh server
-/// shells: local tabs stay, server tabs take the shells in order, and a
-/// server tab left without one goes (`None`).
-fn tabs_after_reconnect(is_local: &[bool], shells: usize) -> Vec<Option<usize>> {
-    let mut kept = 0;
-    let mut used = 0;
-    is_local
-        .iter()
-        .map(|&is_local| {
-            if !is_local {
-                if used == shells {
-                    return None;
-                }
-                used += 1;
-            }
-            kept += 1;
-            Some(kept - 1)
-        })
-        .collect()
-}
-
-/// The panes after tab `target` is picked while `active` has the keys. A tab
-/// already on screen only gets the keys; any other takes the active pane.
-fn split_after_activate(split: SplitPanes, active: usize, target: usize) -> SplitPanes {
-    let (left, right) = split?;
-    if target == left || target == right {
-        return split;
-    }
-    if active == right {
-        Some((left, target))
-    } else {
-        Some((target, right))
-    }
+    let active = active.and_then(|active| open.iter().position(|id| *id == active));
+    (
+        split.filter(|layout| matches!(layout, Pane::Split(_))),
+        active.unwrap_or(tab.min(open.len().saturating_sub(1))),
+    )
 }
 
 /// A terminal tab being dragged onto a pane. `session` keeps the drop to the
@@ -139,17 +109,6 @@ fn split_after_activate(split: SplitPanes, active: usize, target: usize) -> Spli
 pub(crate) struct DraggedTerminalTab {
     session: gpui::EntityId,
     terminal: gpui::EntityId,
-}
-
-/// The panes after tab `dragged` is dropped on the left (`on_left`) or right
-/// pane. A tab dropped on the other pane swaps sides; any other takes the pane.
-fn split_after_drop(split: SplitPanes, dragged: usize, on_left: bool) -> SplitPanes {
-    let (left, right) = split?;
-    Some(match (on_left, dragged == left, dragged == right) {
-        (true, _, true) | (false, true, _) => (right, left),
-        (true, _, _) => (dragged, right),
-        (false, _, _) => (left, dragged),
-    })
 }
 
 /// What the user is about to do while something still runs.
@@ -218,7 +177,7 @@ pub(crate) fn running_work_note(
     Some(format!("{still_running} {consequence}"))
 }
 
-/// Paused transfers live in memory only, and their part files go.
+/// Closing the tab removes the part files of its paused transfers. A quit keeps most of them.
 pub(crate) fn paused_note(count: usize) -> Option<String> {
     (count > 0).then(|| {
         trn!(
@@ -232,6 +191,26 @@ pub(crate) fn paused_note(count: usize) -> Option<String> {
 impl ServerSession {
     pub fn active_terminal(&self) -> Option<&Entity<TerminalView>> {
         self.terminals.get(self.active_terminal)
+    }
+
+    pub(crate) fn active_tile(&self, cx: &App) -> Option<TileId> {
+        Some(self.active_terminal()?.read(cx).tile_id)
+    }
+
+    pub(crate) fn tab_of(&self, tile: TileId, cx: &App) -> Option<usize> {
+        self.terminals
+            .iter()
+            .position(|terminal| terminal.read(cx).tile_id == tile)
+    }
+
+    /// Show `split` with the keys in `active`, less the terminals that are gone.
+    pub(crate) fn set_open_panes(&mut self, split: SplitPanes, active: Option<TileId>, cx: &App) {
+        let open: Vec<TileId> = self
+            .terminals
+            .iter()
+            .map(|terminal| terminal.read(cx).tile_id)
+            .collect();
+        (self.split, self.active_terminal) = panes_left(split, active, self.active_terminal, &open);
     }
 
     /// Wrap a freshly opened shell in a terminal tab at the end of the strip.
@@ -432,17 +411,11 @@ impl ServerSession {
     }
 
     /// Where commands for the server go: the terminal in front, or when that
-    /// one runs on this computer, the other pane, then the first server tab.
+    /// one runs on this computer, another pane, then the first server tab.
     pub(crate) fn server_terminal(&self, cx: &App) -> Option<&Entity<TerminalView>> {
-        let partner = self.split.map(|(left, right)| {
-            if self.active_terminal == left {
-                right
-            } else {
-                left
-            }
-        });
+        let panes = self.split.as_ref().map(Pane::tiles).unwrap_or_default();
         std::iter::once(self.active_terminal)
-            .chain(partner)
+            .chain(panes.into_iter().filter_map(|pane| self.tab_of(pane, cx)))
             .chain(0..self.terminals.len())
             .find(|&ix| self.is_server_terminal(ix, cx))
             .and_then(|ix| self.terminals.get(ix))
@@ -455,12 +428,8 @@ impl ServerSession {
         shells: Vec<(ShellHandle, Option<TmuxTab>)>,
         cx: &mut Context<Self>,
     ) {
+        let active = self.active_tile(cx);
         let old = std::mem::take(&mut self.terminals);
-        let is_local: Vec<bool> = old
-            .iter()
-            .map(|terminal| terminal.read(cx).is_local)
-            .collect();
-        let new_index = tabs_after_reconnect(&is_local, shells.len());
         let mut shells = shells.into_iter();
         for terminal in old {
             if terminal.read(cx).is_local {
@@ -489,14 +458,9 @@ impl ServerSession {
         for (shell, tmux) in shells {
             self.add_terminal(shell, false, tmux, cx);
         }
-        let moved = |ix: usize| new_index.get(ix).copied().flatten();
-        // A shell the server refused to reopen may have been the active one.
-        self.active_terminal = moved(self.active_terminal)
-            .unwrap_or(self.active_terminal)
-            .min(self.terminals.len().saturating_sub(1));
-        self.split = self
-            .split
-            .and_then(|(left, right)| Some((moved(left)?, moved(right)?)));
+        // The server may have refused to reopen some of the shells.
+        let split = self.split.take();
+        self.set_open_panes(split, active, cx);
     }
 
     fn can_open_terminal(&self) -> bool {
@@ -643,7 +607,7 @@ impl ServerSession {
                             )
                             .detach();
                         }
-                        session.show_new_terminal();
+                        session.show_new_terminal(cx);
                         tracing::info!(
                             host = %session.conn_info.display_name(),
                             count = session.terminals.len(),
@@ -680,7 +644,7 @@ impl ServerSession {
         match crate::local_shell::open_local_shell(rows, cols, None) {
             Ok(shell) => {
                 self.add_terminal(shell, true, None, cx);
-                self.show_new_terminal();
+                self.show_new_terminal(cx);
                 cx.notify();
             }
             Err(e) => {
@@ -730,37 +694,42 @@ impl ServerSession {
             .into_any_element()
     }
 
-    /// Show the shell just added at the end: in a new right pane when a split
-    /// asked for it, otherwise in the pane with the keys.
-    fn show_new_terminal(&mut self) {
+    /// Show the shell just added at the end: in half of the pane with the keys when a split
+    /// asked for it, otherwise in that whole pane.
+    fn show_new_terminal(&mut self, cx: &mut Context<Self>) {
         let new = self.terminals.len() - 1;
         if std::mem::take(&mut self.is_split_pending) && new > 0 {
-            self.split = Some((self.active_terminal, new));
-        } else {
-            self.split = split_after_activate(self.split, self.active_terminal, new);
+            self.split_active_pane(new, cx);
         }
-        self.active_terminal = new;
-        self.tab_scroll.scroll_to_item(new);
-        self.is_terminal_focus_pending = true;
+        self.activate_terminal(new, cx);
     }
 
-    /// A shell on this computer next to the server's, in the same tab: in a
-    /// new right pane, or as one more tab when the split is already there.
+    fn split_active_pane(&mut self, new: usize, cx: &App) {
+        let (Some(active), Some(new)) = (self.active_terminal(), self.terminals.get(new)) else {
+            return;
+        };
+        let (active, new) = (active.read(cx), new.read(cx).tile_id);
+        // The area can be low and wide under the files, so the pane as it was drawn counts.
+        let axis = match active.last_element_bounds.map(|bounds| bounds.size) {
+            Some(size) if size.width < size.height => Axis::Vertical,
+            _ => Axis::Horizontal,
+        };
+        self.split
+            .get_or_insert(Pane::Leaf(active.tile_id))
+            .split(active.tile_id, new, axis);
+    }
+
+    /// A shell on this computer in a new pane of the server's tab.
     pub fn open_local_beside(&mut self, cx: &mut Context<Self>) {
         if self.is_split_pending || !self.can_open_terminal() {
             return;
         }
-        self.is_split_pending = self.split.is_none();
+        self.is_split_pending = true;
         self.open_local_terminal(cx);
     }
 
-    /// Open a shell beside the current one, or show one terminal again.
-    pub fn toggle_split(&mut self, cx: &mut Context<Self>) {
-        if self.split.take().is_some() {
-            self.is_terminal_focus_pending = true;
-            cx.notify();
-            return;
-        }
+    /// Open a shell in half of the pane with the keys.
+    pub fn split_terminal(&mut self, cx: &mut Context<Self>) {
         // A held Cmd+D repeats before the first shell arrives.
         if self.is_split_pending || !self.can_open_terminal() {
             return;
@@ -769,9 +738,23 @@ impl ServerSession {
         self.open_terminal(None, cx);
     }
 
+    /// Show one terminal again. The others stay open as tabs.
+    pub fn join_terminals(&mut self, cx: &mut Context<Self>) {
+        if self.split.take().is_some() {
+            self.is_terminal_focus_pending = true;
+            cx.notify();
+        }
+    }
+
+    /// The pane `step` places after the one with the keys.
+    fn pane_after_active(&self, step: isize, cx: &App) -> Option<TileId> {
+        self.split.as_ref()?.step(self.active_tile(cx)?, step)
+    }
+
     pub fn swap_panes(&mut self, cx: &mut Context<Self>) {
-        if let Some((left, right)) = self.split {
-            self.split = Some((right, left));
+        let (active, next) = (self.active_tile(cx), self.pane_after_active(1, cx));
+        if let (Some(layout), Some(active), Some(next)) = (&mut self.split, active, next) {
+            layout.swap(active, next);
             cx.notify();
         }
     }
@@ -790,12 +773,8 @@ impl ServerSession {
             .into_any_element()
     }
 
-    fn drop_tab_on_pane(
-        &mut self,
-        tab: &DraggedTerminalTab,
-        on_left: bool,
-        cx: &mut Context<Self>,
-    ) {
+    /// A terminal that is in another pane changes places with the one here.
+    fn drop_tab_on_pane(&mut self, tab: &DraggedTerminalTab, pane: TileId, cx: &mut Context<Self>) {
         if tab.session != cx.entity_id() {
             return;
         }
@@ -807,75 +786,103 @@ impl ServerSession {
         else {
             return;
         };
-        self.split = split_after_drop(self.split, ix, on_left);
+        let dragged = self.terminals[ix].read(cx).tile_id;
+        let Some(layout) = self.split.as_mut().filter(|l| l.tiles().contains(&pane)) else {
+            return;
+        };
+        layout.swap(pane, dragged);
         self.active_terminal = ix;
         self.is_terminal_focus_pending = true;
         cx.notify();
     }
 
-    /// The active terminal, or both panes of a split. A click in a pane gives
-    /// it the keys, before the terminal itself sees the click.
+    /// The active terminal, or all the panes of a split.
     pub(crate) fn render_terminal_area(
         &self,
         active: &Entity<TerminalView>,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let panes = self.split.and_then(|(left, right)| {
-            Some((
-                (left, self.terminals.get(left)?.clone()),
-                (right, self.terminals.get(right)?.clone()),
-            ))
-        });
-        let Some((left, right)) = panes else {
+        let Some(layout) = &self.split else {
             return self.with_host_line(self.active_terminal, active.clone(), cx);
         };
-        let accent = cx.theme().primary;
-        let pane = |(ix, terminal): (usize, Entity<TerminalView>), on_left: bool| {
-            let is_active = ix == self.active_terminal;
-            // An overlay, not the pane itself: the terminal paints over the pane's background.
-            let drop_target = div()
-                .absolute()
-                .inset_0()
-                .drag_over::<DraggedTerminalTab>(move |style, _, _, cx| {
-                    style
-                        .bg(cx.theme().drop_target.opacity(0.5))
-                        .border_2()
-                        .border_color(accent)
-                })
-                .on_drop(cx.listener(move |this, tab: &DraggedTerminalTab, _, cx| {
-                    this.drop_tab_on_pane(tab, on_left, cx)
-                }));
-            div()
-                .relative()
-                .size_full()
-                .overflow_hidden()
-                .border_t_2()
-                .border_color(if is_active {
-                    accent
-                } else {
-                    gpui::transparent_black()
-                })
-                .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
-                    if this.active_terminal != ix {
-                        this.active_terminal = ix;
-                        cx.notify();
-                    }
-                }))
-                .child(self.with_host_line(ix, terminal, cx))
-                .when(cx.has_active_drag(), |el| el.child(drop_target))
-        };
-        h_resizable("terminal-split")
-            .with_state(&self.terminal_split_state)
-            .child(resizable_panel().child(pane(left, true)))
-            .child(resizable_panel().child(pane(right, false)))
+        let panes = layout
+            .rects()
+            .into_iter()
+            .filter_map(|(pane, area)| self.render_pane(pane, area, cx));
+        let borders = layout.borders().into_iter().enumerate();
+        div()
+            .relative()
+            .size_full()
+            .on_drag_move(cx.listener(|this, event, _, cx| {
+                let dragged = dragged_border(event, cx);
+                if let (Some(layout), Some((border, x, y))) = (&mut this.split, dragged) {
+                    layout.move_border(border, x, y);
+                    cx.notify();
+                }
+            }))
+            .children(panes)
+            .children(borders.map(|(ix, border)| render_border(ix, border)))
             .into_any_element()
     }
 
+    /// A click in a pane gives it the keys, before the terminal itself sees the click.
+    fn render_pane(&self, pane: TileId, area: Rect, cx: &Context<Self>) -> Option<AnyElement> {
+        let ix = self.tab_of(pane, cx)?;
+        let terminal = self.terminals.get(ix)?.clone();
+        let accent = cx.theme().primary;
+        // An overlay, not the pane itself: the terminal paints over the pane's background.
+        let drop_target = div()
+            .absolute()
+            .inset_0()
+            .drag_over::<DraggedTerminalTab>(move |style, _, _, cx| {
+                style
+                    .bg(cx.theme().drop_target.opacity(0.5))
+                    .border_2()
+                    .border_color(accent)
+            })
+            .on_drop(cx.listener(move |this, tab: &DraggedTerminalTab, _, cx| {
+                this.drop_tab_on_pane(tab, pane, cx)
+            }));
+        let content = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .border_t_2()
+            .border_color(match ix == self.active_terminal {
+                true => accent,
+                false => gpui::transparent_black(),
+            })
+            .capture_any_mouse_down(cx.listener(move |this, _, _, cx| {
+                if this.active_terminal != ix {
+                    this.active_terminal = ix;
+                    cx.notify();
+                }
+            }))
+            .child(self.with_host_line(ix, terminal, cx))
+            .when(cx.has_active_drag(), |el| el.child(drop_target));
+        let placed = div()
+            .absolute()
+            .left(relative(area.x))
+            .top(relative(area.y))
+            .w(relative(area.width))
+            .h(relative(area.height))
+            .border_color(cx.theme().border)
+            .when(area.x > 0., |el| el.border_l_1())
+            .when(area.y > 0., |el| el.border_t_1())
+            .child(content);
+        Some(placed.into_any_element())
+    }
+
+    /// A terminal that is not on screen takes the pane with the keys.
     pub(crate) fn activate_terminal(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if ix >= self.terminals.len() {
+        let Some(target) = self.terminals.get(ix).map(|t| t.read(cx).tile_id) else {
             return;
+        };
+        if let (Some(active), Some(layout)) = (self.active_tile(cx), &mut self.split) {
+            if !layout.tiles().contains(&target) {
+                layout.swap(active, target);
+            }
         }
-        self.split = split_after_activate(self.split, self.active_terminal, ix);
         self.active_terminal = ix;
         self.tab_scroll.scroll_to_item(ix);
         self.is_terminal_focus_pending = true;
@@ -891,10 +898,10 @@ impl ServerSession {
         }
     }
 
-    pub fn focus_other_pane(&mut self, cx: &mut Context<Self>) {
-        if let Some((left, right)) = self.split {
-            let is_left = self.active_terminal == left;
-            self.activate_terminal(if is_left { right } else { left }, cx);
+    /// The next pane, or the previous one for -1, past the ends too.
+    pub fn step_pane(&mut self, step: isize, cx: &mut Context<Self>) {
+        if let Some(pane) = self.pane_after_active(step, cx) {
+            self.show_tile(pane, cx);
         }
     }
 
@@ -924,18 +931,10 @@ impl ServerSession {
             }
         }
         let was_active = ix == self.active_terminal;
-        // The other pane of a split takes over when the active one goes.
-        let partner = self.split.and_then(|(left, right)| {
-            (ix == left)
-                .then_some(right)
-                .or((ix == right).then_some(left))
-        });
-        self.split = split_after_close(self.split, ix);
+        let active = self.active_tile(cx);
         self.terminals.remove(ix);
-        self.active_terminal = match partner {
-            Some(partner) if was_active => partner - usize::from(partner > ix),
-            _ => active_after_close(self.active_terminal, ix, self.terminals.len()),
-        };
+        let split = self.split.take();
+        self.set_open_panes(split, active, cx);
         // The focus went away with the closed view.
         if was_active {
             self.is_terminal_focus_pending = true;
@@ -1195,14 +1194,14 @@ impl ServerSession {
         cx.notify();
     }
 
-    /// Only the terminal on screen takes snapshots: none while another app tab is in front.
+    /// Only the terminals on screen take snapshots: none while another app tab is in front.
     pub(crate) fn set_in_front(&self, is_front: bool, cx: &mut App) {
+        let panes = self.split.as_ref().map(Pane::tiles).unwrap_or_default();
         for (ix, terminal) in self.terminals.iter().enumerate() {
-            let is_in_pane = self
-                .split
-                .is_some_and(|(left, right)| ix == left || ix == right);
-            let is_visible = is_front && (ix == self.active_terminal || is_in_pane);
-            terminal.update(cx, |view, _| view.set_visible(is_visible));
+            terminal.update(cx, |view, _| {
+                let is_on_screen = ix == self.active_terminal || panes.contains(&view.tile_id);
+                view.set_visible(is_front && is_on_screen)
+            });
         }
     }
 
@@ -1597,6 +1596,7 @@ impl ServerSession {
             .and_then(|terminal| terminal.read(cx).edited_file.clone())
             .or_else(|| {
                 self.split
+                    .as_ref()
                     .map(|_| tr("Drag onto a pane to move it").to_string())
             })
             .unwrap_or_else(|| tr("Double-click to rename").to_string());
@@ -2029,76 +2029,75 @@ mod tests {
         );
     }
 
+    fn ids<const N: usize>() -> [TileId; N] {
+        std::array::from_fn(|_| TileId::next())
+    }
+
+    /// `a` on the left, `b` over `c` on the right.
+    fn three_panes([a, b, c]: [TileId; 3]) -> Pane {
+        let mut layout = Pane::Leaf(a);
+        layout.split(a, b, Axis::Horizontal);
+        layout.split(b, c, Axis::Vertical);
+        layout
+    }
+
     #[test]
-    fn a_reconnect_keeps_local_tabs_and_drops_server_tabs_without_a_shell() {
-        // server, local, server, server: the server reopened two shells.
+    fn a_closed_pane_gives_its_room_and_keys_to_its_neighbour() {
+        let [a, b, c, d] = ids();
+        let split = Some(three_panes([a, b, c]));
+        // Tab `d` is not on screen: the panes and the keys stay where they are.
         assert_eq!(
-            tabs_after_reconnect(&[false, true, false, false], 2),
-            [Some(0), Some(1), Some(2), None]
+            panes_left(split.clone(), Some(b), 2, &[a, b, c]),
+            (split.clone(), 1)
         );
-        // Only one shell came back: the second server tab goes.
+        let (left, active) = panes_left(split.clone(), Some(c), 3, &[d, a, b]);
+        assert_eq!((left.unwrap().tiles(), active), (vec![a, b], 2));
+        // Another pane has the keys and keeps them.
+        let (left, active) = panes_left(split.clone(), Some(c), 3, &[d, b, c]);
+        assert_eq!((left.unwrap().tiles(), active), (vec![b, c], 2));
+        // One pane left is no split.
+        assert_eq!(panes_left(split, Some(b), 2, &[d, a]), (None, 1));
+    }
+
+    #[test]
+    fn a_reconnect_keeps_the_panes_whose_shell_came_back() {
+        let [a, b, c, local] = ids();
+        let mut layout = three_panes([a, b, c]);
+        layout.split(c, local, Axis::Horizontal);
+        let split = Some(layout);
+        // The same places as before the connection dropped, in the same shape.
         assert_eq!(
-            tabs_after_reconnect(&[false, false, true], 1),
-            [Some(0), None, Some(1)]
+            panes_left(split.clone(), Some(c), 2, &[a, b, c, local]),
+            (split.clone(), 2)
         );
-        // The first connect has no tabs yet.
-        assert_eq!(tabs_after_reconnect(&[], 1), []);
+        // The server reopened one shell only.
+        let (left, active) = panes_left(split, Some(c), 2, &[a, local]);
+        assert_eq!((left.unwrap().tiles(), active), (vec![a, local], 1));
     }
 
     #[test]
-    fn a_pane_closing_ends_the_split_and_other_tabs_move_down() {
-        assert_eq!(split_after_close(None, 0), None);
-        // Tabs [0 | 2] 1 3: closing a pane's tab ends the split.
-        assert_eq!(split_after_close(Some((0, 2)), 2), None);
-        assert_eq!(split_after_close(Some((0, 2)), 0), None);
-        // Closing a tab between them moves the right pane's tab down.
-        assert_eq!(split_after_close(Some((0, 2)), 1), Some((0, 1)));
-        // Closing one before both moves both; one after both changes nothing.
-        assert_eq!(split_after_close(Some((2, 3)), 0), Some((1, 2)));
-        assert_eq!(split_after_close(Some((0, 1)), 3), Some((0, 1)));
+    fn the_grid_gives_the_panes_back() {
+        let [a, b, c, d] = ids();
+        let split = Some(three_panes([a, b, c]));
+        // The grid had the keys in the last tab.
+        assert_eq!(
+            panes_left(split.clone(), Some(c), 3, &[a, b, c, d]),
+            (split.clone(), 2)
+        );
+        // Everything it showed is gone.
+        assert_eq!(panes_left(split.clone(), Some(c), 5, &[d]), (None, 0));
+        assert_eq!(panes_left(split, Some(c), 0, &[]), (None, 0));
     }
 
     #[test]
-    fn a_picked_tab_goes_into_the_pane_with_the_keys() {
-        assert_eq!(split_after_activate(None, 0, 2), None);
-        // Already on screen: the panes stay as they are.
-        assert_eq!(split_after_activate(Some((0, 1)), 0, 1), Some((0, 1)));
-        // The right pane has the keys, so tab 3 replaces its shell.
-        assert_eq!(split_after_activate(Some((0, 1)), 1, 3), Some((0, 3)));
-        assert_eq!(split_after_activate(Some((0, 1)), 0, 3), Some((3, 1)));
-    }
-
-    #[test]
-    fn a_tab_dropped_on_a_pane_swaps_or_takes_it() {
-        assert_eq!(split_after_drop(None, 1, true), None);
-        // The right pane's tab dropped on the left: the panes swap.
-        assert_eq!(split_after_drop(Some((0, 1)), 1, true), Some((1, 0)));
-        assert_eq!(split_after_drop(Some((0, 1)), 0, false), Some((1, 0)));
-        assert_eq!(split_after_drop(Some((0, 1)), 0, true), Some((0, 1)));
-        assert_eq!(split_after_drop(Some((0, 1)), 3, true), Some((3, 1)));
-        assert_eq!(split_after_drop(Some((0, 1)), 3, false), Some((0, 3)));
-    }
-
-    #[test]
-    fn closing_a_tab_before_the_active_one_keeps_the_same_shell_active() {
-        // Tabs 0 1 [2] 3, close 0: the active shell is now at index 1.
-        assert_eq!(active_after_close(2, 0, 3), 1);
-    }
-
-    #[test]
-    fn closing_a_tab_after_the_active_one_changes_nothing() {
-        assert_eq!(active_after_close(1, 3, 3), 1);
-    }
-
-    #[test]
-    fn closing_the_active_tab_moves_to_the_one_that_took_its_place() {
-        assert_eq!(active_after_close(1, 1, 3), 1);
-    }
-
-    #[test]
-    fn closing_the_last_active_tab_moves_to_the_new_last_one() {
-        assert_eq!(active_after_close(3, 3, 3), 2);
-        assert_eq!(active_after_close(1, 1, 1), 0);
+    fn without_panes_the_same_shell_stays_active() {
+        let [a, b, c] = ids();
+        // Tabs a b [c], close a.
+        assert_eq!(panes_left(None, Some(c), 2, &[b, c]), (None, 1));
+        assert_eq!(panes_left(None, Some(a), 0, &[a, b]), (None, 0));
+        // The active one closes: the tab that took its place, or the new last one.
+        assert_eq!(panes_left(None, Some(b), 1, &[a, c]), (None, 1));
+        assert_eq!(panes_left(None, Some(c), 2, &[a, b]), (None, 1));
     }
 
     #[test]

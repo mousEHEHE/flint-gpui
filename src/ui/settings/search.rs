@@ -768,8 +768,8 @@ mod tests {
     #[test]
     fn single_shortcuts_are_found_but_not_all_by_the_word_shortcuts() {
         let labels = |query| search(query).iter().map(|e| e.label).collect::<Vec<_>>();
-        assert!(labels("split").contains(&"Split or join terminals"));
-        assert!(labels("shortcut split").contains(&"Split or join terminals"));
+        assert!(labels("split").contains(&"Split terminal"));
+        assert!(labels("shortcut split").contains(&"Split terminal"));
         assert_eq!(labels("shortcuts"), ["Keyboard shortcuts"]);
         let all: Vec<_> = labels("select all");
         assert_eq!(all.iter().filter(|l| **l == "Select all").count(), 1);

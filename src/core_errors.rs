@@ -79,6 +79,7 @@ const _: &[&str] = &[
     key!("The server refused the sign-in. If it was the one-time code that flint filled in, check that the clock of this computer is right."),
     key!("a ProxyCommand is not a network proxy"),
     key!("a copy between servers cannot go on halfway"),
+    key!("a file with this name has appeared or changed there since the transfer began; rename or move it, then try again"),
     key!("a local terminal is not available on Windows yet"),
     key!("incorrect passphrase for the private key"),
     key!("it prints too much"),

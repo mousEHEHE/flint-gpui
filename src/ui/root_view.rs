@@ -6,6 +6,7 @@ use crate::vault::VaultError;
 use super::agent_service::AgentService;
 use super::app_view::AppView;
 use super::create_vault_view::{CreateVaultEvent, CreateVaultView};
+use super::kept_transfers::KeptTransfers;
 use super::onboarding_view::{OnboardingEvent, OnboardingView};
 use super::phrase_view::PhraseView;
 use super::sync_service::SyncService;
@@ -221,6 +222,7 @@ impl RootView {
         crate::touch_id::delete_key();
         crate::touch_id::forget_remembered();
         crate::preferences::Preferences::update(cx, |prefs| prefs.is_touch_id_enabled = false);
+        cx.default_global::<KeptTransfers>().forget();
         self.app_view
             .update(cx, |view, cx| view.close_everything(window, cx));
         self.unlock_view

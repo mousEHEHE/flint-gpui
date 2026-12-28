@@ -36,13 +36,13 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Save the output of a terminal to a text file, from its right-click menu.
 - Record what servers print in the terminal to text files. Off by default, the files are not encrypted.
 - Jump to the previous or next command with Cmd+Up and Cmd+Down (Ctrl+Up and Ctrl+Down on Windows and Linux), copy the output of one command, and see which one failed, when the shell marks its commands (OSC 133). Settings > Terminal has the line for bash and zsh.
-- Two terminals side by side: Cmd+D (Ctrl+Shift+D on Windows and Linux), again to join them.
+- Several terminals in one tab: Cmd+D splits the active one, Cmd+J shows one again (Ctrl+Shift+D and Ctrl+Shift+J on Windows and Linux).
 - A grid of terminals from all open hosts: Cmd+G (Ctrl+Shift+G on Windows and Linux). Switch tiles on to type into several of them at once.
 - A terminal on your own computer too: Option+Cmd+T (Ctrl+Alt+Shift+T on Windows and Linux), or "Local terminal" in the command palette. On Windows it is PowerShell.
 - A local terminal next to a server's, in the same tab: Shift+Cmd+D (Ctrl+Alt+Shift+D on Windows and Linux), or the laptop button by the terminal tabs.
 - Powerline and Nerd Font icons in prompts and status bars (starship, Zellij, tmux) show without installing a font.
 - Two-panel file manager, local and remote, or two servers. Drag and drop works.
-- Pause and resume an upload or download, also after a lost connection.
+- Pause and resume an upload or download, also after a lost connection or a restart of the app.
 - Files as root over `sudo`, when the host has `sftp-server`.
 - Go to the terminal's folder in the file pane, when the shell tells it (OSC 7 or the window title).
 - Open a remote file in your local editor, it uploads back when you save (macOS and Windows).
@@ -94,7 +94,7 @@ sudo apt install build-essential clang cmake pkg-config \
 ## What is missing
 
 - No X11 forwarding.
-- A paused file transfer does not survive closing its tab or the app.
+- A paused file transfer does not survive closing its tab.
 - Linux build is almost not tested.
 - Nobody did a security audit of it.
 

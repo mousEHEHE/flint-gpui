@@ -11,7 +11,7 @@ use gpui_component::{
     v_flex, ActiveTheme as _, Sizable as _,
 };
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -38,11 +38,13 @@ use crate::ui::file_pane::{
 };
 use crate::ui::file_pane_keys::{pane_command, PaneCommand, SwitchPane, KEY_CONTEXT};
 use crate::ui::file_text::{NotEditable, EDIT_MAX_BYTES};
+use crate::ui::kept_transfers::{self, KeptTransfers};
 use crate::ui::server_session::capitalize_first;
 use crate::ui::transfer_conflict::{
     free_name, ConflictChoice, Endpoint, FileFacts, TransferConflict,
 };
 use crate::ui::{controls, rems_from_px};
+use crate::vault::paused_transfers::PausedTransfer;
 use crate::{key, trf, trn};
 
 const MAX_VISITED: usize = 50;
@@ -337,6 +339,8 @@ struct LiveTransfer {
     cancel: CancelFlag,
     /// What has arrived. Stays empty for a copy between servers.
     checkpoint: TransferCheckpoint,
+    /// Goes on from what an earlier run left.
+    is_resumed: bool,
     is_paused: bool,
 }
 
@@ -344,6 +348,27 @@ impl LiveTransfer {
     /// True when the server on `side` is one end of the transfer.
     fn uses(&self, side: Side) -> bool {
         is_end_of_transfer(side, self.from, self.to)
+    }
+
+    /// Only one between this computer and the session's own host goes on after a new start.
+    fn can_be_kept(&self) -> bool {
+        let is_with_host = matches!(
+            (self.from, self.to),
+            (Endpoint::Local, Endpoint::Server(Side::Right))
+                | (Endpoint::Server(Side::Right), Endpoint::Local)
+        );
+        is_with_host && !self.cancel.load(Ordering::Relaxed)
+    }
+
+    fn for_file(&self, host: uuid::Uuid) -> PausedTransfer {
+        PausedTransfer {
+            host,
+            is_upload: self.from == Endpoint::Local,
+            source_path: self.source_path.clone(),
+            target_dir: self.target_dir.clone(),
+            name: self.name.clone(),
+            checkpoint: self.checkpoint.save(),
+        }
     }
 
     /// A cancel that came with the pause wins.
@@ -380,6 +405,8 @@ pub struct SftpBrowser {
     transfers: HashMap<u64, LiveTransfer>,
     /// Failed, canceled and paused transfers that can be started again, by id.
     stopped_transfers: HashMap<u64, LiveTransfer>,
+    /// The ones of both that `KeptTransfers` has on file.
+    kept_ids: BTreeSet<u64>,
     /// What Cmd+C took, and the pane it was shown in.
     copied: Option<(gpui::EntityId, Vec<EntryRef>)>,
     /// The session's own connection ended. This browser stays on screen until
@@ -716,6 +743,7 @@ impl SftpBrowser {
             left_focus_before_change: None,
             transfers: HashMap::new(),
             stopped_transfers: HashMap::new(),
+            kept_ids: BTreeSet::new(),
             copied: None,
             is_session_down: false,
             ended_early: HashSet::new(),
@@ -1449,6 +1477,7 @@ impl SftpBrowser {
                     TransferOutcome::Canceled if transfer.is_pausing() => {
                         self.reload_after_stopped_transfer(side, &transfer, cx);
                         self.keep_stopped(id, transfer, true);
+                        self.update_kept(true, cx);
                         cx.emit(BrowserEvent::StatusChanged(trf!(
                             "Paused: {name}",
                             name = name
@@ -1472,6 +1501,7 @@ impl SftpBrowser {
                         self.keep_stopped(id, transfer, false);
                     }
                 }
+                self.update_kept(false, cx);
                 cx.emit(BrowserEvent::TransferFinished { id, outcome });
             }
 
@@ -2078,6 +2108,7 @@ impl SftpBrowser {
             target_dir: target_dir.to_string(),
             name: name.to_string(),
             cancel: cancel.clone(),
+            is_resumed: checkpoint.can_resume(),
             checkpoint,
             is_paused: false,
         };
@@ -2215,6 +2246,7 @@ impl SftpBrowser {
             transfer.checkpoint,
             cx,
         );
+        self.update_kept(false, cx);
     }
 
     pub(crate) fn can_pause(&self, id: u64) -> bool {
@@ -2234,6 +2266,7 @@ impl SftpBrowser {
         // A worker may still hold the old one, on a connection that only looks dead.
         transfer.checkpoint = transfer.checkpoint.detach();
         transfer.is_paused = is_paused;
+        transfer.is_resumed = false;
         self.stopped_transfers.insert(id, transfer);
     }
 
@@ -2259,6 +2292,7 @@ impl SftpBrowser {
         self.start_over(&mut transfer);
         self.reload_target(&transfer, cx);
         self.keep_stopped(id, transfer, false);
+        self.update_kept(false, cx);
     }
 
     /// Remove what has arrived and forget it: a retry sends everything again.
@@ -2288,7 +2322,116 @@ impl SftpBrowser {
         }
     }
 
-    /// Stop everything and remove the part files, before the tab closes or the app quits.
+    /// The host its transfers can be kept for: a saved one, and nothing done as root.
+    fn host_to_keep_for(&self, cx: &App) -> Option<uuid::Uuid> {
+        let host = uuid::Uuid::parse_str(&self.right.connection.id).ok()?;
+        (!self.is_root() && kept_transfers::is_saved_host(host, cx)).then_some(host)
+    }
+
+    /// The running and the paused transfers that a quit does not lose.
+    fn transfers_kept_on_quit(&self, cx: &App) -> (Vec<u64>, Vec<u64>) {
+        if self.host_to_keep_for(cx).is_none() {
+            return Default::default();
+        }
+        let running = self.transfers.iter();
+        let running = running.filter(|(_, t)| t.can_be_kept() && t.checkpoint.can_pause());
+        let paused = self.stopped_transfers.iter();
+        let paused = paused.filter(|(_, t)| t.can_be_kept() && t.is_paused);
+        (
+            running.map(|(id, _)| *id).collect(),
+            paused.map(|(id, _)| *id).collect(),
+        )
+    }
+
+    /// How many of the running and the paused transfers a quit does not lose.
+    pub(crate) fn kept_on_quit(&self, cx: &App) -> (usize, usize) {
+        let (running, paused) = self.transfers_kept_on_quit(cx);
+        (running.len(), paused.len())
+    }
+
+    /// Bring the file up to date, so a crash does not lose a paused transfer. A resumed one stays
+    /// in it until it ends. False when that failed.
+    fn update_kept(&mut self, has_new_progress: bool, cx: &mut Context<Self>) -> bool {
+        let host = self.host_to_keep_for(cx);
+        let transfers = self.transfers.iter().chain(&self.stopped_transfers);
+        let kept: HashMap<u64, (uuid::Uuid, &LiveTransfer)> = transfers
+            .filter(|(_, transfer)| transfer.is_paused || transfer.is_resumed)
+            .filter(|(_, transfer)| transfer.can_be_kept())
+            .filter_map(|(id, transfer)| Some((*id, (host?, transfer))))
+            .collect();
+        let ids: BTreeSet<u64> = kept.keys().copied().collect();
+        if ids == self.kept_ids && (!has_new_progress || ids.is_empty()) {
+            return true;
+        }
+        let kept = kept
+            .into_iter()
+            .map(|(id, (host, transfer))| (id, transfer.for_file(host)))
+            .collect();
+        let old = std::mem::replace(&mut self.kept_ids, ids);
+        cx.default_global::<KeptTransfers>().replace(&old, kept)
+    }
+
+    /// List what the last run of the app left for this host. Nothing starts by itself.
+    pub(crate) fn restore_kept(&mut self, cx: &mut Context<Self>) {
+        let Ok(host) = uuid::Uuid::parse_str(&self.right.connection.id) else {
+            return;
+        };
+        let server = Endpoint::Server(Side::Right);
+        for kept in cx.default_global::<KeptTransfers>().take(host) {
+            let (kind, from, to) = match kept.is_upload {
+                true => (TransferKind::Upload, Endpoint::Local, server),
+                false => (TransferKind::Download, server, Endpoint::Local),
+            };
+            let checkpoint = TransferCheckpoint::restore(kept.checkpoint);
+            let (done, total) = checkpoint.progress();
+            let (id, _) = self.begin_transfer(
+                &kept.target_dir,
+                &kept.name,
+                kind,
+                (from, &kept.source_path),
+                to,
+                None,
+                checkpoint,
+                cx,
+            );
+            if let Some(transfer) = self.transfers.remove(&id) {
+                self.keep_stopped(id, transfer, true);
+            }
+            cx.emit(BrowserEvent::TransferProgress { id, done, total });
+            cx.emit(BrowserEvent::TransferPaused { id });
+        }
+        self.update_kept(false, cx);
+    }
+
+    /// The app quits: pause what can go on after the next start, and forget the rest.
+    pub(crate) fn keep_transfers(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<tokio::sync::oneshot::Receiver<()>> {
+        let (running, paused) = self.transfers_kept_on_quit(cx);
+        for id in &running {
+            if let Some(transfer) = self.transfers.remove(id) {
+                self.keep_stopped(*id, transfer, true);
+            }
+        }
+        if self.update_kept(true, cx) {
+            for id in running.iter().chain(&paused) {
+                if let Some(transfer) = self.stopped_transfers.remove(id) {
+                    transfer.checkpoint.leave_part();
+                }
+            }
+            let ids = std::mem::take(&mut self.kept_ids);
+            cx.default_global::<KeptTransfers>().put_back(&ids);
+        }
+        let ended = self.forget_transfers();
+        if running.is_empty() {
+            return ended;
+        }
+        // The files of a folder that were on their way still have to be removed.
+        self.finish_workers()
+    }
+
+    /// Stop everything and remove the part files, before the tab closes.
     /// Each server answers when it is done; until then its connection must stay.
     pub(crate) fn forget_transfers(&mut self) -> Vec<tokio::sync::oneshot::Receiver<()>> {
         let is_saving = |file: &FileEditSession| matches!(file.sync_state, SyncState::Uploading);
@@ -2307,6 +2450,10 @@ impl SftpBrowser {
             self.discard_part(transfer);
         }
         self.stopped_transfers.clear();
+        self.finish_workers()
+    }
+
+    fn finish_workers(&self) -> Vec<tokio::sync::oneshot::Receiver<()>> {
         let servers = [Side::Left, Side::Right].map(|side| self.primary(side));
         servers
             .into_iter()
@@ -2319,6 +2466,7 @@ impl SftpBrowser {
     pub(crate) fn adopt_stopped_transfers(&mut self, old: &mut Self) {
         // The new browser starts as the normal user, who must not go on with root's.
         let was_root = old.is_root();
+        self.kept_ids.append(&mut old.kept_ids);
         for (id, transfer) in std::mem::take(&mut old.stopped_transfers) {
             if was_root && transfer.uses(Side::Right) {
                 transfer.checkpoint.remove_local_part();
@@ -3639,6 +3787,7 @@ impl SftpBrowser {
         self.rescue_editor(cx);
         self.editor = None;
         self.forget_transfers();
+        self.update_kept(false, cx);
         // Without a cache folder nothing was ever written, see `flint_cache_path`.
         let cache_root = flint_cache_root("sftp", &self.right.connection.id);
 
@@ -4861,6 +5010,7 @@ mod tests {
             name: "a.txt".into(),
             cancel: CancelFlag::default(),
             checkpoint: TransferCheckpoint::default(),
+            is_resumed: false,
             is_paused: false,
         }
     }
@@ -4884,6 +5034,24 @@ mod tests {
         let taken = running_target_names(taking, right, "/srv/");
         let name = free_name("config.yml", false, |name| taken.contains(name));
         assert_eq!(name, "config (3).yml");
+    }
+
+    #[test]
+    fn only_transfers_between_this_computer_and_the_host_outlive_the_app() {
+        let (local, left, right) = (
+            Endpoint::Local,
+            Endpoint::Server(Side::Left),
+            Endpoint::Server(Side::Right),
+        );
+        assert!(live_transfer(local, right).can_be_kept());
+        assert!(live_transfer(right, local).can_be_kept());
+        assert!(!live_transfer(left, right).can_be_kept());
+        assert!(!live_transfer(right, left).can_be_kept());
+        assert!(!live_transfer(local, left).can_be_kept());
+
+        let canceled = live_transfer(local, right);
+        canceled.cancel.store(true, Ordering::Relaxed);
+        assert!(!canceled.can_be_kept());
     }
 
     #[test]

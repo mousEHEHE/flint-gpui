@@ -79,7 +79,8 @@ pub enum PaletteCommand {
     ReconnectSession,
     ChooseLeftSource,
     OpenLocalTerminal,
-    ToggleSplit,
+    SplitTerminal,
+    JoinTerminals,
     LocalTerminalBeside,
     SwapPanes,
     ToggleGrid,
@@ -98,7 +99,7 @@ struct CommandSpec {
     needs_session: bool,
 }
 
-const COMMANDS: [CommandSpec; 27] = [
+const COMMANDS: [CommandSpec; 28] = [
     CommandSpec {
         command: PaletteCommand::OpenLocalTerminal,
         label: key!("Local terminal"),
@@ -180,9 +181,9 @@ const COMMANDS: [CommandSpec; 27] = [
         needs_session: true,
     },
     CommandSpec {
-        command: PaletteCommand::ToggleSplit,
-        label: key!("Split or join terminals"),
-        keywords: "pane side by side two shells",
+        command: PaletteCommand::SplitTerminal,
+        label: key!("Split terminal"),
+        keywords: "pane side by side two several shells",
         note: "",
         shortcut: Some("tabs.split"),
         needs_session: true,
@@ -203,12 +204,20 @@ const COMMANDS: [CommandSpec; 27] = [
         shortcut: Some("tabs.grid"),
         needs_session: false,
     },
-    // Only listed while the terminals are split; see `matching_commands`.
+    // This and the next are only listed while the terminals are split; see `matching_commands`.
+    CommandSpec {
+        command: PaletteCommand::JoinTerminals,
+        label: key!("Join terminals"),
+        keywords: "unsplit split pane one single close",
+        note: key!("the others stay open as tabs"),
+        shortcut: Some("tabs.join"),
+        needs_session: true,
+    },
     CommandSpec {
         command: PaletteCommand::SwapPanes,
         label: key!("Swap panes"),
         keywords: "split left right side switch move local",
-        note: key!("left and right terminals change places"),
+        note: key!("the active one changes places with the next"),
         shortcut: None,
         needs_session: true,
     },
@@ -1144,13 +1153,15 @@ fn matching_commands(query: &str, front: PaletteFront) -> Vec<&'static CommandSp
         .iter()
         .filter(|spec| front.has_session || !spec.needs_session)
         .filter(|spec| match spec.command {
-            PaletteCommand::SwapPanes => front.is_split && !front.is_grid,
+            PaletteCommand::JoinTerminals | PaletteCommand::SwapPanes => {
+                front.is_split && !front.is_grid
+            }
             PaletteCommand::ShowTool(tool) => {
                 !front.is_grid && front.programs.tools().contains(&tool)
             }
             PaletteCommand::ToggleGrid => front.is_grid || front.has_several_terminals,
             // They change how a session looks, and the grid shows none.
-            PaletteCommand::ToggleSplit
+            PaletteCommand::SplitTerminal
             | PaletteCommand::LocalTerminalBeside
             | PaletteCommand::ToggleSftpPane
             | PaletteCommand::ToggleServerPanel
@@ -1222,9 +1233,9 @@ fn command_icon(command: PaletteCommand) -> Icon {
         PaletteCommand::NewTerminal
         | PaletteCommand::OpenLocalTerminal
         | PaletteCommand::LocalTerminalBeside => IconName::SquareTerminal,
-        PaletteCommand::ToggleSplit | PaletteCommand::SwapPanes => {
-            return Icon::empty().path("icons/panel-right.svg")
-        }
+        PaletteCommand::SplitTerminal
+        | PaletteCommand::JoinTerminals
+        | PaletteCommand::SwapPanes => return Icon::empty().path("icons/panel-right.svg"),
         PaletteCommand::ToggleSftpPane
         | PaletteCommand::FocusFiles
         | PaletteCommand::GoToTerminalFolder
@@ -1631,7 +1642,7 @@ mod tests {
             [
                 "Local terminal",
                 "New terminal",
-                "Split or join terminals",
+                "Split terminal",
                 "Local terminal beside",
                 "Show or hide files",
                 "Go to the terminal's folder"
@@ -1642,8 +1653,8 @@ mod tests {
             ["Show or hide files", "Focus files"]
         );
         assert_eq!(command_labels("", false).len(), 10);
-        // Not the grid, not the swap and none of the host's tools.
-        assert_eq!(command_labels("", true).len(), COMMANDS.len() - 7);
+        // Not the grid, not the join and the swap, and none of the host's tools.
+        assert_eq!(command_labels("", true).len(), COMMANDS.len() - 8);
     }
 
     #[test]
@@ -1691,8 +1702,9 @@ mod tests {
         assert_eq!(
             hidden,
             [
-                "Split or join terminals",
+                "Split terminal",
                 "Local terminal beside",
+                "Join terminals",
                 "Swap panes",
                 "Show or hide files",
                 "Show or hide server panel",
@@ -1711,20 +1723,21 @@ mod tests {
     }
 
     #[test]
-    fn swap_panes_is_listed_only_while_split() {
+    fn join_and_swap_are_listed_only_while_split() {
         let labels = |is_split| -> Vec<&str> {
             let front = PaletteFront {
                 has_session: true,
                 is_split,
                 ..PaletteFront::default()
             };
-            matching_commands("swap", front)
+            matching_commands("pane", front)
                 .iter()
                 .map(|spec| spec.label)
                 .collect()
         };
-        assert!(labels(false).is_empty());
-        assert_eq!(labels(true), ["Swap panes"]);
+        let mut split_only = labels(true);
+        split_only.retain(|label| !labels(false).contains(label));
+        assert_eq!(split_only, ["Join terminals", "Swap panes"]);
     }
 
     fn host_row(label: &str) -> HostRow {

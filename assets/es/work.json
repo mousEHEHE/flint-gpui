@@ -265,7 +265,8 @@
   "Flash": "Destello",
   "Flash flashes the terminal, and puts a dot on its tab when it is out of sight.": "Destello hace parpadear el terminal y pone un punto en su pestaña cuando no está a la vista.",
   "Focus files": "Ir a los archivos",
-  "Focus other half of split": "Ir a la otra mitad de la división",
+  "Focus next pane": "Ir al panel siguiente",
+  "Focus previous pane": "Ir al panel anterior",
   "Folder created": "Carpeta creada",
   "Folder. Enter opens it.": "Carpeta. Enter la abre.",
   "Follow logs": "Seguir los registros",
@@ -328,6 +329,8 @@
   "It stops and starts again.": "Se detiene y vuelve a iniciarse.",
   "It will be moved to the Recycle Bin.": "Se moverá a la Papelera de reciclaje.",
   "It will be moved to the Trash.": "Se moverá a la Papelera.",
+  "Join Terminals": "Unir terminales",
+  "Join terminals": "Unir terminales",
   "Jump host {name}: {reason}": "Host de salto {name}: {reason}",
   "Jump host “{jump}” is not saved. Add it first.": "El host de salto “{jump}” no está guardado. Añádelo primero.",
   "KB": "KB",
@@ -589,8 +592,8 @@
   "Skipped: {name}": "Omitido: {name}",
   "Smaller text": "Texto más pequeño",
   "Speed": "Velocidad",
-  "Split or Join Terminals": "Dividir o unir terminales",
-  "Split or join terminals": "Dividir o unir terminales",
+  "Split Terminal": "Dividir terminal",
+  "Split terminal": "Dividir terminal",
   "Start": "Iniciar",
   "Start at boot": "Iniciar al arrancar",
   "Start {name}?": "¿Iniciar {name}?",
@@ -755,6 +758,7 @@
   "Zoom|menu": "Zoom",
   "a ProxyCommand is not a network proxy": "un ProxyCommand no es un proxy de red",
   "a copy between servers cannot go on halfway": "una copia entre servidores no puede continuar a medias",
+  "a file with this name has appeared or changed there since the transfer began; rename or move it, then try again": "desde que empezó la transferencia, ha aparecido o cambiado allí un archivo con este nombre; cámbiale el nombre o muévelo y vuelve a intentarlo",
   "a local terminal is not available on Windows yet": "el terminal local aún no está disponible en Windows",
   "all interfaces": "todas las interfaces",
   "already saved": "ya guardado",
@@ -793,7 +797,6 @@
   "it prints too much": "imprime demasiado",
   "its answer is too long": "su respuesta es demasiado larga",
   "jump host {name} ({host})": "host de salto {name} ({host})",
-  "left and right terminals change places": "los terminales izquierdo y derecho cambian de sitio",
   "list {path}: {reason}": "listar {path}: {reason}",
   "listening": "escuchando",
   "load {load} · {count} cores": [
@@ -838,9 +841,11 @@
   "syncing": "sincronizando",
   "systemd reported an error.": "systemd informó de un error.",
   "terminals of all sessions at once": "terminales de todas las sesiones a la vez",
+  "the active one changes places with the next": "el activo cambia de sitio con el siguiente",
   "the connection to the source server was lost": "se perdió la conexión con el servidor de origen",
   "the copy has a wrong size: {count} bytes": "la copia tiene un tamaño incorrecto: {count} bytes",
   "the host could not run the script (is it a Unix shell?)": "el host no pudo ejecutar el script (¿es un shell Unix?)",
+  "the others stay open as tabs": "los demás siguen abiertos como pestañas",
   "the same key goes back to the terminal": "la misma tecla vuelve al terminal",
   "the server did not answer the listen request within {seconds}s": "el servidor no respondió a la solicitud de escucha en {seconds}s",
   "the server refused to listen: check AllowTcpForwarding, and GatewayPorts for a non-loopback address, in its sshd_config": "el servidor se negó a escuchar: revisa AllowTcpForwarding, y GatewayPorts para una dirección que no sea de loopback, en su sshd_config",
@@ -900,6 +905,10 @@
   "{count} running transfers": [
     "{count} transferencia en curso",
     "{count} transferencias en curso"
+  ],
+  "{count} running transfers will be paused. You can resume them when you open their hosts again.": [
+    "{count} transferencia en curso se pondrá en pausa. Podrás reanudarla cuando vuelvas a abrir el host.",
+    "{count} transferencias en curso se pondrán en pausa. Podrás reanudarlas cuando vuelvas a abrir los hosts."
   ],
   "{count} terminals": [
     "{count} terminal",

@@ -265,7 +265,8 @@
   "Flash": "फ़्लैश",
   "Flash flashes the terminal, and puts a dot on its tab when it is out of sight.": "फ़्लैश टर्मिनल को चमकाता है, और नज़र से बाहर होने पर उसके टैब पर एक डॉट लगाता है।",
   "Focus files": "फ़ाइलों पर फ़ोकस करें",
-  "Focus other half of split": "स्प्लिट के दूसरे हिस्से पर फ़ोकस करें",
+  "Focus next pane": "अगले पैन पर फ़ोकस करें",
+  "Focus previous pane": "पिछले पैन पर फ़ोकस करें",
   "Folder created": "फ़ोल्डर बन गया",
   "Folder. Enter opens it.": "फ़ोल्डर। Enter से खुलेगा।",
   "Follow logs": "लॉग फ़ॉलो करें",
@@ -328,6 +329,8 @@
   "It stops and starts again.": "यह रुककर फिर शुरू होती है।",
   "It will be moved to the Recycle Bin.": "इसे रीसायकल बिन में डाल दिया जाएगा।",
   "It will be moved to the Trash.": "इसे ट्रैश में डाल दिया जाएगा।",
+  "Join Terminals": "टर्मिनल जोड़ें",
+  "Join terminals": "टर्मिनल जोड़ें",
   "Jump host {name}: {reason}": "जंप होस्ट {name}: {reason}",
   "Jump host “{jump}” is not saved. Add it first.": "जंप होस्ट “{jump}” सहेजा नहीं गया है। पहले उसे जोड़ें।",
   "KB": "KB",
@@ -589,8 +592,8 @@
   "Skipped: {name}": "छोड़ा गया: {name}",
   "Smaller text": "टेक्स्ट छोटा करें",
   "Speed": "गति",
-  "Split or Join Terminals": "टर्मिनल स्प्लिट करें या जोड़ें",
-  "Split or join terminals": "टर्मिनल स्प्लिट करें या जोड़ें",
+  "Split Terminal": "टर्मिनल स्प्लिट करें",
+  "Split terminal": "टर्मिनल स्प्लिट करें",
   "Start": "शुरू करें",
   "Start at boot": "बूट पर शुरू करें",
   "Start {name}?": "{name} शुरू करें?",
@@ -755,6 +758,7 @@
   "Zoom|menu": "ज़ूम",
   "a ProxyCommand is not a network proxy": "ProxyCommand कोई नेटवर्क प्रॉक्सी नहीं है",
   "a copy between servers cannot go on halfway": "सर्वर के बीच कॉपी बीच से आगे जारी नहीं की जा सकती",
+  "a file with this name has appeared or changed there since the transfer began; rename or move it, then try again": "ट्रांसफ़र शुरू होने के बाद वहाँ इस नाम की फ़ाइल आ गई है या बदल गई है; उसका नाम बदलें या उसे कहीं और ले जाएँ, फिर दोबारा कोशिश करें",
   "a local terminal is not available on Windows yet": "Windows पर लोकल टर्मिनल अभी उपलब्ध नहीं है",
   "all interfaces": "सभी इंटरफ़ेस",
   "already saved": "पहले से सहेजा हुआ",
@@ -793,7 +797,6 @@
   "it prints too much": "वह बहुत ज़्यादा आउटपुट दे रहा है",
   "its answer is too long": "उसका जवाब बहुत लंबा है",
   "jump host {name} ({host})": "जंप होस्ट {name} ({host})",
-  "left and right terminals change places": "बाएँ और दाएँ टर्मिनल की जगह बदल जाती है",
   "list {path}: {reason}": "फ़ोल्डर {path} पढ़ना: {reason}",
   "listening": "लिसन कर रहा है",
   "load {load} · {count} cores": [
@@ -838,9 +841,11 @@
   "syncing": "सिंक हो रहा है",
   "systemd reported an error.": "systemd ने एरर दिया।",
   "terminals of all sessions at once": "सभी सेशन के टर्मिनल एक साथ",
+  "the active one changes places with the next": "सक्रिय पैन की जगह अगले से बदल जाती है",
   "the connection to the source server was lost": "सोर्स सर्वर से कनेक्शन टूट गया",
   "the copy has a wrong size: {count} bytes": "कॉपी का साइज़ गलत है: {count} बाइट",
   "the host could not run the script (is it a Unix shell?)": "होस्ट स्क्रिप्ट नहीं चला सका (क्या वह Unix शेल है?)",
+  "the others stay open as tabs": "बाकी टैब के रूप में खुले रहते हैं",
   "the same key goes back to the terminal": "वही कुंजी वापस टर्मिनल पर ले जाती है",
   "the server did not answer the listen request within {seconds}s": "सर्वर ने {seconds}s के अंदर लिसन अनुरोध का जवाब नहीं दिया",
   "the server refused to listen: check AllowTcpForwarding, and GatewayPorts for a non-loopback address, in its sshd_config": "सर्वर ने लिसन करने से मना कर दिया: उसकी sshd_config में AllowTcpForwarding, और non-loopback पते के लिए GatewayPorts जाँचें",
@@ -900,6 +905,10 @@
   "{count} running transfers": [
     "{count} चालू ट्रांसफ़र",
     "{count} चालू ट्रांसफ़र"
+  ],
+  "{count} running transfers will be paused. You can resume them when you open their hosts again.": [
+    "{count} चालू ट्रांसफ़र रुक जाएगा। होस्ट फिर से खोलने पर आप इसे जारी रख सकते हैं।",
+    "{count} चालू ट्रांसफ़र रुक जाएँगे। होस्ट फिर से खोलने पर आप इन्हें जारी रख सकते हैं।"
   ],
   "{count} terminals": [
     "{count} टर्मिनल",

@@ -265,7 +265,8 @@
   "Flash": "Flash",
   "Flash flashes the terminal, and puts a dot on its tab when it is out of sight.": "Flash fait clignoter le terminal et met un point sur son onglet quand il n’est pas visible.",
   "Focus files": "Aller aux fichiers",
-  "Focus other half of split": "Aller à l’autre moitié de la vue scindée",
+  "Focus next pane": "Aller au volet suivant",
+  "Focus previous pane": "Aller au volet précédent",
   "Folder created": "Dossier créé",
   "Folder. Enter opens it.": "Dossier. Enter l’ouvre.",
   "Follow logs": "Suivre le journal",
@@ -328,6 +329,8 @@
   "It stops and starts again.": "Il s’arrête et redémarre.",
   "It will be moved to the Recycle Bin.": "Il sera placé dans la corbeille.",
   "It will be moved to the Trash.": "Il sera placé dans la corbeille.",
+  "Join Terminals": "Réunir les terminaux",
+  "Join terminals": "Réunir les terminaux",
   "Jump host {name}: {reason}": "Hôte de rebond {name} : {reason}",
   "Jump host “{jump}” is not saved. Add it first.": "L’hôte de rebond « {jump} » n’est pas enregistré. Ajoutez-le d’abord.",
   "KB": "Ko",
@@ -589,8 +592,8 @@
   "Skipped: {name}": "Ignoré : {name}",
   "Smaller text": "Réduire le texte",
   "Speed": "Vitesse",
-  "Split or Join Terminals": "Scinder ou réunir les terminaux",
-  "Split or join terminals": "Scinder ou réunir les terminaux",
+  "Split Terminal": "Scinder le terminal",
+  "Split terminal": "Scinder le terminal",
   "Start": "Démarrer",
   "Start at boot": "Lancer au démarrage",
   "Start {name}?": "Démarrer {name} ?",
@@ -755,6 +758,7 @@
   "Zoom|menu": "Agrandir",
   "a ProxyCommand is not a network proxy": "une ProxyCommand n’est pas un proxy réseau",
   "a copy between servers cannot go on halfway": "une copie entre serveurs ne peut pas reprendre en cours de route",
+  "a file with this name has appeared or changed there since the transfer began; rename or move it, then try again": "un fichier portant ce nom est apparu ou a changé à cet endroit depuis le début du transfert ; renommez-le ou déplacez-le, puis réessayez",
   "a local terminal is not available on Windows yet": "le terminal local n’est pas encore disponible sous Windows",
   "all interfaces": "toutes les interfaces",
   "already saved": "déjà enregistré",
@@ -793,7 +797,6 @@
   "it prints too much": "la sortie est trop volumineuse",
   "its answer is too long": "la réponse est trop longue",
   "jump host {name} ({host})": "hôte de rebond {name} ({host})",
-  "left and right terminals change places": "les terminaux de gauche et de droite échangent leur place",
   "list {path}: {reason}": "lecture du dossier {path} : {reason}",
   "listening": "en écoute",
   "load {load} · {count} cores": [
@@ -838,9 +841,11 @@
   "syncing": "synchronisation",
   "systemd reported an error.": "systemd a signalé une erreur.",
   "terminals of all sessions at once": "les terminaux de toutes les sessions à la fois",
+  "the active one changes places with the next": "le volet actif échange sa place avec le suivant",
   "the connection to the source server was lost": "la connexion au serveur source a été perdue",
   "the copy has a wrong size: {count} bytes": "la copie n’a pas la bonne taille : {count} octets",
   "the host could not run the script (is it a Unix shell?)": "l’hôte n’a pas pu exécuter le script (est-ce un shell Unix ?)",
+  "the others stay open as tabs": "les autres restent ouverts en onglets",
   "the same key goes back to the terminal": "la même touche ramène au terminal",
   "the server did not answer the listen request within {seconds}s": "le serveur n’a pas répondu à la demande d’écoute en {seconds}s",
   "the server refused to listen: check AllowTcpForwarding, and GatewayPorts for a non-loopback address, in its sshd_config": "le serveur a refusé d’écouter : vérifiez AllowTcpForwarding, et GatewayPorts pour une adresse autre que loopback, dans son sshd_config",
@@ -900,6 +905,10 @@
   "{count} running transfers": [
     "{count} transfert en cours",
     "{count} transferts en cours"
+  ],
+  "{count} running transfers will be paused. You can resume them when you open their hosts again.": [
+    "{count} transfert en cours sera mis en pause. Vous pourrez le reprendre en rouvrant l’hôte.",
+    "{count} transferts en cours seront mis en pause. Vous pourrez les reprendre en rouvrant les hôtes."
   ],
   "{count} terminals": [
     "{count} terminal",

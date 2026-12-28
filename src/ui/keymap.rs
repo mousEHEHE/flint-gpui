@@ -16,10 +16,11 @@ use crate::preferences::Preferences;
 use crate::ui::app_view::{
     ActivateTab1, ActivateTab2, ActivateTab3, ActivateTab4, ActivateTab5, ActivateTab6,
     ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, CloseTerminalTab, DecreaseUiScale,
-    FocusOtherPane, GoToTerminalFolder, IncreaseUiScale, LockVault, NewConnection, NewTerminal,
-    NextTab, NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit, ReopenClosedTab,
-    ResetUiScale, SplitLocalTerminal, SplitTerminal, ToggleCommandPalette, ToggleFilesFocus,
-    ToggleServerPanel, ToggleSettings, ToggleSftpPane, ToggleSidebar,
+    FocusNextPane, FocusPreviousPane, GoToTerminalFolder, IncreaseUiScale, JoinTerminals,
+    LockVault, NewConnection, NewTerminal, NextTab, NextTerminalTab, OpenLocalTerminal, PrevTab,
+    PrevTerminalTab, Quit, ReopenClosedTab, ResetUiScale, SplitLocalTerminal, SplitTerminal,
+    ToggleCommandPalette, ToggleFilesFocus, ToggleServerPanel, ToggleSettings, ToggleSftpPane,
+    ToggleSidebar,
 };
 use crate::ui::file_editor::{SaveFile, KEY_CONTEXT as FILE_EDITOR};
 use crate::ui::file_pane_keys::{PaneCommand, KEY_CONTEXT as FILE_PANE};
@@ -226,7 +227,8 @@ pub const COMMANDS: &[Command] = &[
     global("app.zoom_reset", key!("Reset zoom"), General, "cmd-alt-0", "ctrl-alt-0", action::<ResetUiScale>),
     global("tabs.new_terminal", key!("New terminal"), Tabs, "cmd-n", "ctrl-shift-n", action::<NewTerminal>),
     global("tabs.local_terminal", key!("Local terminal"), Tabs, "cmd-alt-t", "ctrl-alt-shift-t", action::<OpenLocalTerminal>),
-    global("tabs.split", key!("Split or join terminals"), Tabs, "cmd-d", "ctrl-shift-d", action::<SplitTerminal>),
+    global("tabs.split", key!("Split terminal"), Tabs, "cmd-d", "ctrl-shift-d", action::<SplitTerminal>),
+    global("tabs.join", key!("Join terminals"), Tabs, "cmd-j", "ctrl-shift-j", action::<JoinTerminals>),
     global("tabs.local_beside", key!("Local terminal beside"), Tabs, "cmd-shift-d", "ctrl-alt-shift-d", action::<SplitLocalTerminal>),
     global("tabs.toggle_files", key!("Show or hide files"), Tabs, "cmd-b", "ctrl-shift-b", action::<ToggleSftpPane>),
     global("tabs.server_panel", key!("Show or hide server panel"), Tabs, "cmd-i", "ctrl-shift-i", action::<ToggleServerPanel>),
@@ -250,7 +252,8 @@ pub const COMMANDS: &[Command] = &[
     global("tabs.next_terminal", key!("Next terminal tab"), Tabs, "ctrl-tab", "ctrl-shift-pagedown", action::<NextTerminalTab>),
     global("tabs.prev_terminal", key!("Previous terminal tab"), Tabs, "ctrl-shift-tab", "ctrl-shift-pageup", action::<PrevTerminalTab>),
     global("tabs.close_terminal", key!("Close terminal tab"), Tabs, "cmd-shift-w", "ctrl-alt-shift-w", action::<CloseTerminalTab>),
-    global("tabs.other_pane", key!("Focus other half of split"), Tabs, "cmd-alt-right cmd-alt-left", "ctrl-shift-o", action::<FocusOtherPane>),
+    global("tabs.other_pane", key!("Focus next pane"), Tabs, "cmd-alt-right", "ctrl-shift-o", action::<FocusNextPane>),
+    global("tabs.previous_pane", key!("Focus previous pane"), Tabs, "cmd-alt-left", "ctrl-alt-shift-o", action::<FocusPreviousPane>),
     global("tabs.grid", key!("Show or leave the terminal grid"), Tabs, "cmd-g", "ctrl-shift-g", action::<ToggleGrid>),
     in_grid("tabs.tile_left", key!("Grid: tile on the left"), "ctrl-cmd-left", "ctrl-shift-left", action::<FocusTileLeft>),
     in_grid("tabs.tile_right", key!("Grid: tile on the right"), "ctrl-cmd-right", "ctrl-shift-right", action::<FocusTileRight>),

@@ -28,6 +28,7 @@ pub mod host_labels;
 pub mod host_sharing;
 pub mod image_paste;
 pub mod import_view;
+pub mod kept_transfers;
 pub mod keyboard_layout;
 pub mod keymap;
 pub mod lock_screen;

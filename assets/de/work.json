@@ -265,7 +265,8 @@
   "Flash": "Aufblitzen",
   "Flash flashes the terminal, and puts a dot on its tab when it is out of sight.": "„Aufblitzen“ lässt das Terminal aufblitzen und setzt einen Punkt auf seinen Tab, wenn es nicht sichtbar ist.",
   "Focus files": "Zu den Dateien",
-  "Focus other half of split": "Andere Hälfte der Teilung fokussieren",
+  "Focus next pane": "Nächsten Bereich fokussieren",
+  "Focus previous pane": "Vorherigen Bereich fokussieren",
   "Folder created": "Ordner erstellt",
   "Folder. Enter opens it.": "Ordner. Enter öffnet ihn.",
   "Follow logs": "Logs verfolgen",
@@ -328,6 +329,8 @@
   "It stops and starts again.": "Er wird gestoppt und neu gestartet.",
   "It will be moved to the Recycle Bin.": "Es wird in den Papierkorb verschoben.",
   "It will be moved to the Trash.": "Es wird in den Papierkorb verschoben.",
+  "Join Terminals": "Terminals vereinen",
+  "Join terminals": "Terminals vereinen",
   "Jump host {name}: {reason}": "Jump-Host {name}: {reason}",
   "Jump host “{jump}” is not saved. Add it first.": "Jump-Host „{jump}“ ist nicht gespeichert. Fügen Sie ihn zuerst hinzu.",
   "KB": "KB",
@@ -589,8 +592,8 @@
   "Skipped: {name}": "Übersprungen: {name}",
   "Smaller text": "Kleinerer Text",
   "Speed": "Tempo",
-  "Split or Join Terminals": "Terminals teilen oder vereinen",
-  "Split or join terminals": "Terminals teilen oder vereinen",
+  "Split Terminal": "Terminal teilen",
+  "Split terminal": "Terminal teilen",
   "Start": "Starten",
   "Start at boot": "Beim Booten starten",
   "Start {name}?": "{name} starten?",
@@ -755,6 +758,7 @@
   "Zoom|menu": "Zoomen",
   "a ProxyCommand is not a network proxy": "ein ProxyCommand ist kein Netzwerk-Proxy",
   "a copy between servers cannot go on halfway": "eine Kopie zwischen Servern kann nicht auf halbem Weg fortgesetzt werden",
+  "a file with this name has appeared or changed there since the transfer began; rename or move it, then try again": "seit Beginn der Übertragung ist dort eine Datei mit diesem Namen hinzugekommen oder geändert worden; benennen Sie sie um oder verschieben Sie sie und versuchen Sie es dann erneut",
   "a local terminal is not available on Windows yet": "ein lokales Terminal ist unter Windows noch nicht verfügbar",
   "all interfaces": "alle Schnittstellen",
   "already saved": "bereits gespeichert",
@@ -793,7 +797,6 @@
   "it prints too much": "die Ausgabe ist zu lang",
   "its answer is too long": "die Antwort ist zu lang",
   "jump host {name} ({host})": "Jump-Host {name} ({host})",
-  "left and right terminals change places": "linkes und rechtes Terminal tauschen die Plätze",
   "list {path}: {reason}": "{path} auflisten: {reason}",
   "listening": "lauscht",
   "load {load} · {count} cores": [
@@ -838,9 +841,11 @@
   "syncing": "wird synchronisiert",
   "systemd reported an error.": "systemd hat einen Fehler gemeldet.",
   "terminals of all sessions at once": "Terminals aller Sitzungen auf einmal",
+  "the active one changes places with the next": "der aktive tauscht den Platz mit dem nächsten",
   "the connection to the source server was lost": "die Verbindung zum Quellserver wurde unterbrochen",
   "the copy has a wrong size: {count} bytes": "die Kopie hat eine falsche Größe: {count} Bytes",
   "the host could not run the script (is it a Unix shell?)": "der Host konnte das Skript nicht ausführen (ist es eine Unix-Shell?)",
+  "the others stay open as tabs": "die anderen bleiben als Tabs offen",
   "the same key goes back to the terminal": "dieselbe Taste führt zum Terminal zurück",
   "the server did not answer the listen request within {seconds}s": "der Server hat die Listen-Anfrage nicht innerhalb von {seconds} s beantwortet",
   "the server refused to listen: check AllowTcpForwarding, and GatewayPorts for a non-loopback address, in its sshd_config": "der Server hat das Lauschen verweigert: Prüfen Sie AllowTcpForwarding und bei einer Nicht-Loopback-Adresse GatewayPorts in seiner sshd_config",
@@ -900,6 +905,10 @@
   "{count} running transfers": [
     "{count} laufende Übertragung",
     "{count} laufende Übertragungen"
+  ],
+  "{count} running transfers will be paused. You can resume them when you open their hosts again.": [
+    "{count} laufende Übertragung wird angehalten. Sie können sie fortsetzen, wenn Sie den Host wieder öffnen.",
+    "{count} laufende Übertragungen werden angehalten. Sie können sie fortsetzen, wenn Sie die Hosts wieder öffnen."
   ],
   "{count} terminals": [
     "{count} Terminal",

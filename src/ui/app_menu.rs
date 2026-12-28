@@ -6,10 +6,10 @@ use gpui::{actions, App, Menu, MenuItem, SystemMenuType};
 
 use crate::i18n::{tr, tr_in};
 use crate::ui::app_view::{
-    CloseTab, DecreaseUiScale, IncreaseUiScale, LockVault, NewConnection, NewTerminal, NextTab,
-    NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit, ReopenClosedTab,
-    ResetUiScale, SplitLocalTerminal, SplitTerminal, ToggleCommandPalette, ToggleServerPanel,
-    ToggleSettings, ToggleSftpPane, ToggleSidebar,
+    CloseTab, DecreaseUiScale, IncreaseUiScale, JoinTerminals, LockVault, NewConnection,
+    NewTerminal, NextTab, NextTerminalTab, OpenLocalTerminal, PrevTab, PrevTerminalTab, Quit,
+    ReopenClosedTab, ResetUiScale, SplitLocalTerminal, SplitTerminal, ToggleCommandPalette,
+    ToggleServerPanel, ToggleSettings, ToggleSftpPane, ToggleSidebar,
 };
 use crate::ui::terminal_search::ToggleSearch;
 use crate::ui::terminal_view::{CopySelection, Paste, SelectAll};
@@ -117,7 +117,8 @@ fn menus() -> Vec<Menu> {
             MenuItem::action(tr("Show or Hide Server Panel"), ToggleServerPanel),
             MenuItem::action(tr("Show or Hide Files"), ToggleSftpPane),
             MenuItem::separator(),
-            MenuItem::action(tr("Split or Join Terminals"), SplitTerminal),
+            MenuItem::action(tr("Split Terminal"), SplitTerminal),
+            MenuItem::action(tr("Join Terminals"), JoinTerminals),
             MenuItem::action(tr("Local Terminal Beside"), SplitLocalTerminal),
             MenuItem::separator(),
             MenuItem::action(tr("Zoom In"), IncreaseUiScale),
