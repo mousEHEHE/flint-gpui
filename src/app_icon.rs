@@ -1,10 +1,14 @@
 //! The Dock icon (macOS) or taskbar and window icon (Windows) of the running app, picked in Settings.
 
+use std::borrow::Cow;
+use std::future::Future;
 use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::Arc;
 
-use gpui::App;
+use gpui::{App, Asset, ImageCacheError, Img, RenderImage, Styled as _, Window};
 
 use crate::preferences::{AppIcon, Preferences};
+use crate::ui::rems_from_px;
 
 /// The icon showing now, as `AppIcon as u8`; Auto means the bundled one, before the first apply.
 static APPLIED: AtomicU8 = AtomicU8::new(AppIcon::Auto as u8);
@@ -31,6 +35,58 @@ fn resolve(icon: AppIcon, is_light: bool) -> AppIcon {
 /// The picture of the icon that the app shows now.
 pub fn current_path(cx: &App) -> &'static str {
     asset_path(resolve(Preferences::app_icon(cx), crate::theme::is_light()))
+}
+
+/// An icon to show inside the window. gpui skips pixels when it shrinks a large
+/// file, which breaks the icon's thin edge, so it gets one of the exact size.
+pub fn picture(path: &'static str, size: f32) -> Img {
+    let size = rems_from_px(size);
+    gpui::img(move |window: &mut Window, cx: &mut App| {
+        let pixels = size.to_pixels(window.rem_size()) * window.scale_factor();
+        window.use_asset::<ShrunkIcon>(&(path, f32::from(pixels).round() as u32), cx)
+    })
+    .size(size)
+}
+
+enum ShrunkIcon {}
+
+impl Asset for ShrunkIcon {
+    /// The path and the side in pixels.
+    type Source = (&'static str, u32);
+    type Output = Result<Arc<RenderImage>, ImageCacheError>;
+
+    fn load(
+        (path, side): Self::Source,
+        cx: &mut App,
+    ) -> impl Future<Output = Self::Output> + Send + 'static {
+        let assets = cx.asset_source().clone();
+        async move {
+            let png: Cow<[u8]> = assets
+                .load(path)
+                .map_err(Arc::new)?
+                .ok_or_else(|| ImageCacheError::Asset(path.into()))?;
+            let icon = shrink(&png, side).map_err(|e| ImageCacheError::Image(Arc::new(e)))?;
+            Ok(Arc::new(RenderImage::new(vec![image::Frame::new(icon)])))
+        }
+    }
+}
+
+/// The picture at `side` x `side`, in the BGRA order gpui takes.
+fn shrink(png: &[u8], side: u32) -> image::ImageResult<image::RgbaImage> {
+    let mut icon = image::load_from_memory(png)?.into_rgba32f();
+    // Weighed by alpha, or the white of the clear pixels leaves a halo.
+    for pixel in icon.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        pixel.0 = [r * a, g * a, b * a, a];
+    }
+    let filter = image::imageops::FilterType::Triangle;
+    let mut icon = image::imageops::resize(&icon, side, side, filter);
+    for pixel in icon.pixels_mut() {
+        let [r, g, b, a] = pixel.0;
+        let weight = a.max(f32::EPSILON);
+        pixel.0 = [b / weight, g / weight, r / weight, a];
+    }
+    Ok(image::DynamicImage::ImageRgba32F(icon).into_rgba8())
 }
 
 /// Sets the app icon for the current preference; runs again on every mode change.
@@ -166,6 +222,22 @@ mod tests {
     fn each_choice_has_its_own_picture() {
         assert_eq!(asset_path(AppIcon::Auto), "app-icon/auto.png");
         assert_eq!(asset_path(AppIcon::Night), "app-icon/night.png");
+    }
+
+    #[test]
+    fn a_shrunk_icon_keeps_its_colour_beside_clear_pixels() {
+        let red_or_clear = |x, _| match x {
+            0 => image::Rgba([255, 0, 0, 255]),
+            _ => image::Rgba([255, 255, 255, 0]),
+        };
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_fn(2, 2, red_or_clear)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let icon = shrink(png.get_ref(), 1).unwrap();
+        let [blue, green, red, alpha] = icon.get_pixel(0, 0).0;
+        assert_eq!((blue, green, red), (0, 0, 255));
+        assert!((120..=135).contains(&alpha));
     }
 
     #[test]

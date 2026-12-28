@@ -183,12 +183,17 @@ pub fn column() -> Div {
 
 /// [`column`] with the app's mark over it, a little above the middle of the window.
 pub fn marked_column(cx: &App) -> Div {
-    column().pb(rems_from_px(40.)).child(
-        h_flex()
-            .pb(rems_from_px(4.))
-            .justify_center()
-            .child(gpui::img(crate::app_icon::current_path(cx)).size(rems_from_px(56.))),
-    )
+    column()
+        .pb(rems_from_px(40.))
+        .child(
+            h_flex()
+                .pb(rems_from_px(4.))
+                .justify_center()
+                .child(crate::app_icon::picture(
+                    crate::app_icon::current_path(cx),
+                    56.,
+                )),
+        )
 }
 
 pub fn header(title: impl Into<SharedString>, subtitle: Option<&'static str>) -> Div {

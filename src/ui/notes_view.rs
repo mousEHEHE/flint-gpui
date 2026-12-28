@@ -237,7 +237,10 @@ pub(crate) fn header(title: String, line: Option<String>, cx: &App) -> DialogHea
             .pr(rems_from_px(28.))
             .gap(rems_from_px(12.))
             .items_center()
-            .child(gpui::img(crate::app_icon::current_path(cx)).size(rems_from_px(40.)))
+            .child(crate::app_icon::picture(
+                crate::app_icon::current_path(cx),
+                40.,
+            ))
             .child(
                 v_flex()
                     .flex_1()

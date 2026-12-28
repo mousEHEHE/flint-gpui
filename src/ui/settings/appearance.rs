@@ -687,7 +687,7 @@ fn render_app_icons(cx: &App) -> gpui::Div {
         .enumerate()
         .map(|(ix, icon)| {
             let is_current = icon == current;
-            let picture = crate::app_icon::asset_path(icon);
+            let picture = crate::app_icon::picture(crate::app_icon::asset_path(icon), 40.);
             v_flex()
                 .id(("app-icon", ix))
                 .tab_stop_ring()
@@ -713,7 +713,7 @@ fn render_app_icons(cx: &App) -> gpui::Div {
                                 el.border_1().border_color(gpui::transparent_black())
                             }
                         })
-                        .child(gpui::img(picture).size(rems_from_px(40.))),
+                        .child(picture),
                 )
                 .child(icon.label())
                 .on_click(move |_, _, cx| {
