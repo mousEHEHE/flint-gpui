@@ -56,6 +56,7 @@ The first download from the site is not checked this way. The macOS build is sig
 - Open sessions keep passwords and keys in memory to reconnect, also when the vault is locked. Close the tab to drop them.
 - Only the vault key is wiped from memory on lock. Other secrets are freed but not zeroed.
 - The log file is plain text and has host names and user names in it.
+- Recordings of server sessions are plain text files without encryption, with everything the servers print. They are off by default, and flint does not delete old ones.
 - Remote files you open or drag out are saved in a cache folder without encryption. Small files from folders you open are also copied there, so drag and drop is fast.
 - Host keys are trusted on first connect. Hosts from `~/.ssh/known_hosts` are accepted without asking.
 - A port forward on localhost is open for every program on your machine.

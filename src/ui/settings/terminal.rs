@@ -1,8 +1,11 @@
+use std::path::Path;
+
 use flint_core::shell_setup::{BASH_COMMAND_MARKS, ZSH_COMMAND_MARKS};
 use gpui::prelude::*;
-use gpui::{div, App, ClipboardItem, Context, Hsla, SharedString, Window};
-use gpui_component::{h_flex, v_flex};
+use gpui::{div, Anchor, App, ClipboardItem, Context, Hsla, SharedString, Window};
+use gpui_component::{h_flex, v_flex, WindowExt as _};
 
+use crate::core_errors::tr_error;
 use crate::i18n::{group_thousands, tr};
 use crate::preferences::{
     Preferences, TerminalBell, TerminalCursorShape, TerminalFont, TerminalScheme,
@@ -13,6 +16,7 @@ use crate::trf;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
+use crate::ui::save_output::failed;
 use crate::ui::terminal_palette::TerminalColors;
 
 use super::appearance::font_choices;
@@ -166,7 +170,7 @@ impl SettingsView {
             },
             |prefs, bell| prefs.terminal_bell = bell,
         );
-        vec![
+        let mut rows = vec![
             row(
                 tr("Bell"),
                 Some(
@@ -186,7 +190,12 @@ impl SettingsView {
             )
             .into_any_element(),
             render_command_marks_row(cx).into_any_element(),
-        ]
+            render_recording_row(cx).into_any_element(),
+        ];
+        if Preferences::is_session_recording(cx) {
+            rows.push(render_recording_folder_row(cx).into_any_element());
+        }
+        rows
     }
 
     fn render_terminal_advanced(&self, cx: &mut Context<Self>) -> gpui::Div {
@@ -462,6 +471,76 @@ fn render_command_marks_row(cx: &App) -> gpui::Div {
     findable(label, content)
 }
 
+fn render_recording_row(cx: &App) -> gpui::Div {
+    row(
+        tr("Record server sessions"),
+        Some(
+            tr(
+                "Saves what servers print to text files, not encrypted. Programs that take the \
+                 whole screen, like vim and tmux, are left out.",
+            )
+            .into(),
+        ),
+        with_reset(
+            "terminal-recording-reset",
+            is_modified(cx, |p| p.is_session_recording),
+            |_, cx| reset_to_default(cx, |p, d| p.is_session_recording = d.is_session_recording),
+            controls::switch(
+                "terminal-recording",
+                Preferences::is_session_recording(cx),
+                |is_on, _, cx| Preferences::update(cx, |prefs| prefs.is_session_recording = is_on),
+            ),
+            cx,
+        ),
+    )
+}
+
+fn render_recording_folder_row(cx: &App) -> gpui::Div {
+    let folder = Preferences::session_log_folder(cx);
+    let shown = folder.as_ref().map(|path| path.display().to_string());
+    let show = folder.map(|folder| {
+        controls::quiet_button("terminal-recording-show", tr("Show"))
+            .on_click(move |_, window, cx| show_recordings(&folder, window, cx))
+    });
+    let change = controls::quiet_button("terminal-recording-change", tr("Change…"))
+        .on_click(|_, _, cx| pick_recording_folder(cx));
+    row(
+        tr("Folder"),
+        shown.map(SharedString::from),
+        with_reset(
+            "terminal-recording-folder-reset",
+            is_modified(cx, |p| p.session_log_folder.clone()),
+            |_, cx| reset_to_default(cx, |p, d| p.session_log_folder = d.session_log_folder),
+            h_flex().gap(rems_from_px(8.)).children(show).child(change),
+            cx,
+        ),
+    )
+}
+
+fn show_recordings(folder: &Path, window: &mut Window, cx: &mut App) {
+    // Nothing may be recorded yet.
+    if let Err(e) = flint_core::session_log::create_folder(folder) {
+        tracing::error!(?e, folder = %folder.display(), "failed to create the recordings folder");
+        let message = trf!("Could not open the folder: {e}", e = tr_error(&e));
+        window.push_notification(failed(message).placement(Anchor::BottomRight), cx);
+        return;
+    }
+    cx.open_with_system(folder);
+}
+
+fn pick_recording_folder(cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let handle = rfd::AsyncFileDialog::new().pick_folder().await;
+        let Some(handle) = handle else { return };
+        let Some(folder) = handle.path().to_str().map(str::to_string) else {
+            tracing::warn!("the name of the picked folder is not Unicode");
+            return;
+        };
+        cx.update(|cx| Preferences::update(cx, |prefs| prefs.session_log_folder = Some(folder)));
+    })
+    .detach();
+}
+
 fn render_reset_all(cx: &App) -> gpui::Div {
     let button = controls::danger_button("terminal-reset-all", tr("Reset all"), true, cx).on_click(
         |_, window, cx| {
@@ -497,6 +576,8 @@ fn reset_terminal(_: &mut Window, cx: &mut App) {
         p.is_suggestions_enabled = d.is_suggestions_enabled;
         p.is_copy_on_select = d.is_copy_on_select;
         p.is_option_meta = d.is_option_meta;
+        p.is_session_recording = d.is_session_recording;
+        p.session_log_folder = d.session_log_folder;
     });
 }
 

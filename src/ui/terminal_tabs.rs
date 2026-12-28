@@ -34,6 +34,7 @@ use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::server_panel::ServerTools;
 use crate::ui::server_session::{ServerSession, ServerSessionEvent};
+use crate::ui::session_recording;
 use crate::ui::shortcut_hints;
 use crate::ui::sidebar::unseen_dot;
 use crate::ui::sudo_prompt::SudoOffer;
@@ -608,7 +609,8 @@ impl ServerSession {
         };
 
         cx.spawn(async move |this, cx| {
-            let result = tmux_tabs::open_shell(&conn, rows, cols, number).await;
+            let log = session_recording::start(&this, cx);
+            let result = tmux_tabs::open_shell(&conn, rows, cols, number, log).await;
             this.update(cx, |session, cx| {
                 session.tmux.end_opening(number);
                 match result {
@@ -2110,6 +2112,7 @@ mod tests {
         let key = AuthCredential::PrivateKey {
             pem: String::new().into(),
             passphrase: Some("s3cret".to_string().into()),
+            certificate: None,
         };
         assert_eq!(fillable_password(&key), None);
         assert_eq!(password_line("s3cret"), b"s3cret\r");

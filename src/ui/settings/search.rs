@@ -369,6 +369,12 @@ const ENTRIES: &[SearchEntry] = &[
         "shell integration bash zsh fish prompt marks copy output failed exit code \
          терминал команды переход вывод ошибка",
     ),
+    entry(
+        Terminal,
+        key!("Record server sessions"),
+        "terminal log file folder save output history transcript терминал запись журнал лог \
+         файл папка сохранять вывод",
+    ),
     advanced(
         Terminal,
         key!("Scrollback"),

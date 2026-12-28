@@ -762,6 +762,9 @@ impl AppView {
                     this.close_settings(window, cx);
                     this.show_host_picker_for_key(*key_id, window, cx);
                 }
+                SettingsViewEvent::KeyCertificateChanged(key_id) => {
+                    this.push_certificate_to_sessions(*key_id, cx);
+                }
                 SettingsViewEvent::RunSnippet(snippet_id) => {
                     let id = *snippet_id;
                     this.close_settings(window, cx);
@@ -2308,9 +2311,19 @@ impl AppView {
             Err(CredentialIssue::Passphrase {
                 key_name,
                 pem,
+                certificate,
                 issue,
             }) => {
-                self.show_passphrase_prompt(entry, intent, key_name, pem, issue, window, cx);
+                self.show_passphrase_prompt(
+                    entry,
+                    intent,
+                    key_name,
+                    pem,
+                    certificate,
+                    issue,
+                    window,
+                    cx,
+                );
                 return;
             }
             Err(CredentialIssue::KeyMissing) => {
@@ -2375,6 +2388,7 @@ impl AppView {
         intent: ConnectIntent,
         key_name: String,
         pem: Zeroizing<String>,
+        certificate: Option<String>,
         issue: crate::ssh::KeyIssue,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2400,6 +2414,7 @@ impl AppView {
                     let credential = AuthCredential::PrivateKey {
                         pem: pem.clone(),
                         passphrase: Some(passphrase.clone()),
+                        certificate: certificate.clone(),
                     };
                     this.finish_connect(entry.clone(), credential, intent.clone(), window, cx);
                 }
@@ -2419,6 +2434,22 @@ impl AppView {
                 .w(scaled_px(DIALOG_NARROW, cx))
                 .child(view_for_dialog.clone())
         });
+    }
+
+    /// Open sessions reconnect with the certificate the key has now.
+    fn push_certificate_to_sessions(&self, key_id: Uuid, cx: &App) {
+        let vault = self.vault_state.read(cx).manager();
+        let Some(key) = vault.and_then(|vault| vault.get_key(key_id).ok()) else {
+            return;
+        };
+        for session in &self.tabs {
+            let session = session.read(cx);
+            let peer_route = session.peer.as_ref().map(|peer| &peer.route);
+            for route in std::iter::once(&session.route).chain(peer_route) {
+                let mut route = route.lock().expect("route mutex");
+                route.set_certificate(&key.pem, key.certificate.as_deref());
+            }
+        }
     }
 
     fn go_to_terminal_folder(&mut self, cx: &mut Context<Self>) {

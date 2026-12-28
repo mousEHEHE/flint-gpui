@@ -1,3 +1,8 @@
+use std::io::Read as _;
+use std::path::Path;
+
+use flint_core::certificate::{CertificateSummary, Validity};
+use flint_core::local_time::date_and_minute;
 use gpui::prelude::*;
 #[cfg(unix)]
 use gpui::Entity;
@@ -13,8 +18,9 @@ use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::name_dialog::{self, NameRequest};
 use crate::ui::rems_from_px;
 use crate::ui::server_form::read_key_file;
+use crate::ui::sidebar::unix_now;
 use crate::vault::{SshKey, SshKeySummary, VaultError};
-use crate::{trf, trn};
+use crate::{key, trf, trn};
 
 use super::common::{back_button, field_label, fmt_relative, list_title};
 #[cfg(unix)]
@@ -28,6 +34,43 @@ use crate::{preferences::Preferences, ssh_agents, ui::controls::Choice};
 
 #[cfg(unix)]
 const SSH_AGENT_MENU: &str = "ssh-agent";
+
+const CERTIFICATE_NOTE: &str = key!("A file like id_ed25519-cert.pub, signed by your company's CA. A short-lived one has to be replaced here when it expires; an SSH agent is better for those.");
+/// With the key it must fit in one synced record, 64 KB.
+const MAX_CERTIFICATE_BYTES: u64 = 32 * 1024;
+/// A certificate can name 256 of them.
+const MAX_SHOWN_PRINCIPALS: usize = 5;
+
+fn read_certificate_file(path: &Path) -> Result<String, String> {
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|file| file.take(MAX_CERTIFICATE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|e| trf!("Failed to read file: {e}", e = tr_error(&e)))?;
+    if bytes.len() as u64 > MAX_CERTIFICATE_BYTES {
+        return Err(tr("That file is too large to be a certificate.").to_string());
+    }
+    // What is no text is no certificate either: the vault says so.
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// How long it counts, and the names it may sign in as.
+fn certificate_text(summary: &CertificateSummary, now: i64) -> String {
+    let validity = match (summary.validity_at(now), summary.valid_until) {
+        (Validity::Expired(at), _) => trf!("Expired on {date}", date = date_and_minute(at)),
+        (Validity::NotYet(at), _) => trf!("Valid from {date}", date = date_and_minute(at)),
+        (Validity::Valid, Some(at)) => trf!("Valid until {date}", date = date_and_minute(at)),
+        (Validity::Valid, None) => tr("No end date").to_string(),
+    };
+    if summary.principals.is_empty() {
+        return validity;
+    }
+    let shown = summary.principals.iter().take(MAX_SHOWN_PRINCIPALS);
+    let mut names = shown.cloned().collect::<Vec<_>>().join(", ");
+    if summary.principals.len() > MAX_SHOWN_PRINCIPALS {
+        names.push_str(", \u{2026}");
+    }
+    format!("{validity} \u{b7} {names}")
+}
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum PemSource {
@@ -604,13 +647,73 @@ impl SettingsView {
             .child(in_use_section)
             .child(group(
                 tr("Public key"),
-                vec![self.render_public_key(&key, cx).into_any_element()],
+                vec![
+                    self.render_public_key(&key, cx).into_any_element(),
+                    self.render_certificate(&key, cx).into_any_element(),
+                ],
             ))
             .child(
                 controls::description_text(tr("The private key stays encrypted in the vault."))
                     .mt(rems_from_px(8.)),
             );
         controls::page("key-detail", head, content)
+    }
+
+    fn render_certificate(&self, key: &SshKey, cx: &mut Context<Self>) -> impl IntoElement {
+        let key_id = key.id;
+        let (note, pick_label) = match key.certificate_summary() {
+            None => (tr(CERTIFICATE_NOTE).to_string(), tr("Add\u{2026}")),
+            Some(Ok(summary)) => (
+                certificate_text(&summary, unix_now()),
+                tr("Replace\u{2026}"),
+            ),
+            Some(Err(e)) => (
+                trf!("Not used: {e}", e = tr_error(&e)),
+                tr("Replace\u{2026}"),
+            ),
+        };
+        let remove = key.certificate.is_some().then(|| {
+            controls::quiet_button("certificate-remove", tr("Remove"))
+                .on_click(cx.listener(move |this, _, _, cx| this.set_certificate(key_id, None, cx)))
+        });
+        let pick = controls::quiet_button("certificate-pick", pick_label).on_click(
+            cx.listener(move |this, _, window, cx| this.pick_certificate(key_id, window, cx)),
+        );
+        let buttons = h_flex().gap(rems_from_px(8.)).child(pick).children(remove);
+        row(tr("Certificate"), Some(note.into()), buttons)
+    }
+
+    fn pick_certificate(&mut self, key_id: Uuid, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let handle = rfd::AsyncFileDialog::new().pick_file().await;
+            let Some(handle) = handle else { return };
+            let path = handle.path().to_path_buf();
+            let read = cx
+                .background_executor()
+                .spawn(async move { read_certificate_file(&path) })
+                .await;
+            this.update(cx, |this, cx| match read {
+                Ok(text) => this.set_certificate(key_id, Some(text), cx),
+                Err(message) => {
+                    this.add_error = Some(message);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn set_certificate(&mut self, key_id: Uuid, text: Option<String>, cx: &mut Context<Self>) {
+        self.add_error = self.change_vault(
+            "set key certificate",
+            |vm| vm.set_key_certificate(key_id, text),
+            cx,
+        );
+        if self.add_error.is_none() {
+            cx.emit(SettingsViewEvent::KeyCertificateChanged(key_id));
+        }
+        cx.notify();
     }
 
     fn render_public_key(&self, key: &SshKey, cx: &mut Context<Self>) -> impl IntoElement {
@@ -818,5 +921,47 @@ impl SettingsView {
                 .child(group("", vec![controls::block(fields).into_any_element()]))
                 .child(footer.mt(rems_from_px(16.))),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_certificate_says_how_long_it_counts_and_for_whom() {
+        let summary = |valid_from, valid_until, principals: &[&str]| CertificateSummary {
+            key_id: "id".into(),
+            principals: principals.iter().map(|name| name.to_string()).collect(),
+            valid_from,
+            valid_until,
+        };
+        let date = date_and_minute;
+        let text = |from, until| certificate_text(&summary(from, until, &[]), 1000);
+        assert_eq!(text(None, None), "No end date");
+        assert_eq!(
+            text(Some(1), Some(1001)),
+            format!("Valid until {}", date(1001))
+        );
+        assert_eq!(text(None, Some(1000)), format!("Expired on {}", date(1000)));
+        assert_eq!(text(Some(1001), None), format!("Valid from {}", date(1001)));
+
+        let named = |names: &[&str]| certificate_text(&summary(None, None, names), 1000);
+        assert_eq!(
+            named(&["root", "deploy"]),
+            "No end date \u{b7} root, deploy"
+        );
+        let many = named(&["a", "b", "c", "d", "e", "f"]);
+        assert_eq!(many, "No end date \u{b7} a, b, c, d, e, \u{2026}");
+    }
+
+    #[test]
+    fn a_file_too_large_for_a_certificate_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("id-cert.pub");
+        std::fs::write(&path, vec![b'a'; MAX_CERTIFICATE_BYTES as usize]).unwrap();
+        assert!(read_certificate_file(&path).is_ok());
+        std::fs::write(&path, vec![b'a'; MAX_CERTIFICATE_BYTES as usize + 1]).unwrap();
+        assert!(read_certificate_file(&path).is_err());
     }
 }

@@ -22,6 +22,7 @@ use crate::ui::peer_link::{Link, PeerLink};
 use crate::ui::rems_from_px;
 use crate::ui::server_panel::{ServerPanel, ServerPanelEvent};
 use crate::ui::servers_view::list_backdrop;
+use crate::ui::session_recording;
 use crate::ui::sftp_browser::{
     BrowserEvent, PreservedFiles, ReopenedFile, RestorePaths, SftpBrowser, TransferKind,
 };
@@ -440,10 +441,13 @@ async fn open_session_sftp(conn: &SshConnection) -> SessionSftp {
 async fn open_extra_shells(
     conn: &SshConnection,
     wanted: &[Option<usize>],
+    session: &WeakEntity<ServerSession>,
+    cx: &mut AsyncApp,
 ) -> Vec<(ShellHandle, Option<TmuxTab>)> {
     let mut shells = Vec::with_capacity(wanted.len());
     for number in wanted {
-        match tmux_tabs::open_shell(conn, 24, 80, *number).await {
+        let log = session_recording::start(session, cx);
+        match tmux_tabs::open_shell(conn, 24, 80, *number, log).await {
             Ok(opened) => shells.push(opened),
             Err(error) => {
                 tracing::warn!(
@@ -805,11 +809,12 @@ async fn drive_connection(
                     return SessionOutcome::Gone;
                 };
                 let first = wanted.first().copied().flatten();
-                let shell_result = match tmux_tabs::open_shell(&conn, 24, 80, first).await {
+                let log = session_recording::start(this, cx);
+                let shell_result = match tmux_tabs::open_shell(&conn, 24, 80, first, log).await {
                     Ok(opened) => {
                         let mut shells = vec![opened];
                         let extra = wanted.get(1..).unwrap_or_default();
-                        shells.extend(open_extra_shells(&conn, extra).await);
+                        shells.extend(open_extra_shells(&conn, extra, this, cx).await);
                         Ok(shells)
                     }
                     Err(e) => Err(format!("Could not open a shell: {e}")),

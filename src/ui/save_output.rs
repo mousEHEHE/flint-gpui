@@ -68,7 +68,7 @@ async fn save_as(
     })
 }
 
-fn failed(message: String) -> Notification {
+pub(crate) fn failed(message: String) -> Notification {
     Notification::error(message).autohide(false)
 }
 
@@ -79,7 +79,7 @@ fn output_file_text(mut text: String) -> String {
 }
 
 /// "web-1 2026-12-28 14-05-33.txt", with nothing in it that Windows or macOS refuses.
-fn output_file_name(name: &str, local_secs: i64) -> String {
+pub(crate) fn output_file_name(name: &str, local_secs: i64) -> String {
     let name: String = flint_core::term_emulator::clean_text(name)
         .chars()
         .map(|c| match c {

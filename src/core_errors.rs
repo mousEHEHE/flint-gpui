@@ -87,6 +87,7 @@ const _: &[&str] = &[
     key!("HTTP proxy response header too large"),
     key!("preview closed"),
     key!("sftp channel closed"),
+    key!("the disk is too slow"),
     key!("sftp reply dropped"),
     key!("sftp-server ended"),
     key!("ss, netstat and lsof are missing or do not work here."),
@@ -147,6 +148,9 @@ const _: &[&str] = &[
     key!("this group is no longer in the vault"),
     key!("this host is no longer in the vault"),
     key!("this is no longer in Recently deleted"),
+    key!("this certificate is for a host, not for signing in"),
+    key!("this certificate is for another key"),
+    key!("this file is not an SSH certificate"),
     key!("this is not a flint backup"),
     key!("this is not a flint invite link"),
     key!("this proxy is no longer in the vault"),
@@ -160,6 +164,10 @@ const _: &[&str] = &[
 
 /// Texts with values in them. The first that fits wins, so the longest stand first.
 const TEMPLATES: &[&str] = &[
+    key!(
+        "the server rejected this key for user '{user}'. Its certificate is valid only from {date}"
+    ),
+    key!("the server rejected this key for user '{user}'. Its certificate expired on {date}"),
     key!("'{name}' is a team host with a ProxyCommand, and flint never runs one from a team."),
     key!("{path} is written, but the rest of the old file could not be cut off: {reason}"),
     key!("'{name}' uses an encrypted key. Save its passphrase with the key in Settings."),

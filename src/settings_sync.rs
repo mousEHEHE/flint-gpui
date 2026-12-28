@@ -11,8 +11,8 @@ use crate::preferences::Preferences;
 use crate::vault::SettingsState;
 
 /// The preferences that suit every device, by JSON key, with the banner's name for each.
-/// Sizes of this screen and window, see-through, security and the sidebar layout (synced on
-/// its own) stay on each device.
+/// Sizes of this screen and window, see-through, security, the recording of sessions and the
+/// sidebar layout (synced on its own) stay on each device.
 const SYNCED_SETTINGS: [(&str, &str); 29] = [
     ("theme", key!("theme")),
     ("dark_theme", key!("dark theme")),
@@ -400,6 +400,14 @@ mod tests {
         let hidden = r#"{"is_agents_shown":false}"#;
         assert!(!is_shown_after(true, applied, hidden));
         assert!(!is_shown_after(false, None, hidden));
+    }
+
+    #[test]
+    fn another_device_cannot_turn_recording_on() {
+        let json = r#"{"is_session_recording":true,"session_log_folder":"/theirs"}"#;
+        let applied = apply_portable(&Preferences::default(), json, true, |_| true);
+        assert!(!applied.is_session_recording);
+        assert_eq!(applied.session_log_folder, None);
     }
 
     #[test]

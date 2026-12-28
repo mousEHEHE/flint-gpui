@@ -90,6 +90,8 @@ pub enum SettingsViewEvent {
     RunSnippet(Uuid),
     /// Put this key's public half into `authorized_keys` on a host the user picks.
     AddKeyToHost(Uuid),
+    /// Added, replaced or removed.
+    KeyCertificateChanged(Uuid),
     /// Show the dialog of the newer build.
     ViewUpdate,
     ShowWhatsNew,

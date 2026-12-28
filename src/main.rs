@@ -100,6 +100,7 @@ fn main() {
             crate::ui::file_pane_keys::init(cx);
             crate::ui::app_view::init(cx);
             crate::ui::settings::init(cx);
+            crate::ui::session_recording::finish_on_quit(cx);
 
             // Loaded before the vault so the unlock screen is already themed.
             let prefs = Preferences::load_or_default();

@@ -47,6 +47,7 @@ pub mod server_form;
 pub mod server_panel;
 pub mod server_session;
 pub mod servers_view;
+pub(crate) mod session_recording;
 pub mod settings;
 pub mod sftp_browser;
 pub(crate) mod shared_typing;

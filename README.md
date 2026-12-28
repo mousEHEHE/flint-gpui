@@ -23,7 +23,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 
 ## What works
 
-- SSH with password, private key or ssh agent: the system's, or another one like 1Password or Secretive. 2FA prompts work too, and flint can fill in the one-time code itself.
+- SSH with password, private key (also with a certificate signed by a CA, `id_ed25519-cert.pub`) or ssh agent: the system's, or another one like 1Password or Secretive. 2FA prompts work too, and flint can fill in the one-time code itself.
 - Always open a host in tmux, so programs go on when the connection drops.
 - Jump hosts, SOCKS5 and HTTP proxy, and `ProxyCommand` (also read from `~/.ssh/config`).
 - Agent forwarding, turned on per host.
@@ -34,6 +34,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Docker and Podman containers, systemd services with their logs, processes, open ports and tmux sessions of a server, in the Tools tab of the side panel. A port can be forwarded with one click.
 - Terminal with tabs and search, also by regular expression. It can suggest commands from shell history of the server.
 - Save the output of a terminal to a text file, from its right-click menu.
+- Record what servers print in the terminal to text files. Off by default, the files are not encrypted.
 - Jump to the previous or next command with Cmd+Up and Cmd+Down (Ctrl+Up and Ctrl+Down on Windows and Linux), copy the output of one command, and see which one failed, when the shell marks its commands (OSC 133). Settings > Terminal has the line for bash and zsh.
 - Two terminals side by side: Cmd+D (Ctrl+Shift+D on Windows and Linux), again to join them.
 - A grid of terminals from all open hosts: Cmd+G (Ctrl+Shift+G on Windows and Linux). Switch tiles on to type into several of them at once.

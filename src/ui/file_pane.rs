@@ -3,6 +3,7 @@ use crate::i18n::{tr, tr_in};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem, PopoverMenu};
 use crate::ui::rems_from_px;
 use crate::{key, trf, trn};
+pub(crate) use flint_core::local_time::{local_offset_secs, unix_to_ymd};
 use gpui::prelude::*;
 use gpui::{
     canvas, div, px, uniform_list, App, Bounds, ClickEvent, ClipboardItem, Context, Entity,
@@ -3895,48 +3896,6 @@ fn fmt_clock(local_secs: i64) -> String {
     format!("{:02}:{:02}", of_day / 3600, of_day % 3600 / 60)
 }
 
-/// Seconds the local clock is ahead of UTC at Unix time `ts`. Zero when the
-/// system cannot tell.
-#[cfg(unix)]
-pub(crate) fn local_offset_secs(ts: i64) -> i64 {
-    let time = ts as libc::time_t;
-    // SAFETY: `tm` is plain data, so all zeroes is a valid value, and both
-    // pointers are valid for the whole call.
-    let mut local: libc::tm = unsafe { std::mem::zeroed() };
-    if unsafe { libc::localtime_r(&time, &mut local) }.is_null() {
-        return 0;
-    }
-    local.tm_gmtoff as i64
-}
-
-/// Seconds the local clock is ahead of UTC. Windows answers with the offset
-/// in force today, also for a `ts` on the other side of a clock change.
-#[cfg(windows)]
-pub(crate) fn local_offset_secs(ts: i64) -> i64 {
-    use windows::Win32::Foundation::FILETIME;
-    use windows::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
-
-    // FILETIME counts 100 ns ticks from the year 1601.
-    const TICKS_PER_SEC: i64 = 10_000_000;
-    const SECS_1601_TO_1970: i64 = 11_644_473_600;
-
-    let ticks = (ts + SECS_1601_TO_1970) * TICKS_PER_SEC;
-    let utc = FILETIME {
-        dwLowDateTime: ticks as u32,
-        dwHighDateTime: (ticks >> 32) as u32,
-    };
-    let mut local = FILETIME {
-        dwLowDateTime: 0,
-        dwHighDateTime: 0,
-    };
-    // SAFETY: both pointers are valid for the whole call.
-    if unsafe { FileTimeToLocalFileTime(&utc, &mut local) }.is_err() {
-        return 0;
-    }
-    let local_ticks = (i64::from(local.dwHighDateTime) << 32) | i64::from(local.dwLowDateTime);
-    (local_ticks - ticks) / TICKS_PER_SEC
-}
-
 pub(crate) fn fmt_mtime(mtime: u32) -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3987,22 +3946,6 @@ fn fmt_mtime_at(mtime: u32, now: u64, offset_secs: i64) -> String {
             year = year
         )
     }
-}
-
-/// Year, month (1 to 12) and day of a Unix time, in the proleptic Gregorian
-/// calendar.
-pub(crate) fn unix_to_ymd(ts: i64) -> (i64, i64, i64) {
-    let z = ts.div_euclid(86_400) + 719_468;
-    let era = z.div_euclid(146_097);
-    let doe = z - era * 146_097;
-    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
-    // The count above starts its years in March.
-    let y = yoe + era * 400 + i64::from(m <= 2);
-    (y, m, d)
 }
 
 pub(crate) fn fmt_size(bytes: u64) -> String {
@@ -4288,16 +4231,6 @@ mod tests {
         ];
         assert_eq!(shared_mode_text(&half_known), "");
         assert_eq!(shared_mode_text(&[]), "");
-    }
-
-    #[test]
-    fn unix_time_splits_into_year_month_and_day() {
-        assert_eq!(unix_to_ymd(0), (1970, 1, 1));
-        assert_eq!(unix_to_ymd(-1), (1969, 12, 31));
-        assert_eq!(unix_to_ymd(1_551_744_000), (2019, 3, 5));
-        assert_eq!(unix_to_ymd(1_709_164_800), (2024, 2, 29));
-        assert_eq!(unix_to_ymd(1_709_251_199), (2024, 2, 29));
-        assert_eq!(unix_to_ymd(1_709_251_200), (2024, 3, 1));
     }
 
     #[test]

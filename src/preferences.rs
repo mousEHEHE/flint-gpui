@@ -575,6 +575,13 @@ pub struct Preferences {
         deserialize_with = "or_default"
     )]
     pub terminal_keepalive_secs: u64,
+    /// What servers print goes to unencrypted files. Only for this computer, and never turned
+    /// on by a file or by sync.
+    #[serde(default)]
+    pub is_session_recording: bool,
+    /// `None` is `session_recording::default_folder`.
+    #[serde(default, deserialize_with = "or_default")]
+    pub session_log_folder: Option<String>,
     /// Socket path of the SSH agent to use, as the user wrote it. `None` is the system's
     /// agent. Only for this computer, and Windows has no choice.
     #[serde(default, deserialize_with = "or_default")]
@@ -971,6 +978,8 @@ impl Default for Preferences {
             terminal_padding: DEFAULT_TERMINAL_PADDING,
             terminal_bell: TerminalBell::default(),
             terminal_keepalive_secs: DEFAULT_TERMINAL_KEEPALIVE_SECS,
+            is_session_recording: false,
+            session_log_folder: None,
             ssh_agent: None,
             ui_scale: None,
             ui_font_family: None,
@@ -1137,6 +1146,19 @@ impl Preferences {
             .unwrap_or_default()
     }
 
+    pub fn is_session_recording(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.is_session_recording)
+    }
+
+    /// `None` when the OS gives no data folder.
+    pub fn session_log_folder(cx: &gpui::App) -> Option<PathBuf> {
+        let chosen = cx.global::<Self>().session_log_folder.as_ref();
+        chosen
+            .map(PathBuf::from)
+            .or_else(crate::ui::session_recording::default_folder)
+    }
+
     /// 0 means keepalive is off.
     pub fn terminal_keepalive_secs(cx: &gpui::App) -> u64 {
         cx.try_global::<Self>()
@@ -1155,6 +1177,9 @@ impl Preferences {
 
     /// flint-core reads these when it opens a terminal or a connection.
     fn apply_to_core(&self) {
+        if !self.is_session_recording {
+            crate::ui::session_recording::stop();
+        }
         flint_core::term_emulator::set_scrollback_lines(self.clamped_scrollback_lines());
         let keepalive = self.clamped_keepalive_secs();
         flint_core::ssh::set_keepalive_interval(
@@ -1671,6 +1696,8 @@ impl Preferences {
             device_id: current.device_id,
             applied_settings_version: current.applied_settings_version,
             is_settings_auto_applied: current.is_settings_auto_applied,
+            is_session_recording: current.is_session_recording,
+            session_log_folder: current.session_log_folder.clone(),
             ssh_agent: current.ssh_agent.clone(),
             seen_version: current.seen_version.clone(),
             skipped_version: current.skipped_version.clone(),
@@ -1680,7 +1707,7 @@ impl Preferences {
 }
 
 /// Fields that belong to this computer and its vault, never exported or imported.
-const LOCAL_ONLY: [&str; 15] = [
+const LOCAL_ONLY: [&str; 17] = [
     "folder_bookmarks",
     "window_placement",
     "update_checks",
@@ -1693,6 +1720,8 @@ const LOCAL_ONLY: [&str; 15] = [
     "device_id",
     "applied_settings_version",
     "is_settings_auto_applied",
+    "is_session_recording",
+    "session_log_folder",
     "ssh_agent",
     "seen_version",
     "skipped_version",
@@ -2318,6 +2347,8 @@ mod tests {
         assert_eq!(old.terminal_bell, TerminalBell::Off);
         assert_eq!(old.terminal_keepalive_secs, 20);
         assert_eq!(old.ssh_agent, None);
+        assert!(!old.is_session_recording && !Preferences::default().is_session_recording);
+        assert_eq!(old.session_log_folder, None);
 
         let edited: Preferences = serde_json::from_str(
             r#"{"theme":"light","terminal_cursor_shape":"later","terminal_line_height":9,"terminal_padding":-5,"terminal_scrollback_lines":7,"terminal_keepalive_secs":99999}"#,
@@ -2457,12 +2488,15 @@ mod tests {
             update_checks: Some(UpdateChecks::Manual),
             pinned_hosts: vec![uuid::Uuid::nil()],
             device_id: Some(uuid::Uuid::nil()),
+            session_log_folder: Some("/mine".to_string()),
             ssh_agent: Some("mine".to_string()),
             seen_version: Some("0.3.0".to_string()),
             skipped_version: Some("0.4.0".to_string()),
             ..Preferences::default()
         };
         let file = br#"{
+            "is_session_recording": true,
+            "session_log_folder": "/theirs",
             "ssh_agent": "theirs",
             "seen_version": "0.1.0",
             "theme": "light",
@@ -2487,6 +2521,8 @@ mod tests {
         assert_eq!(imported.update_checks, Some(UpdateChecks::Manual));
         assert_eq!(imported.pinned_hosts, vec![uuid::Uuid::nil()]);
         assert_eq!(imported.device_id, Some(uuid::Uuid::nil()));
+        assert!(!imported.is_session_recording);
+        assert_eq!(imported.session_log_folder.as_deref(), Some("/mine"));
         assert_eq!(imported.ssh_agent.as_deref(), Some("mine"));
         assert_eq!(imported.seen_version, current.seen_version);
         assert_eq!(imported.skipped_version, current.skipped_version);

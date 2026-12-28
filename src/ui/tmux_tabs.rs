@@ -1,5 +1,7 @@
 //! Which tmux session each terminal of a host is in, for a host set to always open in tmux.
 
+use flint_core::session_log::SessionLog;
+
 use crate::shell::ShellHandle;
 use crate::ssh::{SshConnection, SshError};
 use crate::tmux::{session_name, TmuxStart};
@@ -64,12 +66,13 @@ pub(crate) async fn open_shell(
     rows: u16,
     cols: u16,
     number: Option<usize>,
+    log: Option<SessionLog>,
 ) -> Result<(ShellHandle, Option<TmuxTab>), SshError> {
     let Some(number) = number else {
-        return Ok((conn.open_shell(rows, cols).await?, None));
+        return Ok((conn.open_shell(rows, cols, log).await?, None));
     };
     let (shell, start) = conn
-        .open_tmux_shell(rows, cols, session_name(number))
+        .open_tmux_shell(rows, cols, session_name(number), log)
         .await?;
     Ok((shell, Some(TmuxTab { number, start })))
 }
