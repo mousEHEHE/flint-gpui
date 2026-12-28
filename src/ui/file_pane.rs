@@ -2435,14 +2435,10 @@ impl FilePane {
         on_click: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> Button {
-        Button::new(id)
-            .small()
-            .h(controls::button_height())
-            .child(label)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                window.focus(&this.focus_handle, cx);
-                on_click(this, window, cx);
-            }))
+        controls::quiet_button(id, label).on_click(cx.listener(move |this, _, window, cx| {
+            window.focus(&this.focus_handle, cx);
+            on_click(this, window, cx);
+        }))
     }
 
     fn render_list_error(&self, error: &ListError, cx: &mut Context<Self>) -> gpui::Div {
@@ -2660,9 +2656,9 @@ impl FilePane {
             };
 
         let confirm = if confirm_danger {
-            Button::new("dialog-confirm").danger().child(confirm_label)
+            controls::danger_action("dialog-confirm", confirm_label)
         } else {
-            Button::new("dialog-confirm").primary().child(confirm_label)
+            controls::primary_button("dialog-confirm", confirm_label)
         };
 
         Some(
@@ -2694,12 +2690,9 @@ impl FilePane {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.cancel_dialog(window, cx);
                                 })),
-                            confirm
-                                .small()
-                                .h(controls::button_height())
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.commit_dialog(window, cx);
-                                })),
+                            confirm.on_click(cx.listener(|this, _, window, cx| {
+                                this.commit_dialog(window, cx);
+                            })),
                         )),
                 )
                 .into_any_element(),
@@ -2754,16 +2747,12 @@ impl FilePane {
         let bookmarks = Preferences::folder_bookmarks(cx)?;
         let is_marked = bookmarks.contains(owner, &self.path);
         let folders = bookmarks.of(owner).to_vec();
-        let star = Button::new("bookmark")
-            .ghost()
-            .small()
-            .size(rems_from_px(24.))
-            .icon(Icon::empty().path(if is_marked {
-                "icons/star-filled.svg"
-            } else {
-                "icons/star.svg"
-            }))
-            .disabled(!self.is_listed)
+        let icon = Icon::empty().path(if is_marked {
+            "icons/star-filled.svg"
+        } else {
+            "icons/star.svg"
+        });
+        let star = tool_button("bookmark", icon, self.is_listed)
             .tooltip(if is_marked {
                 tr("Remove bookmark")
             } else {
@@ -2785,11 +2774,7 @@ impl FilePane {
         if folders.is_empty() {
             return Some(row);
         }
-        let trigger = Button::new("bookmarks")
-            .ghost()
-            .small()
-            .size(rems_from_px(24.))
-            .icon(IconName::ChevronDown)
+        let trigger = tool_button("bookmarks", IconName::ChevronDown, true)
             .tooltip(tr("Bookmarks"))
             .on_click(cx.listener(|this, _, _, cx| {
                 let was_open = this
@@ -2865,8 +2850,13 @@ impl FilePane {
         let first = first_shown_crumb(&crumbs, self.path_width / px(1.));
         if first > 0 {
             // One "…" for the folders that do not fit; it opens the nearest of them.
-            crumbs.drain(..first - 1);
-            crumbs[0].0 = "\u{2026}".to_string();
+            // The narrowest pane has room for the current folder only.
+            if self.columns().extra_buttons {
+                crumbs.drain(..first - 1);
+                crumbs[0].0 = "\u{2026}".to_string();
+            } else {
+                crumbs.drain(..first);
+            }
         }
         let separator = if path.contains('\\') && !path.contains('/') {
             "\\"
@@ -2903,10 +2893,11 @@ impl FilePane {
                 .child(div().min_w_0().truncate().child(label));
             // The current folder leaves its click to the path field around it.
             let crumb = if is_current {
-                crumb.flex_none()
+                crumb.min_w_0()
             } else {
                 crumb
-                    .flex_shrink(1.)
+                    // The others give way long before the current folder does.
+                    .flex_shrink(100.)
                     .min_w(rems_from_px(16.))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -2919,6 +2910,18 @@ impl FilePane {
         }
         row
     }
+}
+
+/// A quiet button of the header.
+fn tool_button(id: &'static str, icon: impl Into<Icon>, is_enabled: bool) -> Button {
+    let ink = crate::theme::muted_gray();
+    Button::new(id)
+        .ghost()
+        .icon(icon)
+        .small()
+        .size(rems_from_px(26.))
+        .disabled(!is_enabled)
+        .text_color(if is_enabled { ink } else { ink.opacity(0.4) })
 }
 
 /// The first crumb to draw in `width`, so the current folder is always in view.
@@ -3000,7 +3003,9 @@ impl Render for FilePane {
             cx,
         )
         // In a narrow pane the path needs the room more than the name does.
-        .max_w(rems_from_px((self.list_width / px(1.) * 0.35).min(180.)));
+        .max_w(rems_from_px(
+            (self.list_width / px(1.) * 0.3).clamp(90., 180.),
+        ));
 
         let is_session = self.kind == PaneKind::Session;
         let is_editing = self.is_editing_path;
@@ -3118,6 +3123,33 @@ impl Render for FilePane {
                     .pl(rems_from_px(LIST_INSET + ROW_PADDING - 6.))
                     .pr(rems_from_px(10.))
                     .items_center()
+                    .children(cols.history_buttons.then(|| {
+                        tool_button(
+                            "go-back",
+                            Icon::empty().path("icons/arrow-left.svg"),
+                            self.can_go_back(),
+                        )
+                        .tooltip(keymap::with_label(tr("Back"), "files.back", cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
+                    }))
+                    .children(cols.history_buttons.then(|| {
+                        tool_button(
+                            "go-forward",
+                            Icon::empty().path("icons/arrow-right.svg"),
+                            self.history.can_go_forward(),
+                        )
+                        .tooltip(keymap::with_label(tr("Forward"), "files.forward", cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
+                    }))
+                    .children((!is_path_alone).then(|| {
+                        tool_button(
+                            "go-up",
+                            Icon::empty().path("icons/arrow-up.svg"),
+                            show_parent,
+                        )
+                        .tooltip(tr("Parent folder"))
+                        .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
+                    }))
                     .children((!is_path_alone).then_some(pill))
                     .children(self.render_root_badge(cx))
                     .child(path_area)
@@ -3127,32 +3159,8 @@ impl Render for FilePane {
                             .then(|| self.render_bookmarks(cx))
                             .flatten(),
                     )
-                    .children(cols.history_buttons.then(|| {
-                        Button::new("go-back")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/arrow-left.svg"))
-                            .small()
-                            .size(rems_from_px(24.))
-                            .disabled(!self.can_go_back())
-                            .tooltip(keymap::with_label(tr("Back"), "files.back", cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
-                    }))
-                    .children(cols.history_buttons.then(|| {
-                        Button::new("go-forward")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/arrow-right.svg"))
-                            .small()
-                            .size(rems_from_px(24.))
-                            .disabled(!self.history.can_go_forward())
-                            .tooltip(keymap::with_label(tr("Forward"), "files.forward", cx))
-                            .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
-                    }))
                     .children((!is_path_alone).then(|| {
-                        Button::new("filter")
-                            .ghost()
-                            .icon(IconName::Search)
-                            .small()
-                            .size(rems_from_px(24.))
+                        tool_button("filter", IconName::Search, true)
                             .selected(self.is_filtering)
                             .tooltip(tr("Filter files"))
                             .on_click(
@@ -3160,11 +3168,7 @@ impl Render for FilePane {
                             )
                     }))
                     .children(cols.extra_buttons.then(|| {
-                        Button::new("show-hidden")
-                            .ghost()
-                            .icon(IconName::Eye)
-                            .small()
-                            .size(rems_from_px(24.))
+                        tool_button("show-hidden", IconName::Eye, true)
                             .selected(self.show_hidden)
                             .tooltip(if self.show_hidden {
                                 tr("Hide hidden files")
@@ -3174,48 +3178,35 @@ impl Render for FilePane {
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_hidden(cx)))
                     }))
                     .children(cols.extra_buttons.then(|| {
-                        Button::new("new-folder")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/folder-plus.svg"))
-                            .small()
-                            .size(rems_from_px(24.))
-                            .tooltip(tr("New folder"))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_new_folder_dialog(window, cx)
-                            }))
+                        tool_button(
+                            "new-folder",
+                            Icon::empty().path("icons/folder-plus.svg"),
+                            true,
+                        )
+                        .tooltip(tr("New folder"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_new_folder_dialog(window, cx)
+                        }))
                     }))
                     .children((is_session && cols.extra_buttons).then(|| {
-                        Button::new("terminal-folder")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/folder-symlink.svg"))
-                            .small()
-                            .size(rems_from_px(24.))
-                            .tooltip(keymap::with_label(
-                                tr(GO_TO_TERMINAL_FOLDER),
-                                "tabs.terminal_folder",
-                                cx,
-                            ))
-                            .on_click(cx.listener(|_, _, _, cx| {
-                                cx.emit(FilePaneEvent::TerminalFolderRequested)
-                            }))
+                        tool_button(
+                            "terminal-folder",
+                            Icon::empty().path("icons/folder-symlink.svg"),
+                            true,
+                        )
+                        .tooltip(keymap::with_label(
+                            tr(GO_TO_TERMINAL_FOLDER),
+                            "tabs.terminal_folder",
+                            cx,
+                        ))
+                        .on_click(cx.listener(|_, _, _, cx| {
+                            cx.emit(FilePaneEvent::TerminalFolderRequested)
+                        }))
                     }))
                     .children((!is_path_alone).then(|| {
-                        Button::new("go-up")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/arrow-up.svg"))
-                            .small()
-                            .size(rems_from_px(24.))
-                            .tooltip(tr("Parent folder"))
-                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
-                    }))
-                    .children((!is_path_alone).then(|| {
-                        Button::new("refresh")
-                            .ghost()
-                            .icon(Icon::empty().path("icons/rotate-cw.svg"))
+                        tool_button("refresh", Icon::empty().path("icons/rotate-cw.svg"), true)
                             .loading_icon(Icon::empty().path("icons/rotate-cw.svg"))
                             .loading(self.is_animating)
-                            .small()
-                            .size(rems_from_px(24.))
                             .tooltip(tr("Refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
                     })),

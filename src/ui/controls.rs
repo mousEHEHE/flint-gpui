@@ -28,15 +28,17 @@ pub(crate) const PAGE_WIDTH: f32 = 640.;
 pub(crate) const PAGE_MARGIN: f32 = 48.;
 /// Room on the right when the window is narrower than the column.
 pub(crate) const PAGE_END: f32 = 24.;
-/// Side padding of every row in a boxed group body.
+/// Side padding of every row in a card.
 const ROW_INSET: f32 = 16.;
-/// How far a hover or selection plate reaches past the text on both sides.
-pub(crate) const PLATE_OUTSET: f32 = 10.;
+/// How far a hover or selection plate reaches past the text on both sides. It stays
+/// `PLATE_GAP` away from the card's edges and the lines between rows.
+pub(crate) const PLATE_OUTSET: f32 = ROW_INSET - PLATE_GAP;
+pub(crate) const PLATE_GAP: f32 = 4.;
 /// The least height of a row, one line of text with room around it.
-const ROW_HEIGHT: f32 = 46.;
+pub(crate) const ROW_HEIGHT: f32 = 46.;
 /// Space above a group. The page's first one stands closer to the title.
-const GROUP_SPACE: f32 = 36.;
-const FIRST_GROUP_SPACE: f32 = 22.;
+const GROUP_SPACE: f32 = 28.;
+const FIRST_GROUP_SPACE: f32 = 20.;
 /// The width of a text field at the end of a row.
 pub(crate) const CONTROL_WIDTH: f32 = 220.;
 const FONT_MENU_WIDTH: f32 = 280.;
@@ -149,24 +151,29 @@ pub(crate) fn page_title(title: impl Into<SharedString>) -> Div {
         .child(title.into())
 }
 
-/// A labelled block of rows, with a hairline between two rows.
+/// A card of rows with a label above it.
 pub(crate) fn group(label: impl Into<SharedString>, rows: Vec<AnyElement>) -> Div {
     let label = label.into();
+    headed_group((!label.is_empty()).then(|| group_heading(label)), rows)
+}
+
+/// [`group`] with more than plain text for its heading.
+pub(crate) fn headed_group(heading: Option<Div>, rows: Vec<AnyElement>) -> Div {
     v_flex()
         .mt(rems_from_px(GROUP_SPACE))
-        .when(!label.is_empty(), |el| el.child(group_heading(label)))
-        .children(with_hairlines(rows))
+        .children(heading)
+        .child(group_body(rows))
 }
 
 pub(crate) fn group_heading(label: impl Into<SharedString>) -> Div {
     h_flex()
-        .mb(rems_from_px(4.))
+        .mb(rems_from_px(8.))
         .gap(rems_from_px(8.))
         .items_center()
-        .text_size(rems_from_px(15.))
-        .line_height(rems_from_px(22.))
+        .text_size(rems_from_px(13.))
+        .line_height(rems_from_px(18.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(flint_theme::text())
+        .text_color(flint_theme::muted_gray())
         .child(label.into())
 }
 
@@ -189,18 +196,18 @@ pub(crate) fn group_label(label: impl Into<SharedString>) -> Div {
         .mb(rems_from_px(6.))
         .gap(rems_from_px(6.))
         .items_center()
-        .text_size(rems_from_px(11.))
+        .text_size(rems_from_px(12.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(flint_theme::text_dim())
-        .child(label.into().to_uppercase())
+        .text_color(flint_theme::muted_gray())
+        .child(label.into())
 }
 
-/// Rows in a box, for a surface of its own such as a dialog or the first run.
+/// Rows on a card, with a hairline between two rows.
 pub(crate) fn group_body(rows: Vec<AnyElement>) -> Div {
     v_flex()
         .rounded(rems_from_px(flint_theme::control_radius() + 2.))
         .border_1()
-        .border_color(flint_theme::float_border())
+        .border_color(flint_theme::card_edge())
         .bg(flint_theme::card())
         .children(with_hairlines(rows).map(|row| row.px(rems_from_px(ROW_INSET))))
 }
@@ -640,13 +647,14 @@ pub(crate) fn icon_button(
         .child(icon.size(rems_from_px(14.)))
 }
 
-/// One row of a list. Its text lines up with the page, its hover or selection plate
-/// reaches past it on both sides. Has its hover set.
+/// One row of a list. Its text lines up with the other rows of the card, its hover or
+/// selection plate reaches past it on both sides. Has its hover set.
 pub(crate) fn list_row(id: impl Into<ElementId>, is_selected: bool) -> Stateful<Div> {
     h_flex()
         .id(id)
         .group(LIST_ROW_GROUP)
-        .min_h(rems_from_px(ROW_HEIGHT))
+        .min_h(rems_from_px(ROW_HEIGHT - 2. * PLATE_GAP))
+        .my(rems_from_px(PLATE_GAP))
         .mx(rems_from_px(-PLATE_OUTSET))
         .px(rems_from_px(PLATE_OUTSET))
         .py(rems_from_px(6.))
@@ -721,12 +729,90 @@ pub(crate) fn list_empty(text: impl Into<SharedString>) -> Div {
         .child(text.into())
 }
 
+/// A place with nothing in it yet: what it is for, and the buttons that fill it, the
+/// primary one first.
+pub(crate) fn empty_state(
+    icon: Icon,
+    title: impl Into<SharedString>,
+    text: impl Into<SharedString>,
+    buttons: Vec<AnyElement>,
+) -> Div {
+    let tile = div()
+        .size(rems_from_px(40.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(flint_theme::control_radius() + 2.))
+        .border_1()
+        .border_color(control_edge())
+        .bg(flint_theme::element())
+        .child(
+            icon.size(rems_from_px(18.))
+                .text_color(flint_theme::muted_gray()),
+        );
+    placeholder(tile, title, text.into(), buttons)
+}
+
+/// The shape of [`empty_state`] with a tile of the caller's own.
+pub(crate) fn placeholder(
+    tile: impl IntoElement,
+    title: impl Into<SharedString>,
+    text: impl IntoElement,
+    buttons: Vec<AnyElement>,
+) -> Div {
+    v_flex()
+        .w_full()
+        .py(rems_from_px(32.))
+        .items_center()
+        .text_center()
+        .child(tile)
+        .child(
+            div()
+                .mt(rems_from_px(12.))
+                .text_size(rems_from_px(15.))
+                .line_height(rems_from_px(20.))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(flint_theme::text())
+                .child(title.into()),
+        )
+        .child(
+            div()
+                .mt(rems_from_px(4.))
+                .max_w(rems_from_px(400.))
+                .text_size(rems_from_px(13.))
+                .line_height(rems_from_px(18.))
+                .text_color(flint_theme::muted_gray())
+                .child(text),
+        )
+        .when(!buttons.is_empty(), |el| {
+            el.child(
+                h_flex()
+                    .mt(rems_from_px(16.))
+                    .gap(rems_from_px(8.))
+                    .flex_wrap()
+                    .justify_center()
+                    .children(buttons),
+            )
+        })
+}
+
 /// The single primary action of a surface.
 pub(crate) fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
     Button::new(id)
         .small()
         .primary()
         .h(button_height())
+        .px(rems_from_px(11.))
+        .child(label.into())
+}
+
+/// The action of a dialog or a form that removes or ends something.
+pub(crate) fn danger_action(id: impl Into<ElementId>, label: impl Into<SharedString>) -> Button {
+    Button::new(id)
+        .small()
+        .danger()
+        .h(button_height())
+        .px(rems_from_px(11.))
         .child(label.into())
 }
 
@@ -742,21 +828,19 @@ pub(crate) fn dialog_title(title: impl Into<SharedString>) -> Div {
         .child(title.into())
 }
 
-/// A dialog's footer: the quiet way out on the left, the primary action on
-/// the right. Either side may be empty.
+/// A dialog's footer, a group at the right end: the quiet way out, then the action. The
+/// first may be empty.
 pub(crate) fn dialog_footer(start: impl IntoElement, end: impl IntoElement) -> Div {
     h_flex()
         .w_full()
-        .pt(rems_from_px(12.))
+        .pt(rems_from_px(8.))
         .gap(rems_from_px(8.))
         .items_center()
-        .justify_between()
+        .justify_end()
         // Some languages need two rows.
         .flex_wrap()
-        .border_t_1()
-        .border_color(flint_theme::border())
-        .child(h_flex().gap(rems_from_px(8.)).items_center().child(start))
-        .child(h_flex().gap(rems_from_px(8.)).items_center().child(end))
+        .child(start)
+        .child(end)
 }
 
 /// A quiet status line: progress, a result, a problem.

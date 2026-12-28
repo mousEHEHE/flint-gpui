@@ -4,10 +4,7 @@ use std::rc::Rc;
 
 use gpui::prelude::*;
 use gpui::{div, App, Context, SharedString, Window};
-use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    h_flex, v_flex, Sizable as _, WindowExt as _,
-};
+use gpui_component::{h_flex, v_flex, WindowExt as _};
 
 use crate::i18n::tr;
 use crate::trf;
@@ -56,7 +53,7 @@ pub enum UnsavedAnswer {
 
 /// Whether Enter was meant for a button reached with Tab. It is passed on then, so the button
 /// gets its own click; otherwise the dialog would take Enter on Cancel for a yes.
-fn is_enter_for_button(window: &Window, cx: &mut App) -> bool {
+pub(crate) fn is_enter_for_button(window: &Window, cx: &mut App) -> bool {
     let is_on_button = window.focused(cx).is_some_and(|focus| focus.tab_stop);
     if is_on_button {
         cx.propagate();
@@ -128,19 +125,16 @@ pub fn ask(
     window.open_dialog(cx, move |dialog, _, cx| {
         let (on_confirm, on_enter) = (on_confirm.clone(), on_confirm.clone());
         let is_danger = question.is_danger;
-        let confirm = Button::new("confirm-ok")
-            .small()
-            .h(controls::button_height())
-            .child(question.confirm_label.clone())
-            .on_click(move |_, window, cx| {
-                window.close_dialog(cx);
-                on_confirm(window, cx);
-            });
+        let label = question.confirm_label.clone();
         let confirm = if question.is_danger {
-            confirm.danger()
+            controls::danger_action("confirm-ok", label)
         } else {
-            confirm.primary()
+            controls::primary_button("confirm-ok", label)
         };
+        let confirm = confirm.on_click(move |_, window, cx| {
+            window.close_dialog(cx);
+            on_confirm(window, cx);
+        });
         let cancel = controls::quiet_button("confirm-cancel", tr("Cancel"))
             .on_click(|_, window, cx| window.close_dialog(cx));
         let dialog = dialog_chrome(dialog).on_ok(move |_, window, cx| {

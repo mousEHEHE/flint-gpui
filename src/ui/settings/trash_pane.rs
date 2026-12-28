@@ -16,6 +16,7 @@ use crate::{key, trf};
 
 use super::common::{fmt_relative, list_title};
 use super::view::SettingsView;
+use super::SettingsSection;
 
 /// Added to a delete question whose record goes to the trash.
 pub(crate) const KEPT_NOTE: &str = key!("It stays in Settings, Recently deleted for 30 days.");
@@ -34,25 +35,30 @@ impl SettingsView {
              lost to another device's is here too.",
             TRASH_DAYS = TRASH_DAYS
         );
-        let rows = items
-            .iter()
-            .enumerate()
-            .map(|(ix, item)| self.render_trash_row(ix, item, cx).into_any_element());
+        // An empty page says it in its card.
+        let about_line = (!items.is_empty())
+            .then(|| controls::description_text(about.clone()).mt(rems_from_px(12.)));
         let list = if items.is_empty() {
-            vec![controls::list_empty(tr("Nothing was deleted lately.")).into_any_element()]
+            let icon = SettingsSection::Trash.icon();
+            let title = tr("Nothing was deleted lately");
+            vec![controls::empty_state(icon, title, about, Vec::new()).into_any_element()]
         } else {
-            rows.collect()
+            items
+                .iter()
+                .enumerate()
+                .map(|(ix, item)| self.render_trash_row(ix, item, cx).into_any_element())
+                .collect()
         };
         let error = self.trash_error.clone();
         controls::page(
             "trash-page",
             header.children(empty),
             v_flex()
-                .child(controls::description_text(about).mt(rems_from_px(18.)))
+                .children(about_line)
                 .children(error.map(|text| {
                     controls::status_line(text, crate::theme::red_error()).mt(rems_from_px(10.))
                 }))
-                .child(group("", list).mt(rems_from_px(12.))),
+                .child(group("", list).when(!items.is_empty(), |el| el.mt(rems_from_px(12.)))),
         )
         .track_scroll(&self.page_scroll)
     }

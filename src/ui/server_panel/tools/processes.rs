@@ -5,7 +5,7 @@ use gpui::{div, AnyElement, ClipboardItem, Context, Div, Pixels, Point, SharedSt
 use gpui_component::{h_flex, spinner::Spinner, Sizable as _};
 
 use super::super::{format_bytes, segment, segments};
-use super::{filter_note, row_text, Action, ServerTools, Target, ROW_LIMIT};
+use super::{filter_note, listed, row_text, Action, ServerTools, Target, ROW_LIMIT};
 use crate::host_tools::matches_filter;
 use crate::host_tools::processes::{self, Process, ProcessOrder, Signal};
 use crate::i18n::{tr, tr_in};
@@ -28,11 +28,12 @@ impl ServerTools {
             })
             .collect();
         processes::sort(&mut found, self.process_order);
-        let mut rows: Vec<AnyElement> = found
+        let shown = found
             .iter()
             .take(ROW_LIMIT)
             .map(|process| self.render_process(process, cx))
             .collect();
+        let mut rows: Vec<AnyElement> = listed(shown).into_iter().collect();
         rows.extend(filter_note(found.len(), listing.rows.is_empty()));
         if let Some((Target::Process(id), position)) = &self.menu {
             let process = listing.rows.iter().find(|process| process.id == *id);

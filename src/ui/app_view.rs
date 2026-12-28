@@ -256,8 +256,13 @@ impl AppView {
             SidebarEvent::ReconnectServer(id) => this.reconnect_server_by_id(*id, window, cx),
             SidebarEvent::ShowAllHosts => {
                 this.show_all_servers(cx);
-                this.servers_view
-                    .update(cx, |view, cx| view.set_scope(HostScope::All, cx));
+                this.servers_view.update(cx, |view, cx| view.show_all(cx));
+            }
+            SidebarEvent::ShowGroup(path) => {
+                this.show_all_servers(cx);
+                this.servers_view.update(cx, |view, cx| {
+                    view.pick_scope(HostScope::Group(path.clone()), cx)
+                });
             }
             SidebarEvent::ShowGrid if this.is_grid_shown => {}
             SidebarEvent::ShowGrid => this.toggle_grid(window, cx),
@@ -2529,6 +2534,7 @@ impl AppView {
         forwards = with_session_only(forwards, &previous.forwards);
         carry_forwards(&mut forwards, &previous.forwards);
         let (color, is_tmux) = (entry.color, entry.is_tmux);
+        let os = entry.os.clone();
         drop(entry);
 
         let file_associations = self.file_associations.clone();
@@ -2544,6 +2550,7 @@ impl AppView {
             );
             session.can_offer_password = !is_team_host;
             session.color = color;
+            session.os = os;
             session.tmux.is_on = is_tmux;
             session.tmux.reopen = previous.tmux_sessions;
             session
@@ -2972,10 +2979,13 @@ impl AppView {
         } else {
             Notification::success(message)
         };
-        let toast = toast.on_click(move |_, window, cx| {
-            this.update(cx, |this, cx| this.show_transfers(&session, window, cx))
-                .ok();
-        });
+        // Away from the header's buttons and from the tasks popover, which open at the top.
+        let toast = toast
+            .placement(gpui::Anchor::BottomRight)
+            .on_click(move |_, window, cx| {
+                this.update(cx, |this, cx| this.show_transfers(&session, window, cx))
+                    .ok();
+            });
         window.push_notification(toast, cx);
     }
 
@@ -4548,15 +4558,17 @@ impl AppView {
                 window,
                 cx,
                 Box::new(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                None,
             ))
             .child(window_chrome::drag_region("sidebar-title-drag"))
     }
 
-    /// Above a session or Settings: the palette's field across the pane, the
-    /// update mark on the right.
-    fn render_session_title_row(
+    /// The title row above a tab or Settings: the header of a connected session,
+    /// else a bare strip that moves the window. `width` is the room it has.
+    fn render_title_row(
         &self,
         is_sidebar_shown: bool,
+        width: f32,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -4565,29 +4577,33 @@ impl AppView {
                 window,
                 cx,
                 Box::new(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                Some(Box::new(cx.listener(|this, _, window, cx| {
+                    this.toggle_command_palette(window, cx)
+                }))),
             )
         });
         let update_mark = window_chrome::update_mark(
             cx,
             Box::new(cx.listener(|this, _, window, cx| this.open_update_mark(window, cx))),
         );
-        let palette_trigger = window_chrome::palette_trigger(
-            cx,
-            Box::new(cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))),
-        )
-        .flex_1();
+        let taken = window_chrome::taken_width(!is_sidebar_shown, update_mark.is_some(), true);
+        let room = width - taken;
+        let is_tab_shown = self.settings_view.is_none() && !self.is_grid_shown;
+        let header = self
+            .tabs
+            .get(self.active_tab)
+            .filter(|session| is_tab_shown && session.read(cx).has_header())
+            .cloned()
+            .map(|session| {
+                session.update(cx, |session, cx| session.render_session_header(room, cx))
+            });
 
         #[cfg(not(target_os = "macos"))]
         let window_controls = Some(window_chrome::window_controls(window));
         #[cfg(target_os = "macos")]
         let window_controls: Option<gpui::Div> = None;
+        let has_end = update_mark.is_some() || window_controls.is_some();
 
-        // Same insets as the hosts screen; the margins around the field move the window.
-        let margin = |id: &'static str, width: f32| {
-            window_chrome::drag_region(id)
-                .flex_none()
-                .w(rems_from_px(width))
-        };
         h_flex()
             .relative()
             .flex_none()
@@ -4595,17 +4611,19 @@ impl AppView {
             .h(window_chrome::TITLE_BAR_HEIGHT)
             .items_center()
             .child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
-            .map(|row| match leading {
-                Some(leading) => row
-                    .child(leading)
-                    .child(margin("session-title-drag-left", 12.)),
-                None => row.child(margin("session-title-drag-left", 20.)),
+            .when(header.is_some() || self.settings_view.is_some(), |row| {
+                row.border_b(rems_from_px(crate::theme::border_width()))
+                    .border_color(crate::theme::seam())
             })
-            .child(palette_trigger)
-            .child(margin("session-title-drag-right", 8.))
+            .child(window_chrome::title_margin(leading))
+            .child(match header {
+                Some(header) => header,
+                None => window_chrome::drag_region("title-drag").into_any_element(),
+            })
             .child(
                 h_flex()
                     .flex_none()
+                    .when(has_end, |el| el.pl(rems_from_px(8.)))
                     .pr(rems_from_px(12.))
                     .gap(rems_from_px(8.))
                     .items_center()
@@ -4793,6 +4811,16 @@ impl Render for AppView {
                     v_flex()
                         .size_full()
                         .child(self.render_sidebar_title_row(window, cx))
+                        // Settings has a search of its own here.
+                        .when(self.settings_view.is_none(), |column| {
+                            let trigger = window_chrome::palette_trigger(
+                                cx,
+                                Box::new(cx.listener(|this, _, window, cx| {
+                                    this.toggle_command_palette(window, cx)
+                                })),
+                            );
+                            column.child(div().flex_none().px(rems_from_px(8.)).child(trigger))
+                        })
                         // Cached like the hosts view: a terminal frame or a
                         // transfer tick redraws this view, and the sidebar has
                         // not changed.
@@ -4808,8 +4836,14 @@ impl Render for AppView {
                 .child(resize_edge(ResizeEdge::Sidebar))
         });
         let is_settings_screen = self.settings_view.is_some();
-        let session_title_row = (!is_hosts_screen || is_settings_screen)
-            .then(|| self.render_session_title_row(is_sidebar_shown, window, cx));
+        let title_row = (!is_hosts_screen || is_settings_screen).then(|| {
+            let sidebar = if is_sidebar_shown {
+                Preferences::sidebar_width(cx)
+            } else {
+                0.
+            };
+            self.render_title_row(is_sidebar_shown, window_width - sidebar, window, cx)
+        });
         // Under Settings the tab or host list in front is not drawn; its
         // sessions keep running.
         let active_body = match &self.settings_view {
@@ -4838,7 +4872,7 @@ impl Render for AppView {
                 .flex_1()
                 .min_w(rems_from_px(min_card_width))
                 .h_full()
-                .children(session_title_row)
+                .children(title_row)
                 .child(
                     div()
                         .relative()

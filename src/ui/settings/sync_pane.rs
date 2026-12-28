@@ -27,6 +27,7 @@ use crate::vault::VaultError;
 use super::ago;
 use super::common::{findable, row};
 use super::teams_pane::{danger_text_button, form_text, icon_button, labeled};
+use super::SettingsSection;
 use crate::ui::controls::{self, block, description_text, group};
 
 pub struct SyncPane {
@@ -433,7 +434,7 @@ impl SyncPane {
         let cancel = controls::quiet_button("account-delete-cancel", tr("Cancel"))
             .disabled(self.is_deleting)
             .on_click(cx.listener(|this, _, window, cx| this.close_delete_form(window, cx)));
-        let delete = danger_text_button("account-delete-confirm", tr("Delete account"), cx)
+        let delete = controls::danger_action("account-delete-confirm", tr("Delete account"))
             .icon(Icon::empty().path("icons/trash.svg"))
             .loading(self.is_deleting)
             .disabled(self.is_deleting)
@@ -566,6 +567,20 @@ impl SyncPane {
         }))
     }
 
+    fn render_signed_out(&self, cx: &mut Context<Self>) -> gpui::Div {
+        controls::empty_state(
+            SettingsSection::Sync.icon(),
+            tr("Sync your hosts"),
+            tr(
+                "Same hosts, keys and snippets on every computer. Only your master \
+                 password or recovery phrase can unlock them.",
+            ),
+            vec![self
+                .sign_in_button(tr("Sign in with GitHub"), cx)
+                .into_any_element()],
+        )
+    }
+
     fn cancel_button(&self, cx: &mut Context<Self>) -> Button {
         controls::quiet_button("sync-cancel", tr("Cancel")).on_click(cx.listener(
             |this, _, _, cx| {
@@ -665,28 +680,20 @@ impl Render for SyncPane {
                         "Finish signing in from your browser, then come back here. GitHub only \
                          tells flint who you are; it gets no access to your repositories.",
                     )))
-                    .child(controls::dialog_footer(self.cancel_button(cx), div())),
+                    .child(controls::dialog_footer(div(), self.cancel_button(cx))),
             ),
 
             (false, true, _) => self.render_password_step(cx),
 
             (false, false, None) => findable(
                 tr("Sign in with GitHub"),
-                v_flex()
-                    .mt(rems_from_px(18.))
-                    .gap(rems_from_px(8.))
-                    .child(form_text(tr(
-                        "Same hosts, keys and snippets on every computer. Only your master \
-                         password or recovery phrase can unlock them.",
-                    )))
-                    .child(form_text(tr(
-                        "Free. Encrypted on your device, so even our server can't read it.",
-                    )))
-                    .children(sign_in_error)
+                group("", vec![self.render_signed_out(cx).into_any_element()])
+                    .children(sign_in_error.map(|error| error.mt(rems_from_px(8.))))
                     .child(
-                        h_flex()
-                            .mt(rems_from_px(8.))
-                            .child(self.sign_in_button(tr("Sign in with GitHub"), cx)),
+                        description_text(tr(
+                            "Free. Encrypted on your device, so even our server can't read it.",
+                        ))
+                        .mt(rems_from_px(8.)),
                     ),
             ),
 

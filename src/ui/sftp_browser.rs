@@ -4085,15 +4085,15 @@ impl SftpBrowser {
                 })
                 .child(
                     h_flex().gap_2().child(use_local).child(
-                        Button::new("peer-retry")
-                            .small()
-                            .h(controls::button_height())
-                            .child(if *was_connected {
+                        controls::quiet_button(
+                            "peer-retry",
+                            if *was_connected {
                                 tr("Reconnect")
                             } else {
                                 tr("Retry")
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| this.request_peer_retry(cx))),
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.request_peer_retry(cx))),
                     ),
                 ),
             // `Ready` has a pane and never gets here.

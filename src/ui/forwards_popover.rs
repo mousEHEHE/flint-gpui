@@ -24,7 +24,7 @@ use crate::theme;
 use crate::ui::controls;
 use crate::ui::rems_from_px;
 use crate::ui::server_session::{ForwardRuntime, ServerSession, ServerSessionEvent};
-use crate::ui::terminal_tabs::{header_button, SESSION_HEADER_HEIGHT};
+use crate::ui::terminal_tabs::header_button;
 use crate::{trf, trn};
 
 const POPOVER_W: f32 = 340.0;
@@ -184,7 +184,7 @@ impl ServerSession {
             .occlude()
             .absolute()
             .right(rems_from_px(8.))
-            .top(rems_from_px(SESSION_HEADER_HEIGHT + 4.))
+            .top(rems_from_px(4.))
             .w(rems_from_px(POPOVER_W))
             .map(crate::ui::float_chrome)
             .overflow_hidden()
@@ -223,16 +223,14 @@ impl ServerSession {
                     )),
             )
             .child(
-                Button::new("forwards-add")
-                    .small()
-                    .h(controls::button_height())
-                    .child(tr("Add forward\u{2026}"))
-                    .on_click(cx.listener(|this, _, _, cx| {
+                controls::quiet_button("forwards-add", tr("Add forward\u{2026}")).on_click(
+                    cx.listener(|this, _, _, cx| {
                         this.close_forwards(cx);
                         cx.emit(ServerSessionEvent::EditRequested {
                             entry_id: this.server_id.clone(),
                         });
-                    })),
+                    }),
+                ),
             )
             .into_any_element()
     }
@@ -248,10 +246,10 @@ impl ServerSession {
             .border_color(cx.theme().border)
             .child(
                 div()
-                    .text_size(rems_from_px(11.))
+                    .text_size(rems_from_px(12.))
                     .font_semibold()
-                    .text_color(theme::text_dim())
-                    .child(tr("PORT FORWARDING")),
+                    .text_color(theme::muted_gray())
+                    .child(tr("Port forwarding")),
             )
             .child(div().flex_1())
             .child(
@@ -308,7 +306,7 @@ impl ServerSession {
                                         .text_size(rems_from_px(11.))
                                         .font_semibold()
                                         .text_color(theme::warning())
-                                        .child(tr("PUBLIC")),
+                                        .child(tr("public")),
                                 )
                             })
                             .when(forward.is_session_only, |el| {

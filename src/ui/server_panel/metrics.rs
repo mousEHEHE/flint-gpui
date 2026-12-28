@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    div, ease_out_quint, linear_color_stop, linear_gradient, px, relative, Animation,
-    AnimationElement, AnimationExt as _, AnyElement, Context, Div, ElementId, Hsla, SharedString,
+    div, ease_out_quint, px, relative, Animation, AnimationElement, AnimationExt as _, AnyElement,
+    Context, Div, ElementId, Hsla, SharedString,
 };
 use gpui_component::{chart::AreaChart, h_flex, v_flex, ActiveTheme as _, StyledExt as _};
 
@@ -19,8 +19,8 @@ use crate::ui::rems_from_px;
 use crate::vault::{AuthMethod, ProxyChoice, ServerEntry, VaultManager};
 use crate::{trf, trn};
 
-const CHART_HEIGHT: f32 = 48.;
-/// Keeps a line at zero clear of the card's bottom border.
+const CHART_HEIGHT: f32 = 36.;
+/// Keeps a line at zero clear of the baseline.
 const BASELINE_GAP: f32 = 2.;
 const FADE_IN: Duration = Duration::from_millis(220);
 /// Holds a line's height while its text is not known yet.
@@ -68,7 +68,7 @@ impl ServerPanel {
 
     fn render_details(&self, cx: &Context<Self>) -> Div {
         let is_shown = |section| Preferences::is_panel_section_shown(section, cx);
-        let mut details = v_flex().gap(rems_from_px(10.));
+        let mut details = v_flex().gap(rems_from_px(8.));
         let disks = self
             .last_sample
             .as_ref()
@@ -252,6 +252,7 @@ fn identity_row(
     cx: &Context<ServerPanel>,
 ) -> Div {
     h_flex()
+        .pb(rems_from_px(4.))
         .gap(rems_from_px(10.))
         .items_center()
         .child(host_icon(os_label, false, cx.theme().background, 32.))
@@ -287,12 +288,9 @@ struct ChartPoint {
     reading: Reading,
 }
 
-fn area_fill(color: Hsla) -> gpui::Background {
-    linear_gradient(
-        180.,
-        linear_color_stop(color.opacity(0.32), 0.),
-        linear_color_stop(color.opacity(0.), 1.),
-    )
+/// Flat, and faint enough that a full graph is no block of colour.
+fn area_fill(color: Hsla) -> Hsla {
+    color.opacity(0.07)
 }
 
 fn percent_chart(
@@ -355,7 +353,7 @@ fn metric_card(
         .min_w_0()
         .truncate()
         .text_right()
-        .text_size(rems_from_px(13.))
+        .text_size(rems_from_px(15.))
         .font_semibold()
         .text_color(cx.theme().foreground);
     let value = match value {
@@ -372,13 +370,15 @@ fn metric_card(
         .child(super::section_title(title).flex_none())
         .child(value);
     super::section()
-        .gap(rems_from_px(4.))
+        .gap(rems_from_px(2.))
         .child(header)
         .child(caption_element)
         .child(
             div()
                 .mt(rems_from_px(6.))
                 .h(rems_from_px(CHART_HEIGHT))
+                .border_b_1()
+                .border_color(theme::seam())
                 .children(
                     chart.map(|chart| {
                         fade_in(format!("{id}-chart"), div().size_full().child(chart))
@@ -411,7 +411,7 @@ fn legend_item(name: &'static str, rate: f64, color: Hsla) -> Div {
 
 /// A section that is a list of rows.
 fn list_section(title: &'static str) -> Div {
-    super::section().child(super::section_title(title).pb(rems_from_px(6.)))
+    super::section().child(super::section_title(title).pb(rems_from_px(8.)))
 }
 
 fn disk_row(mount: &str, used: u64, size: u64, cx: &Context<ServerPanel>) -> Div {

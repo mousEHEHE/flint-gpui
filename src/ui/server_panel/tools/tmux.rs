@@ -8,7 +8,7 @@ use gpui_component::{
 };
 
 use super::super::row_button;
-use super::{row_text, tool_row, ServerTools};
+use super::{listed, row_text, tool_row, ServerTools};
 use crate::host_tools::tmux::{self, TmuxSession};
 use crate::i18n::tr;
 use crate::theme;
@@ -24,6 +24,7 @@ impl ServerTools {
             .iter()
             .map(|session| self.render_tmux_session(session, cx))
             .collect();
+        let rows = listed(rows).into_iter().collect();
         let empty = tr("No sessions yet. What runs in one goes on after you disconnect.");
         let mut children = self.render_listing(listing, empty, rows, cx);
         if listing.is_loaded {

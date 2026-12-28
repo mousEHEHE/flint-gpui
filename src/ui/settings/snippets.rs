@@ -15,6 +15,7 @@ use flint_core::snippet_variables::{Piece, Template};
 use super::common::{back_button, field_label, fmt_relative, list_title};
 use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
+use super::SettingsSection;
 use crate::ui::controls::{self, group, page_title, TabStop as _};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,32 +81,33 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let head = controls::title_row(list_title(tr("Snippets"), total))
-            .child(controls::filter_field(&self.snippet_search, window, cx))
-            .child(
-                controls::primary_button("add-snippet-btn", tr("New snippet"))
-                    .icon(IconName::Plus)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.enter_add_snippet(window, cx)),
-                    ),
+        let title = controls::title_row(list_title(tr("Snippets"), total));
+        let add = controls::primary_button("add-snippet-btn", tr("New snippet"))
+            .icon(IconName::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.enter_add_snippet(window, cx)));
+        if total == 0 {
+            let empty = controls::empty_state(
+                SettingsSection::Snippets.icon(),
+                tr("No snippets yet"),
+                tr("Save the commands you run often and run them on any host."),
+                vec![add.into_any_element()],
             );
+            let card = group("", vec![empty.into_any_element()]);
+            return controls::page("snippets-page", title, card);
+        }
 
-        let rows: gpui::AnyElement = if snippets.is_empty() {
-            let text = if total == 0 {
-                tr("No snippets yet")
-            } else {
-                tr("No snippets match the filter")
-            };
-            group("", vec![controls::list_empty(text).into_any_element()]).into_any_element()
+        let rows = if snippets.is_empty() {
+            vec![controls::list_empty(tr("No snippets match the filter")).into_any_element()]
         } else {
-            let rows = snippets
+            snippets
                 .iter()
                 .map(|snippet| self.render_snip_row(snippet, cx).into_any_element())
-                .collect();
-            group("", rows).into_any_element()
+                .collect()
         };
-
-        controls::page("snippets-page", head, rows)
+        let head = title
+            .child(controls::filter_field(&self.snippet_search, window, cx))
+            .child(add);
+        controls::page("snippets-page", head, group("", rows))
     }
 
     fn render_snip_row(&self, snippet: &Snippet, cx: &mut Context<Self>) -> impl IntoElement {
@@ -341,29 +343,25 @@ impl SettingsView {
                 )),
             );
         }
-        controls::dialog_footer(
-            controls::danger_button("foot-delete", tr("Delete"), true, cx).on_click(cx.listener(
-                move |this, _, window, cx| {
-                    this.confirm_delete_snippet(snippet_id, window, cx);
-                },
-            )),
-            h_flex()
-                .gap(rems_from_px(8.))
-                .child(
-                    controls::quiet_button("foot-discard", tr("Discard")).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.snippet_view_mode = SnippetEditMode::View;
-                            this.editing_snippet_id = None;
-                            this.edit_error = None;
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    controls::primary_button("foot-save", tr("Save changes"))
-                        .on_click(cx.listener(|this, _, _, cx| this.save_snippet(cx))),
-                ),
-        )
+        let delete = controls::danger_button("foot-delete", tr("Delete"), true, cx).on_click(
+            cx.listener(move |this, _, window, cx| {
+                this.confirm_delete_snippet(snippet_id, window, cx);
+            }),
+        );
+        let discard = controls::quiet_button("foot-discard", tr("Discard")).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.snippet_view_mode = SnippetEditMode::View;
+                this.editing_snippet_id = None;
+                this.edit_error = None;
+                cx.notify();
+            },
+        ));
+        let save = controls::primary_button("foot-save", tr("Save changes"))
+            .on_click(cx.listener(|this, _, _, cx| this.save_snippet(cx)));
+        // Away from the other two: it is about the snippet, not about the edit.
+        controls::dialog_footer(delete, div().flex_1())
+            .child(discard)
+            .child(save)
     }
 
     fn enter_add_snippet(&mut self, window: &mut Window, cx: &mut Context<Self>) {

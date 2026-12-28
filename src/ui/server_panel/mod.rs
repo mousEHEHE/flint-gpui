@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use futures::channel::mpsc;
 use futures::StreamExt as _;
 use gpui::prelude::*;
-use gpui::{div, ClipboardItem, Context, Div, Entity, EventEmitter, Task, WeakEntity, Window};
+use gpui::{
+    div, AnyElement, ClipboardItem, Context, Div, Entity, EventEmitter, Task, WeakEntity, Window,
+};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
@@ -395,7 +397,7 @@ impl Render for ServerPanel {
                     .px(rems_from_px(12.))
                     .pt(rems_from_px(6.))
                     .pb(rems_from_px(12.))
-                    .gap(rems_from_px(14.))
+                    .gap(rems_from_px(8.))
                     .children(content),
             )
     }
@@ -492,19 +494,29 @@ fn row_button(
 
 fn section_title(text: &'static str) -> Div {
     div()
-        .text_size(rems_from_px(11.))
+        .text_size(rems_from_px(12.))
         .font_semibold()
-        .text_color(theme::text_dim())
-        .child(text.to_uppercase())
+        .text_color(theme::muted_gray())
+        .child(text)
 }
 
-/// A block of the panel, set off from the one above by a hairline.
+/// A block of the panel on a card of its own.
 fn section() -> Div {
+    card().p(rems_from_px(12.))
+}
+
+/// Rows on one card, with a hairline between two. The hover plate of a row stays inside.
+fn row_card(rows: Vec<AnyElement>) -> Div {
+    card().children(crate::ui::controls::with_hairlines(rows).map(|row| row.p(rems_from_px(4.))))
+}
+
+fn card() -> Div {
     v_flex()
         .flex_none()
-        .pt(rems_from_px(12.))
-        .border_t(rems_from_px(theme::border_width()))
-        .border_color(theme::seam())
+        .rounded(rems_from_px(theme::control_radius() + 2.))
+        .border_1()
+        .border_color(theme::card_edge())
+        .bg(theme::card())
 }
 
 fn note(text: impl Into<gpui::SharedString>) -> Div {

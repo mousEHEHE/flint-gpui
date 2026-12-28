@@ -940,10 +940,10 @@ impl Render for CommandPalette {
                         .items_end()
                         .pb(rems_from_px(6.))
                         .px(rems_from_px(8.))
-                        .text_size(rems_from_px(11.))
+                        .text_size(rems_from_px(12.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(flint_theme::text_dim())
-                        .child(label.to_uppercase())
+                        .text_color(flint_theme::muted_gray())
+                        .child(label)
                         .into_any_element(),
                 );
                 next_section += 1;

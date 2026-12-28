@@ -264,10 +264,10 @@ const FALLBACKS: &[(&str, Fallback)] = &[
     ("statusbar.border", Fallback::Token("seam")),
     ("terminal.cursor", Fallback::Color(0x00000000)),
     ("terminal.selection", Fallback::Token("selection")),
-    ("button.danger.background", Fallback::Component),
-    ("button.danger.hover", Fallback::Component),
-    ("button.danger.active", Fallback::Component),
-    ("button.danger.text", Fallback::Component),
+    ("button.danger.background", Fallback::Token("danger")),
+    ("button.danger.hover", Fallback::Token("danger.hover")),
+    ("button.danger.active", Fallback::Token("danger.active")),
+    ("button.danger.text", Fallback::Token("danger.text")),
     ("button.info.background", Fallback::Component),
     ("button.info.hover", Fallback::Component),
     ("button.info.active", Fallback::Component),
@@ -456,6 +456,8 @@ struct OnScreen {
 
 const DIM_MIN_CONTRAST: f32 = 4.5;
 const PLACEHOLDER_MIN_CONTRAST: f32 = 4.0;
+/// A card this close to the page's colour needs a line around it.
+const CARD_MIN_CONTRAST: f32 = 1.07;
 const SWITCH_MIN_CONTRAST: f32 = 3.0;
 
 impl OnScreen {
@@ -877,10 +879,22 @@ pub fn rem_scale(cx: &App) -> f32 {
     base_rem(cx) / px(UI_REM_BASE)
 }
 
+/// Where a notification rests: the title row has buttons under it.
+fn below_title_row(rem: Pixels) -> Pixels {
+    crate::ui::window_chrome::TITLE_BAR_HEIGHT.to_pixels(rem) + px(6.)
+}
+
+/// And one at the bottom: over the status bar and the status message there.
+fn above_status(rem: Pixels) -> Pixels {
+    crate::ui::rems_from_px(56.).to_pixels(rem)
+}
+
 pub fn apply_ui_scale(cx: &mut App) {
     let rem = base_rem(cx);
     let theme = Theme::global_mut(cx);
     theme.font_size = rem;
+    theme.notification.margins.top = below_title_row(rem);
+    theme.notification.margins.bottom = above_status(rem);
     theme.font_family = ui_font();
     cx.refresh_windows();
 }
@@ -1101,6 +1115,19 @@ pub fn field() -> Hsla {
 /// A raised block inside a surface.
 pub fn card() -> Hsla {
     active().card_background
+}
+
+/// The edge of a card: none, or a hairline where its tone is too close to the page's.
+pub fn card_edge() -> Hsla {
+    let page = Hsla {
+        a: 1.,
+        ..list_background()
+    };
+    if contrast(over(card(), page), page) < CARD_MIN_CONTRAST {
+        border()
+    } else {
+        gpui::transparent_black()
+    }
 }
 
 /// Divider and panel outline.
@@ -1534,6 +1561,8 @@ fn apply_theme(cx: &mut App) {
     // size up from the rest of the chrome; 14px lands them on the 22/28px
     // ladder the hand-built rows use.
     t.font_size = rem;
+    t.notification.margins.top = below_title_row(rem);
+    t.notification.margins.bottom = above_status(rem);
     t.radius = px(p.sizes.radius_control);
 
     t.background       = p.panel_background;
@@ -1558,6 +1587,7 @@ fn apply_theme(cx: &mut App) {
     t.button_primary_foreground = p.button_primary_text;
 
     // Unset, these fall back to a stock grey that looks muddy on our background.
+    t.button_foreground           = p.text;
     t.button_secondary            = p.control_background;
     t.button_secondary_hover      = p.control_hover;
     t.button_secondary_active     = p.control_active;

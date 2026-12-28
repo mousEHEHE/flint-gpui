@@ -1,12 +1,20 @@
 //! The tile in front of a host: the mark of the system it runs, tinted in
 //! that system's colour, with a dot on its corner while a session is open.
 
+use std::sync::Arc;
+use std::time::Duration;
+
 use gpui::prelude::*;
-use gpui::{div, svg, AnyElement, Hsla};
+use gpui::{
+    canvas, div, point, svg, Animation, AnimationExt as _, AnyElement, App, Bounds, Hsla, Pixels,
+    Point, SharedString, Window,
+};
 
 use crate::theme;
-use crate::ui::rems_from_px;
+use crate::ui::{motion, rems_from_px};
 
+/// Clear space around a moving tile, see [`motion::paint_picture`].
+const TILE_MARGIN: f32 = 4.;
 /// How strong the system's colour is under its mark.
 const TILE_TINT: f32 = 0.17;
 /// On the light theme a mark is never lighter than this, so the pale brand
@@ -72,17 +80,7 @@ pub fn distro_mark(os: &str) -> Option<DistroMark> {
 /// `ring` is the colour behind the tile: the status dot is cut out of the
 /// tile's corner with it. The mark and the corners scale with `tile_size`.
 pub fn host_icon(os: Option<&str>, is_connected: bool, ring: Hsla, tile_size: f32) -> AnyElement {
-    let (tile, glyph, icon) = match os.and_then(distro_mark) {
-        Some(mark) => {
-            let color: Hsla = gpui::rgb(mark.color).into();
-            (
-                color.opacity(TILE_TINT),
-                glyph_color(color, theme::is_light()),
-                mark.icon,
-            )
-        }
-        None => (theme::field(), theme::text_dim(), "icons/server.svg"),
-    };
+    let (tile, glyph, icon) = tile_look(os);
 
     div()
         .relative()
@@ -91,12 +89,12 @@ pub fn host_icon(os: Option<&str>, is_connected: bool, ring: Hsla, tile_size: f3
         .flex()
         .items_center()
         .justify_center()
-        .rounded(rems_from_px((tile_size / 4.).round()))
+        .rounded(rems_from_px(tile_radius(tile_size)))
         .bg(tile)
         .child(
             svg()
                 .path(icon)
-                .size(rems_from_px((tile_size * 0.54).round()))
+                .size(rems_from_px(glyph_size(tile_size)))
                 .text_color(glyph),
         )
         .when(is_connected, |tile| {
@@ -124,6 +122,219 @@ pub fn host_icon(os: Option<&str>, is_connected: bool, ring: Hsla, tile_size: f3
         .into_any_element()
 }
 
+fn tile_radius(tile_size: f32) -> f32 {
+    (tile_size / 4.).round()
+}
+
+fn glyph_size(tile_size: f32) -> f32 {
+    (tile_size * 0.54).round()
+}
+
+/// The colours of the tile and its mark, and the mark.
+fn tile_look(os: Option<&str>) -> (Hsla, Hsla, &'static str) {
+    match os.and_then(distro_mark) {
+        Some(mark) => {
+            let color: Hsla = gpui::rgb(mark.color).into();
+            (
+                color.opacity(TILE_TINT),
+                glyph_color(color, theme::is_light()),
+                mark.icon,
+            )
+        }
+        None => (theme::field(), theme::text_dim(), "icons/server.svg"),
+    }
+}
+
+/// Neighbours differ in colour, also where the end meets the start.
+const REEL: [&str; 8] = [
+    "Ubuntu",
+    "Debian",
+    "Arch Linux",
+    "Raspbian",
+    "Linux Mint",
+    "FreeBSD",
+    "Fedora",
+    "macOS",
+];
+const REEL_SHOWN: usize = 3;
+const REEL_TILE: f32 = 28.;
+/// Even, so that it has the same middle as the tile.
+const REEL_GLYPH: f32 = 16.;
+const REEL_PITCH: f32 = REEL_TILE + 8.;
+const REEL_MOVE: Duration = Duration::from_millis(600);
+const REEL_PERIOD: Duration = Duration::from_millis(1850);
+
+/// Three systems in a row over the empty host list. Now and then the row moves
+/// one place to the left: the first tile shrinks away, a new one grows in last.
+#[derive(IntoElement)]
+pub struct SystemReel;
+
+/// For each of [`REEL`], its mark with clear space around it.
+struct ReelMarks(Arc<[(SharedString, Vec<u8>)]>);
+
+impl ReelMarks {
+    fn load(cx: &App) -> Self {
+        let marks = REEL.iter().map(|os| {
+            let icon = tile_look(Some(os)).2;
+            (moving_path(icon), motion::load_icon(icon, cx))
+        });
+        Self(marks.collect())
+    }
+}
+
+/// The name gpui keeps the picture under, apart from the still icon's.
+fn moving_path(icon: &str) -> SharedString {
+    format!("motion/{icon}").into()
+}
+
+impl RenderOnce for SystemReel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let step = motion::steps("system-reel", REEL_PERIOD, REEL_PERIOD, window, cx);
+        let marks = window.use_keyed_state("system-reel-marks", cx, |_, cx| ReelMarks::load(cx));
+        let marks = marks.read(cx).0.clone();
+        let row = div().h(rems_from_px(REEL_TILE)).w(rems_from_px(
+            REEL_PITCH * (REEL_SHOWN - 1) as f32 + REEL_TILE,
+        ));
+        let Some(first) = step.checked_sub(1) else {
+            return row.child(reel_row(0, 0., marks)).into_any_element();
+        };
+        row.with_animation(
+            ("system-reel-move", step),
+            Animation::new(REEL_MOVE).with_easing(motion::ease_sine),
+            move |row, moved| row.child(reel_row(first, moved, marks.clone())),
+        )
+        .into_any_element()
+    }
+}
+
+/// The row starting at `first`, `moved` (0 to 1) of the way to the next place.
+fn reel_row(first: usize, moved: f32, marks: Arc<[(SharedString, Vec<u8>)]>) -> impl IntoElement {
+    let paint = move |row: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
+        let unit = row.size.height / REEL_TILE;
+        for place in 0..=REEL_SHOWN {
+            let presence = reel_presence(place, moved);
+            if presence == 0. {
+                continue;
+            }
+            let ix = (first + place) % REEL.len();
+            let (path, mark) = &marks[ix];
+            let middle = row.origin
+                + point(
+                    unit * ((place as f32 - moved) * REEL_PITCH + REEL_TILE / 2.),
+                    unit * (REEL_TILE / 2.),
+                );
+            let tile = MovingTile {
+                os: Some(REEL[ix]),
+                size: REEL_TILE,
+                glyph_size: REEL_GLYPH,
+                presence,
+                opacity: presence,
+            };
+            tile.paint(middle, unit, path.clone(), mark, window, cx);
+        }
+    };
+    canvas(|_, _, _| (), paint).size_full()
+}
+
+/// A host's tile on its way in or out.
+struct MovingTile<'a> {
+    os: Option<&'a str>,
+    size: f32,
+    /// Even where the tile is, so that both have the same middle.
+    glyph_size: f32,
+    presence: f32,
+    opacity: f32,
+}
+
+impl MovingTile<'_> {
+    /// `unit` is how large a pixel of the sizes is on screen.
+    fn paint(
+        &self,
+        middle: Point<Pixels>,
+        unit: Pixels,
+        path: SharedString,
+        mark: &[u8],
+        window: &mut Window,
+        cx: &App,
+    ) {
+        let (tile, glyph, _) = tile_look(self.os);
+        let (side, radius) = (self.size, tile_radius(self.size));
+        let box_side = side + 2. * TILE_MARGIN;
+        let plate = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-{TILE_MARGIN} -{TILE_MARGIN} {box_side} {box_side}"><rect width="{side}" height="{side}" rx="{radius}"/></svg>"#
+        );
+        let plate_path = format!("motion/plate-{side}").into();
+        let glyph_side = self.glyph_size * motion::ICON_WITH_MARGIN;
+        for (path, data, side, color) in [
+            (plate_path, plate.as_bytes(), box_side, tile),
+            (path, mark, glyph_side, glyph),
+        ] {
+            let color = color.opacity(self.opacity);
+            let scale = motion::scale(self.presence);
+            motion::paint_picture(middle, unit * side, path, data, scale, color, window, cx);
+        }
+    }
+}
+
+/// Paints a host's tile around `middle`, there by `presence`. `unit` is how large a
+/// pixel of `tile_size` is on screen.
+pub fn paint_moving_tile(
+    os: Option<&str>,
+    tile_size: f32,
+    presence: f32,
+    middle: Point<Pixels>,
+    unit: Pixels,
+    window: &mut Window,
+    cx: &App,
+) {
+    if presence == 0. {
+        return;
+    }
+    let icon = tile_look(os).2;
+    let mark = motion::load_icon(icon, cx);
+    let tile = MovingTile {
+        os,
+        size: tile_size,
+        glyph_size: glyph_size(tile_size),
+        presence,
+        opacity: presence,
+    };
+    tile.paint(middle, unit, moving_path(icon), &mark, window, cx);
+}
+
+/// [`host_icon`] of a host that is coming into the list, there by `presence`. It only
+/// grows: what it is on fades in as a whole.
+pub fn arriving_host_icon(os: Option<&str>, tile_size: f32, presence: f32) -> impl IntoElement {
+    let os = os.map(str::to_owned);
+    let paint = move |bounds: Bounds<Pixels>, _, window: &mut Window, cx: &mut App| {
+        let unit = bounds.size.height / tile_size;
+        let (os, middle) = (os.as_deref(), bounds.center());
+        let icon = tile_look(os).2;
+        let mark = motion::load_icon(icon, cx);
+        let tile = MovingTile {
+            os,
+            size: tile_size,
+            glyph_size: glyph_size(tile_size),
+            presence,
+            opacity: 1.,
+        };
+        tile.paint(middle, unit, moving_path(icon), &mark, window, cx);
+    };
+    canvas(|_, _, _| (), paint)
+        .flex_none()
+        .size(rems_from_px(tile_size))
+}
+
+/// How much of the tile at `place` is there: the first goes, the one past the
+/// end comes, the rest stay whole.
+fn reel_presence(place: usize, moved: f32) -> f32 {
+    match place {
+        0 => 1. - moved,
+        REEL_SHOWN => moved,
+        _ => 1.,
+    }
+}
+
 /// The system's mark alone, in one colour, for rows too quiet for a tile.
 pub fn host_glyph(os: Option<&str>, size: f32, color: Hsla) -> gpui::Svg {
     let icon = os
@@ -138,7 +349,7 @@ pub fn host_glyph(os: Option<&str>, size: f32, color: Hsla) -> gpui::Svg {
 
 /// The system's brand colour for a bare mark, adapted to the theme. `None`
 /// for a host without a known system: it keeps the generic icon's own colour.
-fn brand_glyph_color(os: Option<&str>) -> Option<Hsla> {
+pub fn brand_glyph_color(os: Option<&str>) -> Option<Hsla> {
     let mark = os.and_then(distro_mark)?;
     Some(glyph_color(gpui::rgb(mark.color).into(), theme::is_light()))
 }
@@ -294,6 +505,32 @@ mod tests {
                     if is_light { "light" } else { "dark" }
                 );
             }
+        }
+    }
+
+    /// A step ends on the picture the next one starts with, so nothing jumps.
+    #[test]
+    fn the_reel_shows_three_known_systems_at_rest() {
+        for moved in [0., 1.] {
+            let shown = (0..=REEL_SHOWN)
+                .filter(|place| reel_presence(*place, moved) > 0.)
+                .count();
+            assert_eq!(shown, REEL_SHOWN);
+        }
+        for (ix, os) in REEL.iter().enumerate() {
+            let next = REEL[(ix + 1) % REEL.len()];
+            assert_ne!(icon_for(os).expect(os), icon_for(next).expect(next));
+        }
+        let generic = tile_look(None).2;
+        for icon in MARKS.iter().map(|(_, mark)| mark.icon).chain([generic]) {
+            let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("assets")
+                .join(icon);
+            let mark = std::fs::read_to_string(file).unwrap();
+            assert!(
+                mark.contains(motion::ICON_BOX),
+                "{icon} needs another margin"
+            );
         }
     }
 

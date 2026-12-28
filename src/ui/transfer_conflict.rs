@@ -8,6 +8,7 @@ use gpui_component::{
 };
 
 use crate::i18n::tr;
+use crate::ui::confirm_dialog::is_enter_for_button;
 use crate::ui::file_pane::{fmt_mtime, fmt_size};
 use crate::ui::sftp_browser::{SftpBrowser, Side};
 use crate::ui::{controls, dialog_chrome};
@@ -195,11 +196,21 @@ pub fn transfer_conflict_dialog(
 
     let toggle_browser = browser.clone();
     let close_browser = browser.clone();
+    let enter_browser = browser.clone();
 
     dialog_chrome(dialog)
         .w(scaled_px(px(480.), cx))
-        // Escape, Enter, the close button or a click outside: this one item is
-        // not transferred.
+        // Enter keeps both, as the filled button does.
+        .on_ok(move |_, window, cx| {
+            if !is_enter_for_button(window, cx) {
+                window.close_dialog(cx);
+                resolve(&enter_browser, id, ConflictChoice::KeepBoth, cx);
+            }
+            // Closed by hand above: the next conflict may have its dialog up already.
+            false
+        })
+        // Escape, the close button or a click outside: this one item is not
+        // transferred.
         .on_close(move |_, _, cx| {
             close_browser
                 .update(cx, |browser, cx| browser.dismiss_transfer_conflict(id, cx))
@@ -259,26 +270,9 @@ pub fn transfer_conflict_dialog(
                         ),
                         h_flex()
                             .gap(rems_from_px(8.))
-                            .child(choice_button(
-                                // The only way on when the two cannot replace each other.
-                                if conflict.can_overwrite() {
-                                    controls::quiet_button(
-                                        "transfer-conflict-keep-both",
-                                        tr("Keep both"),
-                                    )
-                                } else {
-                                    controls::primary_button(
-                                        "transfer-conflict-keep-both",
-                                        tr("Keep both"),
-                                    )
-                                },
-                                browser,
-                                id,
-                                ConflictChoice::KeepBoth,
-                            ))
                             .when(conflict.can_overwrite(), |this| {
                                 this.child(choice_button(
-                                    controls::primary_button(
+                                    controls::quiet_button(
                                         "transfer-conflict-overwrite",
                                         overwrite_label,
                                     ),
@@ -286,7 +280,16 @@ pub fn transfer_conflict_dialog(
                                     id,
                                     ConflictChoice::Overwrite,
                                 ))
-                            }),
+                            })
+                            .child(choice_button(
+                                controls::primary_button(
+                                    "transfer-conflict-keep-both",
+                                    tr("Keep both"),
+                                ),
+                                browser,
+                                id,
+                                ConflictChoice::KeepBoth,
+                            )),
                     )),
                 ),
         )

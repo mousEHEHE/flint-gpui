@@ -5,8 +5,8 @@ use gpui::{AnyElement, Context, Hsla, Pixels, Point, SharedString, Window};
 use gpui_component::{h_flex, spinner::Spinner, ActiveTheme as _, Sizable as _};
 
 use super::{
-    filter_note, group_title, hover_button, row_text, status_dot, Action, ServerTools, Target,
-    ROW_LIMIT,
+    filter_note, group_title, hover_button, listed, row_text, status_dot, Action, ServerTools,
+    Target, ROW_LIMIT,
 };
 use crate::host_tools::matches_filter;
 use crate::host_tools::services::{self, Service, ServiceAction, ServiceGroup};
@@ -29,13 +29,11 @@ impl ServerTools {
             })
             .collect();
         let mut rows = Vec::new();
-        let mut group = None;
-        for service in found.iter().take(ROW_LIMIT) {
-            if group != Some(service.group) {
-                group = Some(service.group);
-                rows.push(group_title(service.group.label().to_string()).into_any_element());
-            }
-            rows.push(self.render_service(service, cx));
+        let shown = &found[..found.len().min(ROW_LIMIT)];
+        for services in shown.chunk_by(|a, b| a.group == b.group) {
+            rows.push(group_title(services[0].group.label().to_string()).into_any_element());
+            let services = services.iter().map(|it| self.render_service(it, cx));
+            rows.extend(listed(services.collect()));
         }
         rows.extend(filter_note(found.len(), listing.rows.is_empty()));
         if let Some((Target::Service(name), position)) = &self.menu {

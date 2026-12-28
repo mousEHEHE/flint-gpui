@@ -87,13 +87,14 @@ impl ServerPanel {
                         })),
                 )
                 .into_any_element()];
+        let mut own_rows = Vec::new();
         let editing = self.snippet_editor.as_ref();
         if let Some(editor) = editing.filter(|editor| editor.id.is_none()) {
-            children.push(self.render_editor(editor, cx).into_any_element());
+            own_rows.push(self.render_editor(editor, cx).into_any_element());
         }
         for (ix, own) in entry.snippets.iter().enumerate() {
-            match editing.filter(|editor| editor.id == Some(own.id)) {
-                Some(editor) => children.push(self.render_editor(editor, cx).into_any_element()),
+            own_rows.push(match editing.filter(|editor| editor.id == Some(own.id)) {
+                Some(editor) => self.render_editor(editor, cx).into_any_element(),
                 None => {
                     let row = Row {
                         id: own.id,
@@ -101,32 +102,35 @@ impl ServerPanel {
                         script: own.script.clone(),
                     };
                     let is_startup = startup == Some(own.id);
-                    children.push(snippet_row(ix, &row, is_startup, true, cx).into_any_element());
+                    snippet_row(ix, &row, is_startup, true, cx).into_any_element()
                 }
-            }
+            });
         }
-        if entry.snippets.is_empty() && editing.is_none() {
-            children.push(
-                note(tr("Commands only this host needs, like cd /srv/app.")).into_any_element(),
-            );
-        }
+        let own_card = if own_rows.is_empty() {
+            let text = tr("Commands only this host needs, like cd /srv/app.");
+            super::section().child(note(text).py_0())
+        } else {
+            super::row_card(own_rows)
+        };
+        children.push(own_card.into_any_element());
 
         children.push(
-            super::section()
-                .child(section_title(tr("Shared")))
+            section_title(tr("Shared"))
+                .pt(rems_from_px(8.))
                 .into_any_element(),
         );
         let mut shared = vault.list_snippets().unwrap_or_default();
         if shared.is_empty() {
-            children
-                .push(note(tr("No shared snippets yet. Add them in Settings.")).into_any_element());
+            let text = tr("No shared snippets yet. Add them in Settings.");
+            let card = super::section().child(note(text).py_0());
+            children.push(card.into_any_element());
             return children;
         }
         // The window drops this order once a frame has no list, so it is taken again next time.
         let key = SharedString::from(format!("server-snippet-order-{server_id}"));
         let order = window.use_keyed_state(key, cx, |_, _| last_run_first(&shared, server_id));
         keep_order(&mut shared, order.read(cx));
-        children.extend(shared.iter().enumerate().map(|(ix, snippet)| {
+        let shared_rows = shared.iter().enumerate().map(|(ix, snippet)| {
             let SnippetBody::Script { content } = &snippet.body;
             let row = Row {
                 id: snippet.id,
@@ -135,7 +139,8 @@ impl ServerPanel {
             };
             let is_startup = startup == Some(snippet.id);
             snippet_row(ix, &row, is_startup, false, cx).into_any_element()
-        }));
+        });
+        children.push(super::row_card(shared_rows.collect()).into_any_element());
         children
     }
 
@@ -291,11 +296,8 @@ impl ServerPanel {
     fn render_editor(&self, editor: &SnippetEditor, cx: &Context<Self>) -> Div {
         let is_new = editor.id.is_none();
         v_flex()
-            .gap(rems_from_px(8.))
             .p(rems_from_px(8.))
-            .rounded(rems_from_px(theme::row_radius()))
-            .border(rems_from_px(theme::border_width()))
-            .border_color(theme::seam())
+            .gap(rems_from_px(8.))
             .child(controls::text_field(&editor.name))
             .child(
                 Textarea::new(&editor.script)
@@ -323,10 +325,7 @@ impl ServerPanel {
                 h_flex()
                     .gap(rems_from_px(6.))
                     .child(
-                        Button::new("server-snippet-save")
-                            .small()
-                            .h(controls::button_height())
-                            .child(tr("Save"))
+                        controls::quiet_button("server-snippet-save", tr("Save"))
                             .on_click(cx.listener(|this, _, _, cx| this.save_snippet_editor(cx))),
                     )
                     .child(

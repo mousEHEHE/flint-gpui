@@ -57,6 +57,7 @@ impl SettingsView {
             .focus_visible(|s| s.border_color(crate::theme::focus_ring()))
             .mx(rems_from_px(-controls::PLATE_OUTSET))
             .px(rems_from_px(controls::PLATE_OUTSET - 1.))
+            .my(rems_from_px(controls::PLATE_GAP))
             .cursor_pointer()
             .hover(|s| s.bg(crate::theme::row_hover()))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -67,19 +68,26 @@ impl SettingsView {
                 }
                 cx.notify();
             }))
-            .child(controls::row(
-                tr("Advanced"),
-                None,
-                h_flex()
-                    .gap(rems_from_px(8.))
-                    .items_center()
-                    .children(hint)
-                    .child(
-                        Icon::new(chevron)
-                            .size(rems_from_px(13.))
-                            .text_color(crate::theme::muted_gray()),
-                    ),
-            ));
+            .child(
+                controls::row(
+                    tr("Advanced"),
+                    None,
+                    h_flex()
+                        .gap(rems_from_px(8.))
+                        .items_center()
+                        .children(hint)
+                        .child(
+                            Icon::new(chevron)
+                                .size(rems_from_px(13.))
+                                .text_color(crate::theme::muted_gray()),
+                        ),
+                )
+                // The plate's gaps and border are part of the row.
+                .min_h(rems_from_px(
+                    controls::ROW_HEIGHT - 2. * controls::PLATE_GAP - 2.,
+                ))
+                .py(rems_from_px(5.)),
+            );
         let mut shown = vec![toggle.into_any_element()];
         if is_open {
             shown.extend(rows);
@@ -143,8 +151,8 @@ pub(super) fn findable(label: impl Into<SharedString>, content: impl IntoElement
         .child(
             highlight
                 .absolute()
-                .top_0()
-                .bottom_0()
+                .top(rems_from_px(controls::PLATE_GAP))
+                .bottom(rems_from_px(controls::PLATE_GAP))
                 .left(rems_from_px(-controls::PLATE_OUTSET))
                 .right(rems_from_px(-controls::PLATE_OUTSET)),
         )

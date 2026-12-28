@@ -1069,7 +1069,7 @@ mod tests {
         assert_eq!(rgba(new.focus_ring), (0, 0, 0, 0));
         assert_eq!(rgba(new.button_danger_background), (255, 0, 0, 255));
         assert!(!new.component_unset.contains(&"button.danger.background"));
-        assert!(new.component_unset.contains(&"button.danger.hover"));
+        assert!(new.component_unset.contains(&"button.info.hover"));
         assert_eq!(new.sizes.tabbar_height, 40.);
         assert_eq!(new.sizes.shadow_modal_opacity, 0.);
         assert_eq!(new.fonts.ui_family.as_deref(), Some("Inter"));

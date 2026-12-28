@@ -2,7 +2,7 @@
 //! that theme's own colours, and the cards to pick a theme by it.
 
 use gpui::prelude::*;
-use gpui::{div, App, Div, Hsla, Rems, SharedString, Stateful, Window};
+use gpui::{div, AnyElement, App, Div, Hsla, Rems, SharedString, Stateful, Window};
 use gpui_component::{h_flex, v_flex};
 
 use crate::theme::ThemePreview;
@@ -19,6 +19,10 @@ pub const CARD_GAP: f32 = 20.;
 /// The ring of the chosen card, then the one that shows the keyboard focus.
 const RING: f32 = 2.;
 const CARD_EDGE: f32 = RING + 2.;
+
+/// The size of a host's row in the picture, as drawn.
+pub const HOST_ROW_WIDTH: f32 = 82.;
+pub const HOST_ROW_HEIGHT: f32 = 11.;
 
 /// A theme and the scale its picture is drawn at.
 struct Pen<'a> {
@@ -85,16 +89,26 @@ impl Pen<'_> {
             .child(
                 h_flex()
                     .px(self.size(2.))
-                    .pb(self.size(6.))
+                    .pb(self.size(5.))
                     .gap(self.size(3.))
                     .child(self.dot(4., theme.red))
                     .child(self.dot(4., theme.yellow))
                     .child(self.dot(4., theme.green)),
             )
+            .child(
+                h_flex()
+                    .h(self.size(10.))
+                    .mb(self.size(3.))
+                    .px(self.size(4.))
+                    .items_center()
+                    .rounded(self.radius(theme.radius_row))
+                    .bg(theme.control)
+                    .child(self.bar(18., theme.dim)),
+            )
             .child(row(theme.accent, 20., theme.text).bg(theme.row_selected))
             .child(
                 self.bar(12., theme.dim)
-                    .mt(self.size(7.))
+                    .mt(self.size(6.))
                     .mb(self.size(3.))
                     .ml(self.size(4.)),
             )
@@ -104,11 +118,12 @@ impl Pen<'_> {
             .child(row(theme.green, 21., theme.muted))
     }
 
-    fn host_list(&self) -> Div {
+    /// `last_row` takes the place of the last host.
+    fn host_list(&self, last_row: Option<AnyElement>) -> Div {
         let theme = self.theme;
         let row = |icon: Hsla, name: f32, address: f32| {
             h_flex()
-                .h(self.size(11.))
+                .h(self.size(HOST_ROW_HEIGHT))
                 .items_center()
                 .child(self.icon(icon))
                 .child(
@@ -119,15 +134,6 @@ impl Pen<'_> {
                 )
                 .child(self.bar(address, theme.dim))
         };
-        let search = h_flex()
-            .h(self.size(10.))
-            .px(self.size(4.))
-            .items_center()
-            .rounded(self.radius(theme.radius_control))
-            .border(self.size(theme.border_width))
-            .border_color(theme.border)
-            .bg(theme.control)
-            .child(self.bar(34., theme.dim));
         let button = h_flex()
             .h(self.size(9.))
             .px(self.size(5.))
@@ -136,21 +142,38 @@ impl Pen<'_> {
             .bg(theme.primary)
             .child(self.bar(16., theme.primary_text));
         let title = h_flex()
-            .py(self.size(5.))
+            .h(self.size(17.))
+            .px(self.size(6.))
+            .border_b(self.size(theme.border_width))
+            .border_color(theme.seam)
             .items_center()
             .justify_between()
             .child(self.bar(24., theme.text).h(self.size(4.)))
             .child(button);
-        v_flex()
-            .flex_1()
+        let group = h_flex()
+            .h(self.size(9.))
+            .mx(self.size(-3.))
+            .px(self.size(3.))
+            .items_center()
+            .rounded(self.radius(theme.radius_row))
+            .bg(theme.control)
+            .child(self.bar(18., theme.muted));
+        let last_row = match last_row {
+            Some(row) => div()
+                .w(self.size(HOST_ROW_WIDTH))
+                .h(self.size(HOST_ROW_HEIGHT))
+                .child(row),
+            None => row(theme.blue, 24., 36.),
+        };
+        let hosts = v_flex()
             .px(self.size(6.))
-            .pt(self.size(5.))
-            .bg(theme.list)
-            .child(search)
-            .child(title)
+            .pt(self.size(4.))
+            .gap(self.size(1.))
+            .child(group)
             .child(row(theme.yellow, 26., 40.).child(self.dot(4., theme.success).ml(self.size(5.))))
             .child(row(theme.red, 20., 32.))
-            .child(row(theme.blue, 24., 36.))
+            .child(last_row);
+        v_flex().flex_1().bg(theme.list).child(title).child(hosts)
     }
 
     fn terminal(&self) -> Div {
@@ -193,8 +216,23 @@ impl Pen<'_> {
     }
 }
 
+/// How rounded a host's icon and its text bars are, as drawn.
+pub fn host_row_radii(theme: &ThemePreview) -> (f32, f32) {
+    let icon = theme.radius_control * RADIUS_SCALE;
+    (icon.min(3.), theme.radius_control.min(3.) * RADIUS_SCALE)
+}
+
 /// The app window in `theme`, `width` pixels wide at 100% interface scale.
 pub fn miniature(theme: &ThemePreview, width: f32) -> Div {
+    draw(theme, width, None)
+}
+
+/// [`miniature`] with `last_row` in place of the last host in its list.
+pub fn miniature_with(theme: &ThemePreview, width: f32, last_row: AnyElement) -> Div {
+    draw(theme, width, Some(last_row))
+}
+
+fn draw(theme: &ThemePreview, width: f32, last_row: Option<AnyElement>) -> Div {
     let pen = Pen {
         theme,
         scale: width / DRAWN_WIDTH,
@@ -214,7 +252,7 @@ pub fn miniature(theme: &ThemePreview, width: f32) -> Div {
         .child(
             v_flex()
                 .flex_1()
-                .child(pen.host_list().rounded_tr(inner))
+                .child(pen.host_list(last_row).rounded_tr(inner))
                 .child(pen.terminal().rounded_br(inner)),
         )
 }

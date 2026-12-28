@@ -537,7 +537,7 @@ impl VaultPane {
         let cancel = controls::quiet_button("vault-delete-cancel", tr("Cancel"))
             .disabled(self.is_deleting)
             .on_click(cx.listener(|this, _, window, cx| this.close_delete_form(window, cx)));
-        let delete = danger_text_button("vault-delete-confirm", tr("Delete vault"), cx)
+        let delete = controls::danger_action("vault-delete-confirm", tr("Delete vault"))
             .icon(Icon::empty().path("icons/trash.svg"))
             .loading(self.is_deleting)
             .disabled(self.is_deleting)

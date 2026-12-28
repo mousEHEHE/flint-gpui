@@ -1,7 +1,7 @@
 use gpui::prelude::*;
 use gpui::{div, AnyElement, App, Context, Entity, FocusHandle, Focusable, Window};
 use gpui_component::{
-    button::{Button, ButtonVariants as _},
+    button::Button,
     h_flex,
     input::{InputEvent, InputState, Textarea, TextareaState},
     ActiveTheme as _, Disableable as _, Icon, Selectable as _, Sizable as _,
@@ -122,6 +122,7 @@ impl UnlockView {
         let phrase_input = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .rows(3)
+                .submit_on_enter(true)
                 .placeholder(tr("Recovery phrase"))
         });
         let new_password = cx.new(|cx| {
@@ -150,7 +151,7 @@ impl UnlockView {
                     InputEvent::PressEnter { .. } if matches!(this.step, Step::PasswordForm) => {
                         this.submit_password(window, cx)
                     }
-                    // The button look and the red border follow what is typed.
+                    // The red border describes what was typed before.
                     InputEvent::Change => {
                         this.is_password_wrong = false;
                         cx.notify();
@@ -161,19 +162,25 @@ impl UnlockView {
         )
         .detach();
 
-        cx.subscribe(&phrase_input, |this, _, event: &InputEvent, cx| {
-            this.on_recovery_event(event, cx)
-        })
+        cx.subscribe_in(
+            &phrase_input,
+            window,
+            |this, _, event: &InputEvent, window, cx| this.on_recovery_event(event, window, cx),
+        )
         .detach();
 
-        cx.subscribe(&new_password, |this, _, event: &InputEvent, cx| {
-            this.on_recovery_event(event, cx)
-        })
+        cx.subscribe_in(
+            &new_password,
+            window,
+            |this, _, event: &InputEvent, window, cx| this.on_recovery_event(event, window, cx),
+        )
         .detach();
 
-        cx.subscribe(&confirm_password, |this, _, event: &InputEvent, cx| {
-            this.on_recovery_event(event, cx)
-        })
+        cx.subscribe_in(
+            &confirm_password,
+            window,
+            |this, _, event: &InputEvent, window, cx| this.on_recovery_event(event, window, cx),
+        )
         .detach();
 
         cx.subscribe(&delete_word, Self::on_delete_input).detach();
@@ -312,6 +319,8 @@ impl UnlockView {
 
         if pw.is_empty() {
             self.error = Some(tr("Password cannot be empty.").into());
+            self.password
+                .update(cx, |state, cx| state.focus(window, cx));
             cx.notify();
             return;
         }
@@ -423,12 +432,17 @@ impl UnlockView {
         .detach();
     }
 
-    fn on_recovery_event(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
+    fn on_recovery_event(
+        &mut self,
+        event: &InputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if !matches!(self.step, Step::RecoveryForm) {
             return;
         }
         match event {
-            InputEvent::PressEnter { .. } => self.submit_recovery(cx),
+            InputEvent::PressEnter { .. } => self.submit_recovery(window, cx),
             // The message describes what was typed before; it is stale now.
             InputEvent::Change => {
                 self.error = None;
@@ -446,11 +460,24 @@ impl UnlockView {
         )
     }
 
-    fn submit_recovery(&mut self, cx: &mut Context<Self>) {
-        // Enter in any field lands here too, so the checks behind the disabled
-        // Recover button must be repeated.
+    fn focus_problem(&self, problem: RecoveryProblem, window: &mut Window, cx: &mut App) {
+        match problem {
+            RecoveryProblem::WordCount => self
+                .phrase_input
+                .update(cx, |state, cx| state.focus(window, cx)),
+            RecoveryProblem::EmptyPassword => self
+                .new_password
+                .update(cx, |state, cx| state.focus(window, cx)),
+            RecoveryProblem::EmptyConfirmation | RecoveryProblem::PasswordMismatch => self
+                .confirm_password
+                .update(cx, |state, cx| state.focus(window, cx)),
+        }
+    }
+
+    fn submit_recovery(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(problem) = self.recovery_problem(cx) {
             self.error = Some(problem.message().into());
+            self.focus_problem(problem, window, cx);
             cx.notify();
             return;
         }
@@ -571,9 +598,12 @@ impl UnlockView {
 
     fn render_password_form(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let can_use_touch_id = self.can_use_touch_id(cx);
-        let is_ready = !self.password.read(cx).value().is_empty();
         let danger = cx.theme().danger;
-        lock_screen::column()
+        let error = match &self.error {
+            Some(error) => Some(error.as_str()),
+            None => self.is_password_wrong.then(|| tr("Wrong password.")),
+        };
+        lock_screen::marked_column(cx)
             .child(lock_screen::header(tr("Welcome back"), None))
             .child(
                 h_flex()
@@ -613,13 +643,9 @@ impl UnlockView {
                         )
                     }),
             )
-            .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
-            .children(
-                self.is_password_wrong
-                    .then(|| lock_screen::error(tr("Wrong password."), cx)),
-            )
+            .child(lock_screen::error_line(error, cx))
             .child(
-                lock_screen::submit_button("unlock-vault", is_ready)
+                lock_screen::primary_button("unlock-vault")
                     .child(lock_screen::enter_label(tr("Unlock")))
                     .on_click(cx.listener(|this, _, window, cx| {
                         if matches!(this.step, Step::PasswordForm) {
@@ -683,10 +709,6 @@ impl UnlockView {
     fn render_recovery_form(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let problem = self.recovery_problem(cx);
-        let is_ready = [&self.new_password, &self.confirm_password]
-            .iter()
-            .all(|input| !input.read(cx).value().is_empty())
-            && !self.phrase_input.read(cx).value().is_empty();
         let word_count = recovery_word_count(self.phrase_input.read(cx).value().as_ref());
         let word_count_color = if word_count == RECOVERY_WORD_COUNT {
             theme.success
@@ -709,13 +731,10 @@ impl UnlockView {
             .child(
                 lock_screen::field_box(&self.phrase_input, window, cx)
                     .h(rems_from_px(72.))
+                    // The text area has side padding of its own.
+                    .px_0()
                     .items_start()
-                    .child(
-                        Textarea::new(&self.phrase_input)
-                            .appearance(false)
-                            .px_0()
-                            .h_full(),
-                    ),
+                    .child(Textarea::new(&self.phrase_input).appearance(false).h_full()),
             )
             .child(lock_screen::note(
                 trf!(
@@ -730,10 +749,9 @@ impl UnlockView {
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .children(hint.map(|hint| lock_screen::note(hint, crate::theme::muted_gray())))
             .child(
-                lock_screen::submit_button("recover", is_ready)
+                lock_screen::primary_button("recover")
                     .child(lock_screen::enter_label(tr("Recover")))
-                    .disabled(problem.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.submit_recovery(cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.submit_recovery(window, cx))),
             )
             .into_any_element()
     }
@@ -762,13 +780,14 @@ impl UnlockView {
             .child(lock_screen::field(&self.delete_word, false, window, cx))
             .children(self.error.as_deref().map(|e| lock_screen::error(e, cx)))
             .child(
-                Button::new("delete-vault")
-                    .small()
-                    .danger()
+                controls::danger_action("delete-vault", tr("Delete vault"))
                     .w_full()
-                    .h(controls::button_height())
-                    .child(tr("Delete vault"))
-                    .disabled(!is_confirmed)
+                    .when(!is_confirmed, |button| {
+                        button
+                            .disabled(true)
+                            .bg(crate::theme::element())
+                            .text_color(muted)
+                    })
                     .on_click(cx.listener(|this, _, _, cx| this.delete_vault(cx))),
             )
             .into_any_element()

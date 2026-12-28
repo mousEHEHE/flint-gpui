@@ -455,7 +455,7 @@ const FIRST_THEMES: [&str; 8] = [
 /// As many cards as fit in one row of the page.
 const SHOWN_THEMES: usize = 4;
 /// One of four pictures across the page.
-const PICTURE_WIDTH: f32 = 149.5;
+const PICTURE_WIDTH: f32 = 141.;
 
 /// The themes always in view and the rest, behind "Show". While the rest is hidden the
 /// current one takes the last place in view; with all of them open nothing moves on a pick.

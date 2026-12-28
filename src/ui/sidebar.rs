@@ -61,6 +61,8 @@ pub enum SidebarEvent {
     ReconnectServer(Uuid),
     /// The host list with every host.
     ShowAllHosts,
+    /// The host list with the hosts of one folder, by its full path.
+    ShowGroup(String),
     ShowGrid,
     EditServerRequested(Uuid),
     DeleteServerRequested(Uuid),
@@ -1059,8 +1061,8 @@ fn section_label(text: &'static str) -> AnyElement {
 }
 
 impl Sidebar {
-    /// "All hosts" or a folder. `is_open` is for a folder: whether its hosts
-    /// are listed under it.
+    /// "All hosts" or a folder. `folder` is its id and whether its hosts are
+    /// listed under it: the arrow at the end changes that.
     #[allow(clippy::too_many_arguments)]
     fn nav_row(
         &self,
@@ -1069,7 +1071,7 @@ impl Sidebar {
         label: SharedString,
         count: usize,
         is_active: bool,
-        is_open: Option<bool>,
+        folder: Option<(Uuid, bool)>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1115,14 +1117,33 @@ impl Sidebar {
                     })
                     .child(count.to_string()),
             )
-            .children(is_open.map(|is_open| {
-                Icon::new(if is_open {
-                    IconName::ChevronDown
-                } else {
-                    IconName::ChevronRight
-                })
-                .size(rems_from_px(12.))
-                .text_color(flint_theme::text_dim())
+            .children(folder.map(|(folder, is_open)| {
+                div()
+                    .id("folder-arrow")
+                    .tab_button()
+                    .flex_none()
+                    // The icon stays 8px from the row's edge, like the counts above.
+                    .mx(rems_from_px(-4.))
+                    .size(rems_from_px(20.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(rems_from_px(4.))
+                    .text_color(flint_theme::text_dim())
+                    .hover(move |s| s.bg(flint_theme::element_hover()).text_color(text))
+                    .active(|s| s.bg(flint_theme::element_active()))
+                    .child(
+                        Icon::new(if is_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .size(rems_from_px(12.)),
+                    )
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        Preferences::toggle_sidebar_group(folder, cx);
+                    }))
             }))
             .on_click(cx.listener(move |this, _, _, cx| on_click(this, cx)))
             .into_any_element()
@@ -1188,6 +1209,7 @@ impl Sidebar {
             }
             let id = *id;
             let is_open = Preferences::is_sidebar_group_open(id, cx);
+            let path = group.to_string();
             let is_shown_in_list = matches!(&self.scope, HostScope::Group(shown) if shown == group);
             rows.push(
                 self.nav_row(
@@ -1200,8 +1222,8 @@ impl Sidebar {
                     group.to_string().into(),
                     hosts.len(),
                     is_list_in_front && is_shown_in_list,
-                    Some(is_open),
-                    move |_, cx| Preferences::toggle_sidebar_group(id, cx),
+                    Some((id, is_open)),
+                    move |_, cx| cx.emit(SidebarEvent::ShowGroup(path.clone())),
                     cx,
                 ),
             );

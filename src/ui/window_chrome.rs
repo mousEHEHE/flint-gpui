@@ -1,5 +1,8 @@
 use gpui::prelude::*;
-use gpui::{div, px, App, ClickEvent, Div, ElementId, Hsla, Stateful, Window, WindowControlArea};
+use gpui::{
+    div, px, App, ClickEvent, Div, ElementId, Hsla, SharedString, Stateful, Window,
+    WindowControlArea,
+};
 use gpui_component::{h_flex, tooltip::Tooltip, ActiveTheme as _, Icon, IconName};
 
 use crate::i18n::tr;
@@ -133,8 +136,13 @@ pub fn bare_title_bar(window: &Window) -> Div {
 }
 
 /// The start of the leftmost title row: room for the traffic lights, then the
-/// sidebar button.
-pub fn title_leading(window: &Window, cx: &App, on_toggle_sidebar: ClickHandler) -> Div {
+/// sidebar button. `on_palette` adds the palette's button, for a hidden sidebar.
+pub fn title_leading(
+    window: &Window,
+    cx: &App,
+    on_toggle_sidebar: ClickHandler,
+    on_palette: Option<ClickHandler>,
+) -> Div {
     #[cfg(target_os = "macos")]
     let left_pad = if window.is_fullscreen() {
         px(8.)
@@ -153,6 +161,16 @@ pub fn title_leading(window: &Window, cx: &App, on_toggle_sidebar: ClickHandler)
         .gap(rems_from_px(8.))
         .items_center()
         .child(sidebar_toggle(cx, on_toggle_sidebar))
+        .children(on_palette.map(|on_click| {
+            leading_button(
+                "titlebar-palette-button",
+                Icon::new(IconName::Search),
+                palette_tooltip(cx),
+                "app.command_palette",
+                cx,
+                on_click,
+            )
+        }))
         .when(cfg!(not(target_os = "macos")), |row| {
             row.child(
                 div()
@@ -163,17 +181,69 @@ pub fn title_leading(window: &Window, cx: &App, on_toggle_sidebar: ClickHandler)
         })
 }
 
+/// The left end of the main column's title row, up to its first text. The
+/// margin itself moves the window.
+pub fn title_margin(leading: Option<Div>) -> Div {
+    let width = if leading.is_some() { 12. } else { 20. };
+    h_flex().flex_none().h_full().children(leading).child(
+        drag_region("title-margin-drag")
+            .flex_none()
+            .w(rems_from_px(width)),
+    )
+}
+
+/// About how much of a title row goes to what every screen has in it.
+pub fn taken_width(has_leading: bool, has_update_mark: bool, has_controls: bool) -> f32 {
+    let mut width = 0.;
+    if has_leading {
+        width += 152.;
+    }
+    if has_update_mark {
+        width += 130.;
+    }
+    if has_controls && cfg!(not(target_os = "macos")) {
+        width += 82.;
+    }
+    width
+}
+
 fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
     let tooltip = if Preferences::is_sidebar_shown(cx) {
         keymap::with_label(tr("Hide sidebar"), "app.toggle_sidebar", cx)
     } else {
         keymap::with_label(tr("Show sidebar"), "app.toggle_sidebar", cx)
     };
-    let hint =
-        shortcut_hints::key("app.toggle_sidebar", cx).filter(|_| shortcut_hints::is_shown(cx));
+    leading_button(
+        "titlebar-sidebar-toggle",
+        Icon::empty().path("icons/panel-left.svg"),
+        tooltip.into(),
+        "app.toggle_sidebar",
+        cx,
+        on_click,
+    )
+}
+
+fn palette_tooltip(cx: &App) -> SharedString {
+    keymap::with_label(
+        tr("Search hosts, snippets and commands"),
+        "app.command_palette",
+        cx,
+    )
+    .into()
+}
+
+fn leading_button(
+    id: &'static str,
+    icon: Icon,
+    tooltip: SharedString,
+    command: &'static str,
+    cx: &App,
+    on_click: ClickHandler,
+) -> Stateful<Div> {
+    let hint = shortcut_hints::key(command, cx).filter(|_| shortcut_hints::is_shown(cx));
     let text = cx.theme().foreground;
     div()
-        .id("titlebar-sidebar-toggle")
+        .id(id)
         .tab_button()
         .flex_none()
         .h(rems_from_px(24.))
@@ -189,20 +259,17 @@ fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
         .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .child(match hint {
             Some(hint) => shortcut_hints::badge(hint).into_any_element(),
-            None => Icon::empty()
-                .path("icons/panel-left.svg")
-                .size(rems_from_px(16.))
-                .into_any_element(),
+            None => icon.size(rems_from_px(16.)).into_any_element(),
         })
         .on_click(on_click)
 }
 
-/// The command palette's trigger, drawn as a search field. It takes the
-/// width its parent gives it.
+/// The command palette's trigger at the top of the sidebar, drawn as a search field.
 pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
     let text_muted = crate::theme::muted_gray();
     let text_dim = crate::theme::text_dim();
     let field = crate::theme::field();
+    let tooltip = palette_tooltip(cx);
     let chip = keymap::label("app.command_palette", cx).map(|keys| {
         if shortcut_hints::is_shown(cx) {
             return shortcut_hints::badge(keys).into_any_element();
@@ -224,8 +291,8 @@ pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
         .id("titlebar-palette-trigger")
         .tab_button()
         .h(rems_from_px(28.))
-        .min_w(rems_from_px(160.))
-        .pl(rems_from_px(10.))
+        .flex_none()
+        .pl(rems_from_px(8.))
         .pr(rems_from_px(4.))
         .gap(rems_from_px(8.))
         .items_center()
@@ -236,18 +303,17 @@ pub fn palette_trigger(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
         .cursor_pointer()
         .hover(|s| s.bg(crate::theme::element_hover()))
         .active(|s| s.bg(crate::theme::element_active()))
-        .child(
-            Icon::new(IconName::Search)
-                .size(rems_from_px(13.))
-                .text_color(text_muted),
-        )
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+        // As wide as the icons of the rows below, so the texts line up.
         .child(
             div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .child(tr("Search hosts, snippets and commands")),
+                .flex_none()
+                .w(rems_from_px(15.))
+                .flex()
+                .justify_center()
+                .child(Icon::new(IconName::Search).size(rems_from_px(14.))),
         )
+        .child(div().flex_1().min_w_0().truncate().child(tr("Search")))
         .children(chip)
         .on_click(on_click)
 }

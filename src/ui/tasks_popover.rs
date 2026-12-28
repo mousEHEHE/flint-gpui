@@ -26,7 +26,7 @@ use crate::ui::controls::TabStop as _;
 use crate::ui::file_pane::fmt_size;
 use crate::ui::server_session::{ServerSession, TransferTask};
 use crate::ui::sftp_browser::TransferKind;
-use crate::ui::terminal_tabs::{header_button, SESSION_HEADER_HEIGHT};
+use crate::ui::terminal_tabs::header_button;
 use crate::ui::{rems_from_px, scaled_px};
 use crate::{key, trf, trn};
 
@@ -436,7 +436,7 @@ impl ServerSession {
             );
         }
         if !self.transfer_history.is_empty() {
-            body.push(self.render_section(tr("EARLIER"), true, cx));
+            body.push(self.render_section(tr("Earlier"), true, cx));
             for transfer in &self.transfer_history {
                 body.push(self.render_transfer_history_row(transfer, cx));
             }
@@ -446,7 +446,7 @@ impl ServerSession {
             .occlude()
             .absolute()
             .right(rems_from_px(8.))
-            .top(rems_from_px(SESSION_HEADER_HEIGHT + 4.))
+            .top(rems_from_px(4.))
             .w(rems_from_px(POPOVER_W))
             .map(crate::ui::float_chrome)
             .overflow_hidden()
@@ -476,15 +476,15 @@ impl ServerSession {
             .border_color(cx.theme().border)
             .child(
                 div()
-                    .text_size(rems_from_px(11.))
+                    .text_size(rems_from_px(12.))
                     .font_semibold()
-                    .text_color(theme::text_dim())
-                    .child(tr("TASKS")),
+                    .text_color(theme::muted_gray())
+                    .child(tr("Tasks")),
             )
             .when(active > 0, |el| {
                 el.child(
                     div()
-                        .text_size(rems_from_px(11.))
+                        .text_size(rems_from_px(12.))
                         .text_color(theme::text_dim())
                         .child(SharedString::from(active.to_string())),
                 )
@@ -515,9 +515,9 @@ impl ServerSession {
             .pb(rems_from_px(4.))
             .child(
                 div()
-                    .text_size(rems_from_px(11.))
+                    .text_size(rems_from_px(12.))
                     .font_semibold()
-                    .text_color(theme::text_dim())
+                    .text_color(theme::muted_gray())
                     .child(label),
             )
             .child(div().flex_1())

@@ -66,6 +66,9 @@ impl ServersView {
                 window,
                 cx,
                 Box::new(cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::ToggleSidebar))),
+                Some(Box::new(cx.listener(|_, _, _, cx| {
+                    cx.emit(ServersViewEvent::OpenCommandPalette)
+                }))),
             )
         });
         #[cfg(not(target_os = "macos"))]
@@ -473,7 +476,6 @@ impl ServersView {
                 .truncate()
                 .font_family(flint_theme::mono_font())
                 .font_weight(gpui::FontWeight::NORMAL)
-                .text_size(rems_from_px(12.))
                 .text_color(fg)
                 .child(text)
                 .into_any_element()
@@ -499,7 +501,7 @@ impl ServersView {
                 .min_w_0()
                 .gap(rems_from_px(4.))
                 .overflow_hidden()
-                .children(summary.tag_names.iter().map(|tag| tag_chip(tag, true)))
+                .children(summary.tag_names.iter().map(|tag| tag_chip(tag)))
                 .into_any_element()
         });
         let os = summary
@@ -516,9 +518,11 @@ impl ServersView {
                     .into_any_element()
             });
 
-        v_flex()
-            .text_color(fg)
-            .child(section_label(tr("Connection")))
+        let facts = v_flex()
+            .px(rems_from_px(12.))
+            .py(rems_from_px(6.))
+            .rounded(rems_from_px(card_radius()))
+            .bg(flint_theme::card())
             .child(info_row(
                 tr("Address"),
                 mono(crate::ui::bracket_ipv6(&summary.host)),
@@ -536,7 +540,11 @@ impl ServersView {
                     .team_name
                     .clone()
                     .map(|team| info_row(tr("Team"), plain(team.into()))),
-            )
+            );
+        v_flex()
+            .text_color(fg)
+            .child(section_label(tr("Connection")))
+            .child(facts)
     }
 
     /// How the host signs in, by name only: never a secret.
@@ -564,26 +572,30 @@ impl ServersView {
 fn section_label(text: &'static str) -> Div {
     div()
         .mt(rems_from_px(24.))
-        .mb(rems_from_px(4.))
+        .mb(rems_from_px(6.))
         .h(rems_from_px(20.))
         .flex()
         .items_center()
-        .text_size(rems_from_px(11.))
+        .text_size(rems_from_px(12.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(flint_theme::text_dim())
-        .child(text.to_uppercase())
+        .text_color(flint_theme::muted_gray())
+        .child(text)
+}
+
+fn card_radius() -> f32 {
+    flint_theme::control_radius() + 2.
 }
 
 fn info_row(label: &'static str, value: AnyElement) -> Div {
     h_flex()
         .h(rems_from_px(28.))
         .items_center()
-        .text_size(rems_from_px(13.))
+        .text_size(rems_from_px(12.))
         .child(
             div()
                 .flex_none()
                 .w(rems_from_px(LABEL_WIDTH))
-                .text_color(flint_theme::text_dim())
+                .text_color(flint_theme::muted_gray())
                 .child(label),
         )
         .child(h_flex().flex_1().min_w_0().items_center().child(value))

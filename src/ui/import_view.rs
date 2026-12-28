@@ -1314,7 +1314,10 @@ impl Render for ImportView {
                 }))
         });
 
-        card.child(controls::dialog_footer(cancel, div().children(confirm)))
+        card.child(match confirm {
+            Some(confirm) => controls::dialog_footer(cancel, confirm),
+            None => controls::dialog_footer(div(), cancel),
+        })
     }
 }
 
@@ -1363,7 +1366,7 @@ impl ImportView {
                 .on_click(cx.listener(|this, _, window, cx| this.pick(true, window, cx))),
         );
         h_flex()
-            .px(rems_from_px(ROW_PADDING))
+            .when(total > 0, |bar| bar.px(rems_from_px(ROW_PADDING)))
             .items_center()
             .justify_between()
             .child(div().children(select_all))

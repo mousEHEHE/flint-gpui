@@ -141,7 +141,7 @@ fn main() {
                     }),
                     // macOS: a movable window makes the native title bar drag-track
                     // every click in its strip before delivering it, which lags the
-                    // title-bar search. Disable native moving; we drag the window
+                    // title-bar buttons. Disable native moving; we drag the window
                     // ourselves via `start_window_move()` on the drag region.
                     // Windows must keep it: there the drag region only works
                     // because the platform maps it to a caption hit-test, and gpui

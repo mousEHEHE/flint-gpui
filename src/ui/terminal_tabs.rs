@@ -44,7 +44,6 @@ use crate::{trf, trn};
 use zeroize::Zeroizing;
 
 /// Also where the task and forward popovers start, just under it.
-pub(crate) const SESSION_HEADER_HEIGHT: f32 = 44.;
 /// A toggle inside a segmented track: the track's 28 less its padding.
 const SEGMENT_ITEM_HEIGHT: f32 = 24.;
 
@@ -1222,33 +1221,38 @@ impl ServerSession {
         }
     }
 
-    /// The bar over a connected session: which server this is, what runs in
+    /// Only once connected: until then the window's title row stays bare.
+    pub(crate) fn has_header(&self) -> bool {
+        !self.is_local && self.active_terminal().is_some()
+    }
+
+    /// The title row of a connected session: which server this is, what runs in
     /// the background, and how the files and the terminal are laid out.
-    pub(crate) fn render_session_header(&self, cx: &Context<Self>) -> AnyElement {
+    /// With little `room` the names of the file toggles go, then the address.
+    pub(crate) fn render_session_header(&self, room: f32, cx: &Context<Self>) -> AnyElement {
+        let is_narrow = room < 600.;
         let conn = &self.conn_info;
-        let (state_label, state_color) = self.connection_state(cx);
+        // A live connection is told once: here only without the status bar.
+        let is_state_shown = !self.is_connected() || self.status_bar_texts(cx).is_none();
         // Running transfers show in the strip under the files; with the files
         // hidden the pills here are their only sign.
         let task_pills = self
             .is_sftp_hidden
             .then(|| self.render_task_pills(cx))
             .flatten();
-        h_flex()
-            .h(rems_from_px(SESSION_HEADER_HEIGHT))
-            .flex_none()
-            .pl(rems_from_px(20.))
-            .pr(rems_from_px(12.))
-            .gap(rems_from_px(10.))
+        // On a narrow window the address goes first, then the name and the
+        // running tasks; the switches on the right always stay whole.
+        let identity = crate::ui::window_chrome::drag_region("session-title-drag")
+            .min_w(rems_from_px(22.))
+            .flex()
             .items_center()
-            .border_b(rems_from_px(theme::border_width()))
-            .border_color(theme::seam())
+            .gap(rems_from_px(10.))
+            .overflow_hidden()
             .children(
                 self.color
                     .and_then(theme::host_color)
                     .map(crate::ui::host_color::mark),
             )
-            // On a narrow window the address goes first, then the name and the
-            // running tasks; the switches on the right always stay whole.
             .child(crate::ui::host_icon::host_icon(
                 self.os.as_deref(),
                 false,
@@ -1265,36 +1269,31 @@ impl ServerSession {
                     .text_color(cx.theme().foreground)
                     .child(conn.display_name().to_string()),
             )
-            .child(
-                crate::ui::servers_view::address_line(&conn.username, &conn.host, conn.port)
-                    // The address gives way first: the name says which server this is.
-                    .flex_shrink(100.),
-            )
-            .child(
-                h_flex()
-                    .flex_none()
-                    .ml(rems_from_px(6.))
-                    .gap(rems_from_px(7.))
-                    .items_center()
-                    .text_size(rems_from_px(12.))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(state_color)
-                    .when(self.is_connected(), |el| {
-                        el.child(crate::ui::servers_view::online_dot())
-                    })
-                    .child(state_label),
-            )
-            .child(div().flex_1())
-            .child(
-                h_flex()
+            .when(room >= 460., |el| {
+                el.child(
+                    crate::ui::servers_view::address_line(&conn.username, &conn.host, conn.port)
+                        // The address gives way first: the name says which server this is.
+                        .flex_shrink(100.),
+                )
+            })
+            .children(
+                is_state_shown.then(|| self.render_connection_state(cx).ml(rems_from_px(6.))),
+            );
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .gap(rems_from_px(10.))
+            .items_center()
+            .child(identity)
+            .children(self.render_forward_chip(cx))
+            .children(task_pills.map(|pills| {
+                div()
                     .flex_shrink(1.)
                     .min_w_0()
                     .overflow_hidden()
-                    .gap(rems_from_px(4.))
-                    .items_center()
-                    .when_some(self.render_forward_chip(cx), |el, chip| el.child(chip))
-                    .children(task_pills),
-            )
+                    .child(pills)
+            }))
             .child(
                 h_flex()
                     .flex_none()
@@ -1302,8 +1301,8 @@ impl ServerSession {
                     .items_center()
                     .child(
                         segmented()
-                            .child(self.render_second_pane_toggle(cx))
-                            .child(self.render_sftp_toggle(cx)),
+                            .child(self.render_second_pane_toggle(is_narrow, cx))
+                            .child(self.render_sftp_toggle(is_narrow, cx)),
                     )
                     .child(self.render_layout_switch(cx))
                     .child(self.render_server_panel_toggle(cx)),
@@ -1327,19 +1326,37 @@ impl ServerSession {
         }
     }
 
-    /// The bottom line of a server session: the connection, the terminal's
-    /// size and the transfer speeds, each only while it is known.
-    pub(crate) fn render_status_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
-        let (state_label, state_color) = self.connection_state(cx);
+    fn render_connection_state(&self, cx: &App) -> gpui::Div {
+        let (label, color) = self.connection_state(cx);
+        h_flex()
+            .flex_none()
+            .gap(rems_from_px(7.))
+            .items_center()
+            .text_size(rems_from_px(12.))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_color(color)
+            .when(self.is_connected(), |el| {
+                el.child(crate::ui::servers_view::online_dot())
+            })
+            .child(label)
+    }
+
+    /// The transfer speeds and the terminal's size, each only while it is
+    /// known. `None` with neither: then there is no status bar.
+    fn status_bar_texts(&self, cx: &App) -> Option<(Option<String>, Option<String>)> {
         let grid_size = self
             .active_terminal()
             .and_then(|terminal| terminal.read(cx).grid_size())
             .map(|(rows, columns)| format!("{columns}\u{d7}{rows}"));
         let speeds = self.transfer_speeds_text();
-        // The connection alone is already in the header.
-        if grid_size.is_none() && speeds.is_none() {
-            return None;
-        }
+        (grid_size.is_some() || speeds.is_some()).then_some((speeds, grid_size))
+    }
+
+    /// The bottom line of a server session: the connection, the transfer
+    /// speeds and the terminal's size.
+    pub(crate) fn render_status_bar(&self, cx: &Context<Self>) -> Option<AnyElement> {
+        // The connection alone is in the header.
+        let (speeds, grid_size) = self.status_bar_texts(cx)?;
         let mono = |text: String| {
             div()
                 .font_family(theme::mono_font())
@@ -1359,19 +1376,7 @@ impl ServerSession {
                 .border_t(rems_from_px(theme::border_width()))
                 .border_color(theme::statusbar_border())
                 .whitespace_nowrap()
-                .text_size(rems_from_px(12.))
-                .text_color(theme::text_dim())
-                .child(
-                    h_flex()
-                        .gap(rems_from_px(7.))
-                        .items_center()
-                        .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(state_color)
-                        .when(self.is_connected(), |el| {
-                            el.child(crate::ui::servers_view::online_dot())
-                        })
-                        .child(state_label),
-                )
+                .child(self.render_connection_state(cx))
                 .child(div().flex_1())
                 .children(speeds.map(mono))
                 .children(grid_size.map(mono))
@@ -1731,7 +1736,7 @@ impl ServerSession {
         cx.notify();
     }
 
-    pub(crate) fn render_sftp_toggle(&self, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn render_sftp_toggle(&self, is_narrow: bool, cx: &Context<Self>) -> AnyElement {
         toggle_button("sftp-toggle", !self.is_sftp_hidden, cx)
             .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
             .relative()
@@ -1740,7 +1745,7 @@ impl ServerSession {
                     .path("icons/folder-open.svg")
                     .size(rems_from_px(14.)),
             )
-            .child(tr("Files"))
+            .when(!is_narrow, |el| el.child(tr("Files")))
             .when_some(
                 shortcut_hints::key("tabs.toggle_files", cx)
                     .filter(|_| shortcut_hints::is_shown(cx)),
@@ -1788,7 +1793,11 @@ impl ServerSession {
     }
 
     /// Named after what the second pane shows: "Local" or the other server.
-    pub(crate) fn render_second_pane_toggle(&self, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn render_second_pane_toggle(
+        &self,
+        is_narrow: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let is_shown = self.is_second_pane_visible(cx);
         let peer_name = self
             .browser
@@ -1802,7 +1811,9 @@ impl ServerSession {
         toggle_button("second-pane-toggle", is_shown, cx)
             .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
             .child(Icon::empty().path(icon).size(rems_from_px(14.)))
-            .child(div().max_w(rems_from_px(140.)).truncate().child(label))
+            .when(!is_narrow, |el| {
+                el.child(div().max_w(rems_from_px(140.)).truncate().child(label))
+            })
             .tooltip(|window, cx| {
                 Tooltip::new(tr("Show or hide the second file pane")).build(window, cx)
             })

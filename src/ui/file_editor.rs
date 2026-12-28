@@ -510,9 +510,8 @@ impl FileEditor {
                     .child(state),
             )
             .children(is_refused_for_user(&self.sync, self.is_root).then(|| {
-                Button::new("editor-save-root")
-                    .xsmall()
-                    .child(tr("Save as root"))
+                controls::quiet_button("editor-save-root", tr("Save as root"))
+                    .h(rems_from_px(22.))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(FileEditorEvent::RootWanted)))
             }))
     }

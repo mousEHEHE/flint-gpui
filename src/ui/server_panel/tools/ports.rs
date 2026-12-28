@@ -8,7 +8,7 @@ use gpui_component::{
 };
 
 use super::super::{note, row_button};
-use super::{row_text, tool_row, ServerTools};
+use super::{listed, row_text, tool_row, ServerTools};
 use crate::connection::is_loopback_bind;
 use crate::host_tools::ports::OpenPort;
 use crate::host_tools::processes::ProcessSource;
@@ -32,6 +32,7 @@ impl ServerTools {
             .iter()
             .map(|open| self.render_port(open, &forwards, cx))
             .collect();
+        let rows = listed(rows).into_iter().collect();
         let empty = tr("Nothing listens on a TCP port here.");
         let mut children = self.render_listing(listing, empty, rows, cx);
         if listing.is_loaded && self.is_own_programs_only(cx) {
@@ -95,7 +96,7 @@ impl ServerTools {
                 .font_semibold()
                 .text_color(theme::warning())
                 .tooltip(controls::long_tooltip(text))
-                .child(tr("PUBLIC"))
+                .child(tr("public"))
         });
         let tag = h_flex()
             .min_w_0()

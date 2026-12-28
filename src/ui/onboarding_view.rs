@@ -1,6 +1,7 @@
 use gpui::prelude::*;
 use gpui::{
-    div, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent, Window,
+    div, AnyElement, App, Context, Div, EventEmitter, FocusHandle, Focusable, KeyDownEvent,
+    Stateful, Window,
 };
 use gpui_component::{button::Button, h_flex, v_flex, Icon, IconName};
 
@@ -8,6 +9,7 @@ use crate::i18n::tr;
 use crate::preferences::{Preferences, ThemePreference, UpdateChecks};
 use crate::theme::ThemeLibrary;
 use crate::ui::controls::{self, row, ListSelect, OpenDropdown};
+use crate::ui::sync_picture::{self, sync_picture};
 use crate::ui::update_service::UpdateService;
 use crate::ui::{lock_screen, rems_from_px, settings, theme_preview};
 
@@ -33,6 +35,12 @@ const SCREENS: [Screen; 4] = [
     Screen::Basics,
     Screen::Storage,
 ];
+
+/// A step in two parts: the bottom keeps its place when the next one has the same.
+struct Page {
+    top: Div,
+    bottom: Div,
+}
 
 pub enum OnboardingEvent {
     Finished { wants_sign_in: bool },
@@ -128,7 +136,7 @@ impl OnboardingView {
         self.go_on(window, cx);
     }
 
-    fn render_theme(&self, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn render_theme(&self, window: &mut Window, cx: &mut Context<Self>) -> Page {
         let mode = cx.global::<Preferences>().theme;
         let modes = [
             ThemePreference::Dark,
@@ -156,7 +164,7 @@ impl OnboardingView {
             grids = grids.child(render_theme_grid(true, mode, cx));
         }
 
-        page()
+        let top = page_top()
             .child(lock_screen::header(
                 tr("Welcome to flint"),
                 Some(tr(
@@ -171,11 +179,14 @@ impl OnboardingView {
                     .border_t_1()
                     .border_b_1()
                     .border_color(crate::theme::seam()),
-            )
-            .child(self.continue_button(cx))
+            );
+        Page {
+            top,
+            bottom: self.continue_button(window, cx),
+        }
     }
 
-    fn render_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+    fn render_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Page {
         let shape = controls::view_dropdown(
             "onboarding-cursor-shape",
             settings::cursor_shape_choices(cx),
@@ -206,15 +217,16 @@ impl OnboardingView {
             .gap(rems_from_px(12.))
             .child(settings::render_terminal_preview(cx))
             .child(controls::group_body(rows));
-        page()
-            .child(centred(
-                lock_screen::header(tr("Set up your terminal"), None),
-                lock_screen::scroll_area("onboarding-terminal", body),
-            ))
-            .child(self.continue_button(cx))
+        let top = page_top()
+            .child(lock_screen::header(tr("Set up your terminal"), None))
+            .child(lock_screen::scroll_area("onboarding-terminal", body).flex_1());
+        Page {
+            top,
+            bottom: self.continue_button(window, cx),
+        }
     }
 
-    fn render_basics(&self, cx: &mut Context<Self>) -> Div {
+    fn render_basics(&self, window: &mut Window, cx: &mut Context<Self>) -> Page {
         let scale = controls::view_dropdown(
             "onboarding-ui-scale",
             settings::ui_scale_choices(cx),
@@ -260,51 +272,45 @@ impl OnboardingView {
             );
         }
         let body = controls::group_body(rows).w(rems_from_px(ROWS_WIDTH));
-        page()
-            .child(centred(
-                lock_screen::header(
-                    tr("A few basics"),
-                    Some(tr("You can change these any time in Settings.")),
-                ),
-                lock_screen::scroll_area("onboarding-basics", body),
+        let top = page_top()
+            .child(lock_screen::header(
+                tr("A few basics"),
+                Some(tr("You can change these any time in Settings.")),
             ))
-            .child(self.continue_button(cx))
+            .child(lock_screen::scroll_area("onboarding-basics", body).flex_1());
+        Page {
+            top,
+            bottom: self.continue_button(window, cx),
+        }
     }
 
-    fn render_storage(&self, cx: &mut Context<Self>) -> Div {
+    fn render_storage(&self, window: &mut Window, cx: &mut Context<Self>) -> Page {
         let finish = |wants_sign_in| {
             cx.listener(move |_, _, _, cx| cx.emit(OnboardingEvent::Finished { wants_sign_in }))
         };
         let (keep_local, sign_in) = (finish(false), finish(true));
+        let trips = sync_picture::trips(window, cx);
         let is_light = crate::theme::is_light();
         let chosen = Preferences::theme_id(is_light, cx);
         let theme = cx
             .default_global::<ThemeLibrary>()
             .preview_or_default(&chosen, is_light);
-        let picture = |width| theme.map(|theme| theme_preview::miniature(theme, width));
+        let local_picture = theme.map(|theme| theme_preview::miniature(theme, 150.));
+        let sync_picture = theme.map(|theme| sync_picture(theme, trips));
         let local = storage_card(
-            h_flex().children(picture(150.)),
+            h_flex().children(local_picture),
             tr("Only this computer"),
             [
                 tr("No account"),
                 tr("One encrypted file on your disk"),
                 tr("Every feature except sync and teams"),
             ],
-            lock_screen::submit_button("onboarding-local", false)
-                .child(tr("Keep it local"))
+            controls::quiet_button("onboarding-local", tr("Keep it local"))
+                .w_full()
                 .on_click(keep_local),
         );
         let synced = storage_card(
-            h_flex()
-                .gap(rems_from_px(8.))
-                .children(picture(130.))
-                .child(
-                    Icon::empty()
-                        .path("icons/lock.svg")
-                        .size(rems_from_px(16.))
-                        .text_color(crate::theme::accent()),
-                )
-                .children(picture(80.)),
+            h_flex().children(sync_picture),
             tr("All your computers"),
             [
                 tr("Same hosts, keys and snippets"),
@@ -321,27 +327,28 @@ impl OnboardingView {
             .gap(rems_from_px(16.))
             .child(local)
             .child(synced);
-        page()
-            .child(centred(
-                lock_screen::header(
-                    tr("Where should your hosts live?"),
-                    Some(tr("You can turn sync on or off later in Settings.")),
-                ),
-                lock_screen::scroll_area("onboarding-storage", cards),
+        let top = page_top()
+            .child(lock_screen::header(
+                tr("Where should your hosts live?"),
+                Some(tr("You can turn sync on or off later in Settings.")),
             ))
-            .child(
-                lock_screen::note(
-                    tr("Already use flint? Continue with GitHub and your hosts come back."),
-                    crate::theme::muted_gray(),
-                )
-                .flex_none(),
-            )
+            .child(lock_screen::scroll_area("onboarding-storage", cards).flex_1());
+        let bottom = lock_screen::note(
+            tr("Already use flint? Continue with GitHub and your hosts come back."),
+            crate::theme::muted_gray(),
+        )
+        .flex_none();
+        Page { top, bottom }
     }
 
-    fn continue_button(&self, cx: &mut Context<Self>) -> Div {
+    fn continue_button(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let turn = lock_screen::turn(self.screen as usize, window, cx);
+        let was_theme = turn.from == Screen::Theme as usize;
+        let defaults_presence = turn.presence(self.screen == Screen::Theme, was_theme);
         // Leaves the update question open: the app asks it later.
-        let use_defaults = (self.screen == Screen::Theme).then(|| {
+        let use_defaults = (defaults_presence > 0.).then(|| {
             lock_screen::footer_link("onboarding-defaults", tr("Use defaults"), "")
+                .opacity(defaults_presence)
                 .on_click(cx.listener(|this, _, window, cx| this.show(Screen::Storage, window, cx)))
         });
         v_flex()
@@ -358,35 +365,71 @@ impl OnboardingView {
             .child(h_flex().h(rems_from_px(16.)).children(use_defaults))
     }
 
-    fn render_footer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let back = (self.screen != Screen::Theme).then(|| {
+    fn render_page(&mut self, screen: Screen, window: &mut Window, cx: &mut Context<Self>) -> Page {
+        match screen {
+            Screen::Theme => self.render_theme(window, cx),
+            Screen::Terminal => self.render_terminal(window, cx),
+            Screen::Basics => self.render_basics(window, cx),
+            Screen::Storage => self.render_storage(window, cx),
+        }
+    }
+
+    /// The step that shows, over the one before it while that goes away.
+    fn render_steps(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        let turn = lock_screen::turn(self.screen as usize, window, cx);
+        // The steps after these are in other views, so nothing is left of them.
+        let before = SCREENS.get(turn.from).copied().filter(|_| turn.is_on());
+        let is_bottom_new = self.screen == Screen::Storage || before == Some(Screen::Storage);
+
+        let old = before.map(|before| {
+            let page = self.render_page(before, window, cx);
+            page_layer(before)
+                .child(turn.moved(page.top, true, window))
+                .child(page.bottom.opacity(turn.presence(false, is_bottom_new)))
+        });
+        let page = self.render_page(self.screen, window, cx);
+        let new = page_layer(self.screen)
+            // A click never lands on the step that goes away.
+            .occlude()
+            .child(turn.moved(page.top, false, window))
+            .child(page.bottom.opacity(turn.presence(true, !is_bottom_new)));
+        div().relative().size_full().children(old).child(new)
+    }
+
+    fn render_footer(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let turn = lock_screen::turn(self.screen as usize, window, cx);
+        let was_theme = turn.from == Screen::Theme as usize;
+        let back_presence = turn.presence(self.screen != Screen::Theme, !was_theme);
+        let back = (back_presence > 0.).then(|| {
             lock_screen::footer_link("onboarding-back", "", tr("Back"))
+                .opacity(back_presence)
                 .on_click(cx.listener(|this, _, window, cx| this.go_back(window, cx)))
         });
-        lock_screen::setup_footer(self.screen as usize, back)
+        lock_screen::setup_footer(self.screen as usize, back, window, cx)
     }
 }
 
-/// A screen with a middle that scrolls when the window is too low for it.
-fn page() -> Div {
+/// A title in the same place on every step, and a middle that scrolls when the window
+/// is too low for it.
+fn page_top() -> Div {
     v_flex()
-        .size_full()
-        .pb(rems_from_px(16.))
+        .w_full()
+        .flex_1()
+        .min_h_0()
         .gap(rems_from_px(16.))
         .items_center()
 }
 
-/// The header and what is under it, in the middle of the room above the button.
-fn centred(header: Div, content: impl IntoElement) -> Div {
+/// The same id coming and going, so that what is on the step keeps its scroll place.
+fn page_layer(screen: Screen) -> Stateful<Div> {
     v_flex()
-        .flex_1()
-        .min_h_0()
-        .w_full()
+        .id(("onboarding-step", screen as usize))
+        .absolute()
+        .inset_0()
+        .pt(rems_from_px(20.))
+        .pb(rems_from_px(16.))
         .gap(rems_from_px(16.))
         .items_center()
-        .justify_center()
-        .child(header.flex_none())
-        .child(content)
 }
 
 fn storage_card(
@@ -401,7 +444,7 @@ fn storage_card(
         .gap(rems_from_px(14.))
         .rounded(rems_from_px(crate::theme::control_radius() + 2.))
         .border_1()
-        .border_color(crate::theme::float_border())
+        .border_color(crate::theme::card_edge())
         .bg(crate::theme::card())
         .child(picture.h(rems_from_px(96.)).items_center().justify_center())
         .child(
@@ -461,13 +504,8 @@ fn render_theme_grid(is_light: bool, mode: ThemePreference, cx: &mut App) -> Div
 
 impl Render for OnboardingView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let content = match self.screen {
-            Screen::Theme => self.render_theme(window, cx),
-            Screen::Terminal => self.render_terminal(window, cx),
-            Screen::Basics => self.render_basics(cx),
-            Screen::Storage => self.render_storage(cx),
-        };
-        let footer = self.render_footer(cx);
+        let content = self.render_steps(window, cx);
+        let footer = self.render_footer(window, cx);
         lock_screen::screen(content, Some(footer), window)
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::on_key_down))

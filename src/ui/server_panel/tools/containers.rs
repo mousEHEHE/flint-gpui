@@ -5,7 +5,7 @@ use gpui::prelude::*;
 use gpui::{AnyElement, Context, Div, Hsla, Pixels, Point, SharedString, Stateful, Window};
 use gpui_component::{spinner::Spinner, ActiveTheme as _, Sizable as _};
 
-use super::{group_title, hover_button, row_text, status_dot, Action, ServerTools, Target};
+use super::{group_title, hover_button, listed, row_text, status_dot, Action, ServerTools, Target};
 use crate::host_tools::containers::{self, Container, ContainerAction, ContainerState, Engine};
 use crate::host_tools::{self, ToolError};
 use crate::i18n::{tr, tr_in};
@@ -26,11 +26,8 @@ impl ServerTools {
                 let title = project.clone().unwrap_or_else(|| tr("Other").to_string());
                 rows.push(group_title(title).into_any_element());
             }
-            rows.extend(
-                group
-                    .iter()
-                    .map(|container| self.render_container(container, cx)),
-            );
+            let containers = group.iter().map(|it| self.render_container(it, cx));
+            rows.extend(listed(containers.collect()));
         }
         if let Some((Target::Container(id), position)) = &self.menu {
             let container = listing.rows.iter().find(|container| container.id == *id);

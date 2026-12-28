@@ -4,10 +4,7 @@
 
 use gpui::prelude::*;
 use gpui::{div, Context, EventEmitter, Window};
-use gpui_component::{
-    button::{Button, ButtonVariants as _},
-    v_flex, Sizable as _,
-};
+use gpui_component::{button::Button, v_flex};
 
 use crate::i18n::tr;
 use crate::preferences::UpdateChecks;
@@ -23,21 +20,12 @@ pub struct UpdateConsentView;
 impl EventEmitter<UpdateConsentEvent> for UpdateConsentView {}
 
 impl UpdateConsentView {
-    fn answer_button(
-        id: &'static str,
-        label: &'static str,
-        answer: UpdateChecks,
-        cx: &mut Context<Self>,
-    ) -> Button {
-        Button::new(id)
-            .small()
-            .h(controls::button_height())
-            .child(label)
-            .on_click(cx.listener(move |_, _, _, cx| {
-                UpdateService::global(cx)
-                    .update(cx, |service, cx| service.set_update_checks(answer, cx));
-                cx.emit(UpdateConsentEvent::Answered);
-            }))
+    fn answer_button(button: Button, answer: UpdateChecks, cx: &mut Context<Self>) -> Button {
+        button.on_click(cx.listener(move |_, _, _, cx| {
+            UpdateService::global(cx)
+                .update(cx, |service, cx| service.set_update_checks(answer, cx));
+            cx.emit(UpdateConsentEvent::Answered);
+        }))
     }
 }
 
@@ -58,22 +46,17 @@ impl Render for UpdateConsentView {
             .child(controls::description_text(tr(
                 "Change it later in Settings, About.",
             )))
-            .child(
-                div().mt(rems_from_px(4.)).child(controls::dialog_footer(
-                    Self::answer_button(
-                        "update-consent-manual",
-                        tr("Don't check"),
-                        UpdateChecks::Manual,
-                        cx,
-                    ),
-                    Self::answer_button(
-                        "update-consent-on-start",
-                        tr("Check automatically"),
-                        UpdateChecks::OnStart,
-                        cx,
-                    )
-                    .primary(),
-                )),
-            )
+            .child(div().mt(rems_from_px(4.)).child(controls::dialog_footer(
+                Self::answer_button(
+                    controls::quiet_button("update-consent-manual", tr("Don't check")),
+                    UpdateChecks::Manual,
+                    cx,
+                ),
+                Self::answer_button(
+                    controls::primary_button("update-consent-on-start", tr("Check automatically")),
+                    UpdateChecks::OnStart,
+                    cx,
+                ),
+            )))
     }
 }

@@ -16,6 +16,7 @@ use crate::vault::{
 use super::common::{back_button, field_label, list_title, row};
 use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView};
+use super::SettingsSection;
 use crate::ui::controls::{self, group, page_title, Choice};
 use crate::ui::server_form::proxy_choices;
 use crate::ui::servers_view::{host_name, natural_key};
@@ -267,22 +268,26 @@ impl SettingsView {
         };
         servers.sort_by_cached_key(|server| natural_key(&host_name(server)));
 
-        let header = controls::title_row(list_title(tr("Proxies"), proxies.len())).child(
-            controls::primary_button("add-proxy-btn", tr("Add proxy"))
-                .icon(IconName::Plus)
-                .on_click(cx.listener(|this, _, window, cx| this.enter_add_proxy(window, cx))),
-        );
+        let title = controls::title_row(list_title(tr("Proxies"), proxies.len()));
+        let add = controls::primary_button("add-proxy-btn", tr("Add proxy"))
+            .icon(IconName::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.enter_add_proxy(window, cx)));
 
-        let profile_rows: gpui::AnyElement = if proxies.is_empty() {
-            let text = tr("No proxies yet. Add one to route hosts through it.");
-            group("", vec![controls::list_empty(text).into_any_element()]).into_any_element()
+        let (header, profile_rows) = if proxies.is_empty() {
+            let empty = controls::empty_state(
+                SettingsSection::Network.icon(),
+                tr("No proxies yet"),
+                tr("Add one to route hosts through it."),
+                vec![add.into_any_element()],
+            );
+            (title, group("", vec![empty.into_any_element()]))
         } else {
             let rows = proxies
                 .iter()
                 .enumerate()
                 .map(|(ix, proxy)| self.render_proxy_row(ix, proxy, cx).into_any_element())
                 .collect();
-            group("", rows).into_any_element()
+            (title.child(add), group("", rows))
         };
 
         let error = self
@@ -499,7 +504,6 @@ impl SettingsView {
         let view = cx.entity().downgrade();
 
         let fields = v_flex()
-            .max_w(rems_from_px(420.))
             .gap(rems_from_px(8.))
             .child(
                 v_flex()

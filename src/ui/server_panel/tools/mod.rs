@@ -19,13 +19,12 @@ use gpui::{
     WeakEntity, Window,
 };
 use gpui_component::{
-    button::Button,
     h_flex,
     input::{InputEvent, InputState},
-    v_flex, ActiveTheme as _, Sizable as _, StyledExt as _,
+    v_flex, ActiveTheme as _, StyledExt as _,
 };
 
-use super::{note, row_button, segment, segments};
+use super::{note, row_button, row_card, segment, segments};
 use crate::host_tools::containers::{Container, ContainerAction, ContainerId, Engine};
 use crate::host_tools::ports::OpenPort;
 use crate::host_tools::processes::{
@@ -585,10 +584,7 @@ impl ServerTools {
                     .child(detail)
             }))
             .child(
-                Button::new("server-tools-retry")
-                    .small()
-                    .h(controls::button_height())
-                    .child(tr("Try again"))
+                controls::quiet_button("server-tools-retry", tr("Try again"))
                     .on_click(cx.listener(|this, _, _, cx| this.start_over(cx))),
             )
             .into_any_element()
@@ -793,7 +789,7 @@ impl ServerTools {
         vec![
             self.render_picker(programs, cx).into_any_element(),
             v_flex()
-                .gap(rems_from_px(2.))
+                .gap(rems_from_px(6.))
                 .children(list)
                 .into_any_element(),
         ]
@@ -811,7 +807,7 @@ impl Render for ServerTools {
         }
         v_flex()
             .w_full()
-            .gap(rems_from_px(10.))
+            .gap(rems_from_px(8.))
             .children(self.render_content(window, cx))
     }
 }
@@ -978,6 +974,11 @@ fn status_dot(color: Hsla) -> Div {
         .bg(color)
 }
 
+/// The rows on one card, or nothing where there are none.
+fn listed(rows: Vec<AnyElement>) -> Option<AnyElement> {
+    (!rows.is_empty()).then(|| row_card(rows).into_any_element())
+}
+
 /// What stands under `count` rows that passed the filter, or in their place.
 fn filter_note(count: usize, is_list_empty: bool) -> Option<AnyElement> {
     let text = match count {
@@ -990,13 +991,11 @@ fn filter_note(count: usize, is_list_empty: bool) -> Option<AnyElement> {
 
 fn group_title(text: String) -> Div {
     div()
-        .px(rems_from_px(8.))
         .pt(rems_from_px(8.))
-        .pb(rems_from_px(2.))
         .truncate()
-        .text_size(rems_from_px(11.))
+        .text_size(rems_from_px(12.))
         .font_semibold()
-        .text_color(theme::text_dim())
+        .text_color(theme::muted_gray())
         .child(text)
 }
 

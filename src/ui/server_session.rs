@@ -713,23 +713,18 @@ fn explain_connect_error(message: &str, address: Option<(&str, u16)>) -> Option<
 }
 
 /// "Connecting to web-1 (10.0.1.11), 6 s".
-fn connecting_text(target: &Connection, seconds: u64) -> String {
+/// The address, and how long it has been tried.
+fn connecting_line(target: &Connection, seconds: u64) -> String {
     let address = match target.port {
         22 => target.host.clone(),
         port => format!("{}:{port}", bracket_ipv6(&target.host)),
     };
-    let name = target.display_name();
-    let host = if name == target.host {
-        address
-    } else {
-        format!("{name} ({address})")
-    };
     if seconds == 0 {
-        return trf!("Connecting to {name}\u{2026}", name = host);
+        return address;
     }
     trf!(
-        "Connecting to {host}, {seconds} s",
-        host = host,
+        "{address} \u{b7} {seconds} s",
+        address = address,
         seconds = seconds
     )
 }
@@ -2839,7 +2834,7 @@ impl ServerSession {
 fn original_error(message: &str) -> Div {
     div()
         .font_family(flint_theme::mono_font())
-        .text_size(rems_from_px(11.))
+        .text_size(rems_from_px(12.))
         .text_color(flint_theme::text_dim())
         .child(message.to_string())
 }
@@ -2891,11 +2886,9 @@ impl ServerSession {
                     )),
             )
             .child(
-                Button::new("reconnect-now")
-                    .small()
+                controls::quiet_button("reconnect-now", tr("Try now"))
                     .h(rems_from_px(24.))
                     .flex_none()
-                    .child(tr("Try now"))
                     .on_click(cx.listener(|this, _, _, _| {
                         let _ = this.retry_now.try_send(());
                     })),
@@ -2966,15 +2959,15 @@ impl ServerSession {
 
         // Fixed width, not max_w: same wrapped-text problem as the host-key
         // card below.
-        let mut card = state_card(380.)
+        let mut card = state_card()
             .child(
                 h_flex()
-                    .gap(rems_from_px(6.))
+                    .gap(rems_from_px(8.))
                     .items_start()
                     .children((!is_password_missing).then(|| {
                         Icon::new(IconName::TriangleAlert)
-                            .size(rems_from_px(14.))
-                            .mt(rems_from_px(2.))
+                            .size(rems_from_px(16.))
+                            .mt(rems_from_px(3.))
                             .flex_none()
                             .text_color(theme.danger)
                     }))
@@ -2982,7 +2975,7 @@ impl ServerSession {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(rems_from_px(13.))
+                            .text_size(rems_from_px(15.))
                             .font_semibold()
                             .text_color(theme.foreground)
                             .child(title),
@@ -3004,90 +2997,97 @@ impl ServerSession {
             )
             .child(
                 div()
-                    .text_size(rems_from_px(12.))
-                    .text_color(flint_theme::muted_gray())
+                    .text_size(rems_from_px(13.))
+                    .text_color(theme.foreground)
                     .child(explanation.unwrap_or_else(|| capitalize_first(&tr_error(&message)))),
             )
             .children(original);
 
         if let Some(input) = password_input {
             card = card.child(controls::text_field(input)).child(
-                h_flex()
-                    .gap_2()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        Checkbox::new("connect-failure-save-password")
-                            .checked(self.is_saving_password)
-                            .label(tr("Save this password"))
-                            .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                this.is_saving_password = *checked;
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        Button::new("connect-failure-password")
-                            .small()
-                            .h(controls::button_height())
-                            .primary()
-                            .child(tr("Connect"))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.submit_password(cx);
-                            })),
-                    ),
+                Checkbox::new("connect-failure-save-password")
+                    .checked(self.is_saving_password)
+                    .label(tr("Save this password"))
+                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                        this.is_saving_password = *checked;
+                        cx.notify();
+                    })),
             );
         }
 
-        let mut actions = h_flex()
-            .gap_2()
-            .flex_wrap()
-            .justify_end()
-            .child(
-                Button::new("connect-failure-close")
-                    .small()
-                    .h(controls::button_height())
-                    .ghost()
-                    .child(tr("Close"))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(ServerSessionEvent::CloseRequested);
-                    })),
-            )
-            .child(
-                Button::new("connect-failure-edit")
-                    .small()
-                    .h(controls::button_height())
-                    .child(edit_label)
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(ServerSessionEvent::EditRequested {
-                            entry_id: entry_id.clone(),
-                        });
-                    })),
-            );
+        let close = controls::quiet_button("connect-failure-close", tr("Close"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ServerSessionEvent::CloseRequested)));
+        let edit = controls::quiet_button("connect-failure-edit", edit_label).on_click(
+            cx.listener(move |_, _, _, cx| {
+                cx.emit(ServerSessionEvent::EditRequested {
+                    entry_id: entry_id.clone(),
+                });
+            }),
+        );
         // With the password field up, "Connect" is the retry. A plain retry
         // would only send the rejected password again.
-        if password_input.is_none() {
-            actions = actions.child(
-                Button::new("connect-failure-retry")
-                    .small()
-                    .h(controls::button_height())
-                    .primary()
-                    .child(tr("Retry"))
-                    .on_click(cx.listener(|_, _, _, cx| {
-                        cx.emit(ServerSessionEvent::ReconnectRequested);
-                    })),
-            );
-        }
+        let retry = if password_input.is_some() {
+            controls::primary_button("connect-failure-password", tr("Connect"))
+                .on_click(cx.listener(|this, _, _, cx| this.submit_password(cx)))
+        } else {
+            controls::primary_button("connect-failure-retry", tr("Retry")).on_click(
+                cx.listener(|_, _, _, cx| cx.emit(ServerSessionEvent::ReconnectRequested)),
+            )
+        };
+        let actions = controls::dialog_footer(close, edit).child(retry);
 
         Some(
             div()
                 .size_full()
+                .p(rems_from_px(16.))
                 .flex()
                 .items_center()
                 .justify_center()
                 .child(card.child(actions))
                 .into_any_element(),
         )
+    }
+
+    fn has_prompt(&self) -> bool {
+        [Link::Session, Link::Peer]
+            .into_iter()
+            .any(|link| self.host_key_prompt(link).is_some() || self.auth_prompt(link).is_some())
+    }
+
+    /// Dims what is under a prompt, when there is something.
+    fn prompt_overlay(&self, cx: &App) -> Div {
+        modal_overlay(if self.active_terminal().is_some() {
+            cx.theme().overlay
+        } else {
+            gpui::transparent_black()
+        })
+    }
+
+    fn render_connecting(&self, cx: &Context<Self>) -> AnyElement {
+        let target = &self.conn_info;
+        let line = match (self.code_wait_note(), self.reconnecting) {
+            (Some(note), _) => note,
+            (None, Some(n)) => trf!("Reconnecting… (attempt {attempt})", attempt = n),
+            (None, None) => connecting_line(target, self.connecting_since.elapsed().as_secs()),
+        };
+        let line = h_flex()
+            .gap(rems_from_px(7.))
+            .child(Spinner::new().small().color(flint_theme::text_dim()))
+            .child(div().min_w_0().child(line));
+        let cancel = controls::quiet_button("cancel-connect", tr("Cancel"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ServerSessionEvent::CloseRequested)));
+        let icon =
+            crate::ui::host_icon::host_icon(self.os.as_deref(), false, cx.theme().background, 40.);
+        v_flex()
+            .size_full()
+            .justify_center()
+            .child(controls::placeholder(
+                icon,
+                trf!("Connecting to {name}\u{2026}", name = target.display_name()),
+                line,
+                vec![cancel.into_any_element()],
+            ))
+            .into_any_element()
     }
 
     /// Modal overlay for a pending host-key decision. First contact gets a
@@ -3137,23 +3137,20 @@ impl ServerSession {
                     )
             };
 
-        // Fixed width, not max_w: with max_w the wrapped description text
-        // under-reports the card's height and the footer buttons render
-        // outside the painted box (same convention as the app's dialogs).
-        let mut card = state_card(480.).when(mismatch, |card| card.border_color(theme.danger));
+        let mut card = state_card().when(mismatch, |card| card.border_color(theme.danger));
 
         if mismatch {
             card = card
                 .child(
                     div()
                         .text_color(theme.danger)
-                        .text_size(rems_from_px(13.))
+                        .text_size(rems_from_px(15.))
                         .font_semibold()
                         .child(trf!("Host key for {host} changed", host = host)),
                 )
                 .child(
                     div()
-                        .text_size(rems_from_px(12.))
+                        .text_size(rems_from_px(13.))
                         .text_color(theme.foreground)
                         .child(tr(
                             "The host presented a different key than the one you trusted \
@@ -3182,44 +3179,27 @@ impl ServerSession {
                         prompt.fingerprint.clone(),
                     ),
                 ))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            Button::new("hostkey-reject")
-                                .small()
-                                .h(controls::button_height())
-                                .primary()
-                                .child(tr("Cancel connection"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.respond_host_key(link, false, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("hostkey-accept")
-                                .small()
-                                .h(controls::button_height())
-                                .danger()
-                                .child(tr("Trust new key"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.respond_host_key(link, true, cx);
-                                })),
-                        ),
-                );
+                .child(controls::dialog_footer(
+                    controls::quiet_button("hostkey-reject", tr("Cancel connection")).on_click(
+                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, false, cx)),
+                    ),
+                    controls::danger_action("hostkey-accept", tr("Trust new key")).on_click(
+                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, true, cx)),
+                    ),
+                ));
         } else {
             card = card
                 .child(
                     div()
-                        .text_size(rems_from_px(13.))
+                        .text_size(rems_from_px(15.))
                         .font_semibold()
                         .text_color(theme.foreground)
                         .child(trf!("Verify host key for {host}", host = host)),
                 )
                 .child(
                     div()
-                        .text_size(rems_from_px(12.))
-                        .text_color(flint_theme::muted_gray())
+                        .text_size(rems_from_px(13.))
+                        .text_color(theme.foreground)
                         .child(tr(
                             "First connection to this host. Compare this fingerprint \
                              with the one the host reports before you trust it.",
@@ -3241,30 +3221,14 @@ impl ServerSession {
                     flint_theme::muted_gray(),
                     copy_button("hostkey-copy-command", tr("Copy command"), command),
                 ))
-                .child(
-                    h_flex()
-                        .gap_2()
-                        .justify_end()
-                        .child(
-                            Button::new("hostkey-reject")
-                                .small()
-                                .h(controls::button_height())
-                                .ghost()
-                                .child(tr("Cancel"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.respond_host_key(link, false, cx);
-                                })),
-                        )
-                        .child(
-                            Button::new("hostkey-accept")
-                                .small()
-                                .h(controls::button_height())
-                                .child(tr("Trust and connect"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.respond_host_key(link, true, cx);
-                                })),
-                        ),
-                );
+                .child(controls::dialog_footer(
+                    controls::quiet_button("hostkey-reject", tr("Cancel")).on_click(
+                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, false, cx)),
+                    ),
+                    controls::primary_button("hostkey-accept", tr("Trust and connect")).on_click(
+                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, true, cx)),
+                    ),
+                ));
         }
 
         let card = card.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
@@ -3277,7 +3241,7 @@ impl ServerSession {
             Some(focus) => card.focus_trap("hostkey-card", focus).into_any_element(),
             None => card.into_any_element(),
         };
-        Some(modal_overlay(theme.overlay).child(card).into_any_element())
+        Some(self.prompt_overlay(cx).child(card).into_any_element())
     }
 
     /// Modal overlay for a keyboard-interactive challenge (2FA codes, PAM
@@ -3307,20 +3271,18 @@ impl ServerSession {
             prompt.instructions.trim().to_string()
         };
 
-        // Fixed width, not max_w: same wrapped-text problem as the host-key
-        // card above.
-        let mut card = state_card(380.)
+        let mut card = state_card()
             .child(
                 div()
-                    .text_size(rems_from_px(13.))
+                    .text_size(rems_from_px(15.))
                     .font_semibold()
                     .text_color(theme.foreground)
                     .child(title),
             )
             .child(
                 div()
-                    .text_size(rems_from_px(12.))
-                    .text_color(flint_theme::muted_gray())
+                    .text_size(rems_from_px(13.))
+                    .text_color(theme.foreground)
                     .child(subtitle),
             );
 
@@ -3359,32 +3321,16 @@ impl ServerSession {
             card = card.child(row);
         }
 
-        card = card.child(
-            h_flex()
-                .gap_2()
-                .justify_end()
-                .child(
-                    Button::new("auth-prompt-cancel")
-                        .small()
-                        .h(controls::button_height())
-                        .ghost()
-                        .child(tr("Cancel"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.respond_auth_prompt(link, false, cx);
-                        })),
-                )
-                .child(
-                    Button::new("auth-prompt-submit")
-                        .small()
-                        .h(controls::button_height())
-                        .child(tr("Continue"))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.respond_auth_prompt(link, true, cx);
-                        })),
-                ),
-        );
+        card = card.child(controls::dialog_footer(
+            controls::quiet_button("auth-prompt-cancel", tr("Cancel")).on_click(
+                cx.listener(move |this, _, _, cx| this.respond_auth_prompt(link, false, cx)),
+            ),
+            controls::primary_button("auth-prompt-submit", tr("Continue")).on_click(
+                cx.listener(move |this, _, _, cx| this.respond_auth_prompt(link, true, cx)),
+            ),
+        ));
 
-        Some(modal_overlay(theme.overlay).child(card).into_any_element())
+        Some(self.prompt_overlay(cx).child(card).into_any_element())
     }
 }
 
@@ -3403,6 +3349,7 @@ fn modal_overlay(color: gpui::Hsla) -> Div {
     div()
         .absolute()
         .inset_0()
+        .p(rems_from_px(16.))
         .bg(color)
         .flex()
         .items_center()
@@ -3411,17 +3358,18 @@ fn modal_overlay(color: gpui::Hsla) -> Div {
         .on_mouse_down(MouseButton::Right, |_, _, _| {})
 }
 
-/// The flat card of a connection state or a prompt over the session.
-fn state_card(width: f32) -> Div {
+/// The flat card of a connection state or a prompt over the session, as wide as a dialog
+/// where the pane has the room.
+fn state_card() -> Div {
     v_flex()
-        .px(rems_from_px(12.))
-        .py(rems_from_px(10.))
-        .w(rems_from_px(width))
+        .p(rems_from_px(16.))
+        .w_full()
+        .max_w(rems_from_px(480.))
         .bg(flint_theme::pop_surface())
-        .rounded(rems_from_px(flint_theme::control_radius()))
+        .rounded(rems_from_px(flint_theme::dialog_radius()))
         .border(rems_from_px(flint_theme::border_width()))
         .border_color(flint_theme::float_border())
-        .gap(rems_from_px(8.))
+        .gap(rems_from_px(10.))
 }
 
 /// Put a new password on one hop of the route. Returns false when the hop is
@@ -3569,10 +3517,7 @@ impl ServerSession {
             .text_color(muted)
             .map(|el| match &self.sftp_error {
                 Some(message) => el.child(message.clone()).child(
-                    Button::new("sftp-retry")
-                        .small()
-                        .h(controls::button_height())
-                        .child(tr("Try again"))
+                    controls::quiet_button("sftp-retry", tr("Try again"))
                         .on_click(cx.listener(|this, _, _, cx| this.retry_sftp(cx))),
                 ),
                 None => el
@@ -3678,10 +3623,6 @@ impl Render for ServerSession {
             };
             let split = v_flex()
                 .size_full()
-                .child(on_list_fill(
-                    self.render_session_header(cx),
-                    is_beside_sidebar,
-                ))
                 .child(
                     h_flex()
                         .relative()
@@ -3733,25 +3674,25 @@ impl Render for ServerSession {
                     .child(split)
                     .child(
                         modal_overlay(theme.overlay).child(
-                            state_card(380.)
+                            state_card()
                                 .child(
                                     div()
                                         .text_color(theme.danger)
-                                        .text_size(rems_from_px(13.))
+                                        .text_size(rems_from_px(15.))
                                         .font_semibold()
                                         .child(trf!("Connection to {name} lost", name = host)),
                                 )
                                 .child(
                                     div()
-                                        .text_size(rems_from_px(12.))
-                                        .text_color(flint_theme::muted_gray())
+                                        .text_size(rems_from_px(13.))
+                                        .text_color(theme.foreground)
                                         .child(reason),
                                 )
                                 .children(original)
                                 .when(preserved_count > 0, |el| {
                                     el.child(
                                         div()
-                                            .text_size(rems_from_px(12.))
+                                            .text_size(rems_from_px(13.))
                                             .text_color(theme.warning)
                                             .child(preserved_files_note(
                                                 preserved_count,
@@ -3759,74 +3700,34 @@ impl Render for ServerSession {
                                             )),
                                     )
                                 })
-                                .child(
-                                    h_flex()
-                                        .justify_end()
-                                        .gap_2()
-                                        .child(
-                                            Button::new("close-disconnect")
-                                                .small()
-                                                .h(controls::button_height())
-                                                .ghost()
-                                                .child(tr("Close"))
-                                                .on_click(cx.listener(|_, _, _, cx| {
-                                                    cx.emit(ServerSessionEvent::CloseRequested);
-                                                })),
-                                        )
-                                        .child(
-                                            Button::new("reconnect-disconnect")
-                                                .small()
-                                                .h(controls::button_height())
-                                                .child(tr("Reconnect"))
-                                                .on_click(cx.listener(|_, _, _, cx| {
-                                                    cx.emit(ServerSessionEvent::ReconnectRequested);
-                                                })),
-                                        ),
-                                ),
+                                .child(controls::dialog_footer(
+                                    controls::quiet_button("close-disconnect", tr("Close"))
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            cx.emit(ServerSessionEvent::CloseRequested);
+                                        })),
+                                    controls::primary_button(
+                                        "reconnect-disconnect",
+                                        tr("Reconnect"),
+                                    )
+                                    .on_click(cx.listener(
+                                        |_, _, _, cx| {
+                                            cx.emit(ServerSessionEvent::ReconnectRequested);
+                                        },
+                                    )),
+                                )),
                         ),
                     )
                     .into_any_element()
             } else {
                 split.into_any_element()
             }
+        } else if self.has_prompt() {
+            // The prompt stands alone, not over "Connecting".
+            div().into_any_element()
         } else if let Some(card) = failure_card {
             card
         } else {
-            v_flex()
-                .size_full()
-                .gap(rems_from_px(8.))
-                .items_center()
-                .justify_center()
-                .child(Spinner::new().large())
-                .child(
-                    div()
-                        .max_w_full()
-                        .px(rems_from_px(16.))
-                        .text_center()
-                        .text_size(rems_from_px(12.))
-                        .text_color(flint_theme::muted_gray())
-                        .child(match (self.code_wait_note(), self.reconnecting) {
-                            (Some(note), _) => note,
-                            (None, Some(n)) => {
-                                trf!("Reconnecting… (attempt {attempt})", attempt = n)
-                            }
-                            (None, None) => connecting_text(
-                                &self.conn_info,
-                                self.connecting_since.elapsed().as_secs(),
-                            ),
-                        }),
-                )
-                .child(
-                    Button::new("cancel-connect")
-                        .small()
-                        .h(controls::button_height())
-                        .ghost()
-                        .child(tr("Cancel"))
-                        .on_click(cx.listener(|_, _, _, cx| {
-                            cx.emit(ServerSessionEvent::CloseRequested);
-                        })),
-                )
-                .into_any_element()
+            self.render_connecting(cx)
         };
 
         div()
@@ -4077,7 +3978,7 @@ mod tests {
     }
 
     #[test]
-    fn connecting_names_the_host_and_its_address_once() {
+    fn connecting_tells_the_address_and_the_seconds() {
         let target = |name: &str, host: &str, port| Connection {
             id: String::new(),
             name: name.into(),
@@ -4086,14 +3987,8 @@ mod tests {
             username: "root".into(),
         };
         let web = target("web-1", "10.0.1.11", 22);
-        assert_eq!(
-            connecting_text(&web, 6),
-            "Connecting to web-1 (10.0.1.11), 6 s"
-        );
-        assert_eq!(
-            connecting_text(&target("", "::1", 2222), 0),
-            "Connecting to [::1]:2222\u{2026}"
-        );
+        assert_eq!(connecting_line(&web, 6), "10.0.1.11 \u{b7} 6 s");
+        assert_eq!(connecting_line(&target("", "::1", 2222), 0), "[::1]:2222");
     }
 
     #[test]

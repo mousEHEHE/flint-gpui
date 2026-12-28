@@ -53,6 +53,7 @@ impl SettingsView {
         };
         let path = div()
             .max_w(rems_from_px(360.))
+            .text_right()
             .overflow_hidden()
             .whitespace_nowrap()
             .text_ellipsis_middle()

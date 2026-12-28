@@ -214,10 +214,10 @@ impl Render for PhraseView {
         });
 
         // No way back: the vault is already on disk.
-        let footer =
-            (!is_rotation).then(|| lock_screen::setup_footer(lock_screen::PHRASE_STEP, None));
+        let step = lock_screen::PHRASE_STEP;
+        let footer = (!is_rotation).then(|| lock_screen::setup_footer(step, None, window, cx));
 
-        lock_screen::screen(
+        let content =
             v_flex()
                 .w(rems_from_px(480.))
                 .gap_3()
@@ -253,11 +253,13 @@ impl Render for PhraseView {
                     lock_screen::primary_button("confirm-phrase")
                         .child(tr("I have saved this phrase"))
                         .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
-                ),
-            footer,
-            window,
-        )
-        .into_any_element()
+                );
+        let content = if is_rotation {
+            content
+        } else {
+            lock_screen::turn(step, window, cx).moved(content, false, window)
+        };
+        lock_screen::screen(content, footer, window).into_any_element()
     }
 }
 

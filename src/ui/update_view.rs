@@ -113,10 +113,7 @@ impl UpdateView {
                             .update(cx, |service, cx| service.cancel_download(cx));
                     }),
                 // The download goes on; the title bar keeps showing it.
-                Button::new("update-hide")
-                    .small()
-                    .h(crate::ui::controls::button_height())
-                    .child(tr("Hide"))
+                crate::ui::controls::quiet_button("update-hide", tr("Hide"))
                     .on_click(cx.listener(|_, _, _, cx| cx.emit(UpdateViewEvent::Closed))),
             ],
             Download::Installing => Vec::new(),

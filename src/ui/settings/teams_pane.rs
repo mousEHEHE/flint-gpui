@@ -5,12 +5,14 @@ use std::collections::BTreeSet;
 
 use gpui::prelude::*;
 use gpui::{
-    div, AnyElement, App, ClipboardItem, Context, Div, Entity, EntityId, SharedString, Window,
+    div, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, Entity, EntityId, SharedString,
+    Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{InputEvent, InputState},
+    spinner::Spinner,
     v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _,
 };
 use secrecy::SecretString;
@@ -20,14 +22,17 @@ use crate::account::team::Roster;
 use crate::core_errors::tr_error;
 use crate::i18n::{tr, tr_known};
 use crate::ui::confirm_dialog::{self, Question};
+use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::controls::{self, block, group, TabStop as _, TrPlaceholder as _};
 use crate::ui::rems_from_px;
+use crate::ui::server_session::capitalize_first;
 use crate::ui::sync_service::{SyncService, TeamAction};
 use crate::ui::VaultState;
 use crate::{key, trf, trn};
 
 use super::ago;
 use super::common::findable;
+use super::SettingsSection;
 
 /// Signed out, the pane only points at Sync; the settings view switches there.
 pub struct OpenSync;
@@ -65,6 +70,8 @@ pub struct TeamsPane {
     is_refreshing: bool,
     /// The empty field the last action needed, and what to type there.
     missing: Option<(EntityId, &'static str)>,
+    /// The menu of a member or a vault that is open.
+    open_menu: controls::OpenDropdown,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -228,6 +235,11 @@ fn member_name(login: Option<&String>) -> String {
     }
 }
 
+/// Names the running action, so that its row shows the spinner.
+fn member_action_id(what: &str, team_id: Uuid, user_id: Uuid) -> SharedString {
+    format!("{what}-{team_id}-{user_id}").into()
+}
+
 /// The title and text of the question before a removal. Those who left go
 /// together, so `count` may be more than the row that was clicked.
 fn removal_question(login: &str, team: &str, has_left: bool, count: usize) -> (String, String) {
@@ -372,6 +384,7 @@ impl TeamsPane {
             failed_delete: None,
             is_refreshing: false,
             missing: None,
+            open_menu: Default::default(),
         }
     }
 
@@ -576,6 +589,7 @@ impl TeamsPane {
     /// Open one panel and close whatever else was open, with its fields.
     fn open_panel(&mut self, open: Option<Open>, window: &mut Window, cx: &mut Context<Self>) {
         self.open = open;
+        self.open_menu = Default::default();
         self.confirming = None;
         self.failed_delete = None;
         self.missing = None;
@@ -743,18 +757,17 @@ impl TeamsPane {
             .into_any_element()
     }
 
-    /// Who sees it, rename and delete: a manager's buttons on a vault row.
+    /// Who sees it, and a menu with rename and delete: for managers only.
     fn vault_manager_actions(
         &self,
         team: &TeamRow,
         vault: &VaultRow,
         cx: &mut Context<Self>,
-    ) -> Vec<Button> {
+    ) -> Vec<AnyElement> {
         let (team_id, vault_id) = (team.id, vault.id);
         let is_busy = self.is_busy(cx);
         let access_id = SharedString::from(format!("vault-access-{vault_id}"));
         let rename_id = SharedString::from(format!("vault-rename-{vault_id}"));
-        let delete_id = SharedString::from(format!("vault-delete-{vault_id}"));
         let ticked: BTreeSet<Uuid> = vault.holders.iter().copied().collect();
         let name = vault.name.clone();
         let mut actions = vec![
@@ -764,35 +777,41 @@ impl TeamsPane {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_panel(Some(Open::Access { team_id, vault_id }), window, cx);
                     this.access_draft = ticked.clone();
-                })),
-            icon_button(
-                rename_id.clone(),
-                Icon::empty().path("icons/pen-line.svg"),
-                tr("Rename"),
-            )
-            .loading(self.is_spinning(&rename_id, cx))
-            .disabled(is_busy)
-            .on_click(cx.listener(move |this, _, window, cx| {
+                }))
+                .into_any_element(),
+        ];
+        let mut items = vec![ContextMenuItem::new(
+            "vault-rename",
+            tr("Rename"),
+            cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_menu = Default::default();
                 this.open_panel(Some(Open::Rename { team_id, vault_id }), window, cx);
                 this.vault_name
                     .update(cx, |state, cx| state.set_value(name.clone(), window, cx));
-            })),
-        ];
+            }),
+        )];
         // The first vault stays: it is the one new members get.
         if team
             .vaults
             .first()
             .is_some_and(|first| first.id != vault_id)
         {
-            actions.push(
-                icon_button(delete_id, trash_icon(), tr("Delete"))
-                    .text_color(cx.theme().danger)
-                    .disabled(is_busy)
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.open_panel(Some(Open::Delete { team_id, vault_id }), window, cx);
-                    })),
-            );
+            let delete = cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_menu = Default::default();
+                this.open_panel(Some(Open::Delete { team_id, vault_id }), window, cx);
+            });
+            items.push(ContextMenuItem::new("vault-delete", tr("Delete"), delete).danger());
         }
+        let id = SharedString::from(format!("vault-menu-{vault_id}"));
+        let more = icon_button(
+            SharedString::from(format!("{id}-trigger")),
+            Icon::empty().path("icons/ellipsis.svg"),
+            tr("More"),
+        )
+        .loading(self.is_spinning(&rename_id, cx))
+        .disabled(is_busy)
+        .on_click(self.menu_toggle(&id, cx));
+        actions.push(self.popover(id, more, items, cx));
         actions
     }
 
@@ -961,7 +980,7 @@ impl TeamsPane {
             .clone()
             .filter(|_| self.failed_delete == Some(vault_id))
             .map(|text| controls::status_line(text, cx.theme().danger));
-        let delete = danger_text_button(delete_id.clone(), tr("Delete vault"), cx)
+        let delete = controls::danger_action(delete_id.clone(), tr("Delete vault"))
             .icon(trash_icon())
             .loading(self.is_spinning(&delete_id, cx))
             .disabled(is_busy)
@@ -1042,18 +1061,15 @@ fn matches_filter(row: &HostRow, filter: &str) -> bool {
 impl TeamsPane {
     /// Signed out, the pane only points at Sync.
     fn render_signed_out(&self, cx: &mut Context<Self>) -> Div {
-        v_flex()
-            .mt(rems_from_px(18.))
-            .gap(rems_from_px(12.))
-            .child(form_text(tr(
-                "Share hosts with your team by invite link. You need to sign in first.",
-            )))
-            .child(
-                h_flex().child(
-                    controls::primary_button("teams-open-sync", tr("Go to Sync"))
-                        .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSync))),
-                ),
-            )
+        let open_sync = controls::primary_button("teams-open-sync", tr("Go to Sync"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(OpenSync)));
+        let empty = controls::empty_state(
+            SettingsSection::Teams.icon(),
+            tr("Share hosts with your team"),
+            tr("Invite people by link. You need to sign in first."),
+            vec![open_sync.into_any_element()],
+        );
+        group("", vec![empty.into_any_element()])
     }
 
     /// The sync note and Refresh, at the end of the page title's line.
@@ -1080,10 +1096,10 @@ impl TeamsPane {
                 cx.notify();
             }));
         // The settings view draws the title; this row is pulled up onto its line.
-        // `controls::page` has already moved it half of the way.
+        // `controls::page` has already moved it a part of the way.
         h_flex()
             .min_h(rems_from_px(28.))
-            .mt(rems_from_px(-14.))
+            .mt(rems_from_px(-20.))
             .pl(rems_from_px(96.))
             .gap(rems_from_px(10.))
             .items_center()
@@ -1154,11 +1170,9 @@ impl TeamsPane {
         rows.extend(self.vaults_section(team, cx));
         rows.push(self.team_actions(team, cx));
 
-        controls::group("", Vec::new())
-            .child(controls::group_heading(team.name.clone()).child(
-                form_text(role_name(role).to_string()).font_weight(gpui::FontWeight::NORMAL),
-            ))
-            .children(controls::with_hairlines(rows))
+        let heading = controls::group_heading(team.name.clone())
+            .child(form_text(role_name(role).to_string()).font_weight(gpui::FontWeight::NORMAL));
+        controls::headed_group(Some(heading), rows)
     }
 
     /// A member's row, and under it the hand-over question when it is asked.
@@ -1169,92 +1183,166 @@ impl TeamsPane {
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let team_id = team.id;
-        let is_busy = self.is_busy(cx);
         let is_me = user_id == team.me;
         let is_owner_row = member_role == "owner";
         let is_handing_over = self.handing_over == Some((team_id, user_id));
-        let mut row = list_row()
-            .child(line_text(login.clone()))
-            .child(form_text(role_name(&member_role).to_string()))
-            .when(is_me, |el| el.child(form_text(tr("you"))))
-            .child(div().flex_1());
-
+        let mut items = Vec::new();
         // Roles and ownership are the owner's to give.
         if team.is_owner && !is_me && !is_handing_over {
-            let (role_label, role) = if member_role == "admin" {
-                (tr("Make member"), "member")
-            } else {
-                (tr("Make admin"), "admin")
-            };
-            let role_id = SharedString::from(format!("role-{team_id}-{user_id}"));
-            row = row
-                .child(
-                    controls::quiet_button(role_id.clone(), role_label)
-                        .loading(self.is_spinning(&role_id, cx))
-                        .disabled(is_busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let action = TeamAction::SetRole {
-                                team_id,
-                                user_id,
-                                role,
-                            };
-                            this.run(role_id.clone(), action, None, cx);
-                        })),
-                )
-                .child(
-                    controls::quiet_button(
-                        SharedString::from(format!("owner-{team_id}-{user_id}")),
-                        tr("Make owner…"),
-                    )
-                    .disabled(is_busy)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.handing_over = Some((team_id, user_id));
-                        cx.notify();
-                    })),
-                );
+            items.extend(self.role_items(team_id, user_id, &member_role, cx));
         }
         if team.is_manager && !is_me && !is_owner_row {
-            let id = SharedString::from(format!("remove-{team_id}-{user_id}"));
-            // The server refuses a roster that keeps anyone who left, so they go together.
-            let has_left = team.left.contains(&user_id);
-            let user_ids = if has_left {
-                team.left.clone()
-            } else {
-                vec![user_id]
-            };
-            let (title, message) = removal_question(&login, &team.name, has_left, user_ids.len());
-            row = row.child(
-                icon_button(id.clone(), trash_icon(), tr("Remove"))
-                    .text_color(cx.theme().danger)
-                    .loading(self.is_spinning(&id, cx))
-                    .disabled(is_busy)
-                    .on_click(cx.listener(move |_, _, window, cx| {
-                        let question = Question {
-                            title: title.clone().into(),
-                            message: message.clone().into(),
-                            preview: None,
-                            confirm_label: tr("Remove").into(),
-                            is_danger: true,
-                        };
-                        let (id, user_ids) = (id.clone(), user_ids.clone());
-                        let this = cx.weak_entity();
-                        confirm_dialog::ask(question, window, cx, move |_, cx| {
-                            let action = TeamAction::Remove {
-                                team_id,
-                                user_ids: user_ids.clone(),
-                            };
-                            this.update(cx, |this, cx| this.run(id.clone(), action, None, cx))
-                                .ok();
-                        });
-                    })),
-            );
+            if !items.is_empty() {
+                items.push(ContextMenuItem::separator("member-line"));
+            }
+            items.push(self.remove_item(team, user_id, &login, cx));
         }
+        let row = list_row()
+            .child(line_text(login))
+            .when(is_me, |el| el.child(form_text(tr("you"))))
+            .child(div().flex_1())
+            .child(self.role_control(team_id, user_id, &member_role, items, cx));
 
         let mut rows = vec![row.into_any_element()];
         if team.is_owner && !is_me && is_handing_over {
             rows.push(self.hand_over_form(team_id, user_id, cx));
         }
         rows
+    }
+
+    /// The member's role, and behind it what this account may do with the member.
+    fn role_control(
+        &self,
+        team_id: Uuid,
+        user_id: Uuid,
+        role: &str,
+        items: Vec<ContextMenuItem>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_running = ["role", "handover", "remove"]
+            .iter()
+            .any(|what| self.is_spinning(&member_action_id(what, team_id, user_id), cx));
+        if is_running {
+            return Spinner::new().small().into_any_element();
+        }
+        let label = capitalize_first(role_name(role));
+        if items.is_empty() || self.is_busy(cx) {
+            return line_text(label)
+                .text_color(crate::theme::muted_gray())
+                .into_any_element();
+        }
+        let id = member_action_id("menu", team_id, user_id);
+        let trigger =
+            controls::dropdown_trigger(SharedString::from(format!("{id}-trigger")), label)
+                .on_click(self.menu_toggle(&id, cx));
+        self.popover(id, trigger, items, cx)
+    }
+
+    fn role_items(
+        &self,
+        team_id: Uuid,
+        user_id: Uuid,
+        role: &str,
+        cx: &mut Context<Self>,
+    ) -> [ContextMenuItem; 2] {
+        let (label, role) = if role == "admin" {
+            (tr("Make member"), "member")
+        } else {
+            (tr("Make admin"), "admin")
+        };
+        let set_role = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_menu = Default::default();
+            let action = TeamAction::SetRole {
+                team_id,
+                user_id,
+                role,
+            };
+            this.run(member_action_id("role", team_id, user_id), action, None, cx);
+        });
+        let hand_over = cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.open_menu = Default::default();
+            this.handing_over = Some((team_id, user_id));
+            cx.notify();
+        });
+        [
+            ContextMenuItem::new("member-role", label, set_role),
+            ContextMenuItem::new("member-owner", tr("Make owner…"), hand_over),
+        ]
+    }
+
+    fn remove_item(
+        &self,
+        team: &TeamRow,
+        user_id: Uuid,
+        login: &str,
+        cx: &mut Context<Self>,
+    ) -> ContextMenuItem {
+        let team_id = team.id;
+        // The server refuses a roster that keeps anyone who left, so they go together.
+        let has_left = team.left.contains(&user_id);
+        let user_ids = if has_left {
+            team.left.clone()
+        } else {
+            vec![user_id]
+        };
+        let (title, message) = removal_question(login, &team.name, has_left, user_ids.len());
+        let ask = cx.listener(move |this, _: &ClickEvent, window, cx| {
+            this.open_menu = Default::default();
+            cx.notify();
+            let question = Question {
+                title: title.clone().into(),
+                message: message.clone().into(),
+                preview: None,
+                confirm_label: tr("Remove").into(),
+                is_danger: true,
+            };
+            let user_ids = user_ids.clone();
+            let this = cx.weak_entity();
+            confirm_dialog::ask(question, window, cx, move |_, cx| {
+                let action = TeamAction::Remove {
+                    team_id,
+                    user_ids: user_ids.clone(),
+                };
+                let id = member_action_id("remove", team_id, user_id);
+                this.update(cx, |this, cx| this.run(id, action, None, cx))
+                    .ok();
+            });
+        });
+        ContextMenuItem::new("member-remove", tr("Remove"), ask).danger()
+    }
+
+    fn menu_toggle(
+        &self,
+        id: &SharedString,
+        cx: &mut Context<Self>,
+    ) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static + use<> {
+        let (id, is_open) = (id.clone(), self.open_menu.is_open(id));
+        let this = cx.weak_entity();
+        move |_, _, cx| {
+            this.update(cx, |this, cx| {
+                this.open_menu.set_open(id.clone(), !is_open);
+                cx.notify();
+            })
+            .ok();
+        }
+    }
+
+    fn popover(
+        &self,
+        id: SharedString,
+        trigger: impl IntoElement,
+        items: Vec<ContextMenuItem>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let is_open = self.open_menu.is_open(&id);
+        PopoverMenu::new(gpui::ElementId::Name(id.clone()), is_open, trigger)
+            .anchor(gpui::Anchor::TopRight)
+            .items(items)
+            .on_dismiss(cx.listener(move |this, _: &(), _, cx| {
+                this.open_menu.set_open(id.clone(), false);
+                cx.notify();
+            }))
+            .into_any_element()
     }
 
     fn hand_over_form(&self, team_id: Uuid, user_id: Uuid, cx: &mut Context<Self>) -> AnyElement {
@@ -1267,7 +1355,7 @@ impl TeamsPane {
             this.handing_over = None;
             cx.notify();
         }));
-        let hand_over = danger_text_button(id.clone(), tr("Hand over"), cx)
+        let hand_over = controls::danger_action(id.clone(), tr("Hand over"))
             .loading(self.is_spinning(&id, cx))
             .disabled(self.is_busy(cx))
             .on_click(cx.listener(move |this, _, _, cx| {
@@ -1467,7 +1555,7 @@ impl TeamsPane {
                 .update(cx, |state, cx| state.set_value("", window, cx));
             cx.notify();
         }));
-        let confirm = danger_text_button(leave_id, leave_label, cx)
+        let confirm = controls::danger_action(leave_id, leave_label)
             .icon(trash_icon())
             .on_click(cx.listener(|this, _, window, cx| {
                 this.confirm(window, cx);

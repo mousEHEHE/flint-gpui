@@ -21,6 +21,7 @@ use super::common::{back_button, field_label, fmt_relative, list_title};
 use super::common::{findable, wide_row};
 use super::trash_pane::KEPT_NOTE;
 use super::view::{SettingsMode, SettingsView, SettingsViewEvent};
+use super::SettingsSection;
 use crate::ui::controls::{self, group, page_title, row, TabStop as _};
 #[cfg(unix)]
 use crate::{preferences::Preferences, ssh_agents, ui::controls::Choice};
@@ -289,39 +290,47 @@ impl SettingsView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let head = controls::title_row(list_title(tr("SSH keys"), all_keys.len()))
-            .child(controls::filter_field(&self.key_search, window, cx))
-            .child(
-                controls::quiet_button("generate-key-btn", tr("Generate"))
-                    .tooltip(tr("Make a new ed25519 key in the vault"))
-                    .on_click(cx.listener(|this, _, _, cx| this.generate_key(cx))),
-            )
-            .child(
-                controls::primary_button("add-key-btn", tr("Add key"))
-                    .icon(IconName::Plus)
-                    .on_click(cx.listener(|this, _, window, cx| this.enter_add_key(window, cx))),
-            );
+        let title = controls::title_row(list_title(tr("SSH keys"), all_keys.len()));
+        let generate = controls::quiet_button("generate-key-btn", tr("Generate"))
+            .tooltip(tr("Make a new ed25519 key in the vault"))
+            .on_click(cx.listener(|this, _, _, cx| this.generate_key(cx)));
+        let add = controls::primary_button("add-key-btn", tr("Add key"))
+            .icon(IconName::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.enter_add_key(window, cx)));
 
-        let rows: gpui::AnyElement = if filtered.is_empty() {
-            let msg = if all_keys.is_empty() {
-                tr("No keys yet")
-            } else {
-                tr("No keys match the filter")
-            };
-            group("", vec![controls::list_empty(msg).into_any_element()]).into_any_element()
+        let (head, rows) = if all_keys.is_empty() {
+            let empty = controls::empty_state(
+                SettingsSection::Keys.icon(),
+                tr("No keys yet"),
+                tr("The private key stays encrypted in the vault."),
+                vec![add.into_any_element(), generate.into_any_element()],
+            );
+            (title, group("", vec![empty.into_any_element()]))
         } else {
-            let rows = filtered
-                .iter()
-                .enumerate()
-                .map(|(ix, key)| self.render_key_row(ix, key, cx).into_any_element())
-                .collect();
-            group("", rows).into_any_element()
+            let head = title
+                .child(controls::filter_field(&self.key_search, window, cx))
+                .child(generate)
+                .child(add);
+            (head, self.render_key_rows(filtered, cx))
         };
 
         let rows = v_flex().children(self.key_error_line(cx)).child(rows);
         #[cfg(unix)]
         let rows = rows.child(self.render_ssh_agent(cx));
         controls::page("keys-page", head, rows)
+    }
+
+    fn render_key_rows(&self, filtered: &[SshKeySummary], cx: &mut Context<Self>) -> gpui::Div {
+        let rows = if filtered.is_empty() {
+            vec![controls::list_empty(tr("No keys match the filter")).into_any_element()]
+        } else {
+            filtered
+                .iter()
+                .enumerate()
+                .map(|(ix, key)| self.render_key_row(ix, key, cx).into_any_element())
+                .collect()
+        };
+        group("", rows)
     }
 
     /// Why the last change of a key was not saved.
@@ -599,7 +608,7 @@ impl SettingsView {
             ))
             .child(
                 controls::description_text(tr("The private key stays encrypted in the vault."))
-                    .mt(rems_from_px(4.)),
+                    .mt(rems_from_px(8.)),
             );
         controls::page("key-detail", head, content)
     }
@@ -733,7 +742,6 @@ impl SettingsView {
         };
 
         let fields = v_flex()
-            .max_w(rems_from_px(420.))
             .gap(rems_from_px(8.))
             .child(
                 v_flex()

@@ -1778,10 +1778,10 @@ impl Render for ServerFormView {
             .child(
                 div()
                     .flex_none()
-                    .text_size(rems_from_px(11.))
+                    .text_size(rems_from_px(12.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(crate::theme::text_dim())
-                    .child(tr("ADVANCED")),
+                    .text_color(crate::theme::muted_gray())
+                    .child(tr("Advanced")),
             )
             .child(
                 div()
@@ -1875,12 +1875,12 @@ impl ServerFormView {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let theme = cx.theme();
-        let (fill, hover, active, ink) = (
-            theme.button_primary,
-            theme.button_primary_hover,
-            theme.button_primary_active,
-            theme.button_primary_foreground,
-        );
+        let (fill, ink) = match is_valid {
+            true => (theme.button_primary, theme.button_primary_foreground),
+            // A dimmed primary cannot be read.
+            false => (crate::theme::element(), crate::theme::muted_gray()),
+        };
+        let (hover, active) = (theme.button_primary_hover, theme.button_primary_active);
         let primary_label = if is_edit {
             tr("Save")
         } else {
@@ -1914,7 +1914,7 @@ impl ServerFormView {
                         .active(move |s| s.bg(active))
                         .on_click(cx.listener(|this, _, _, cx| this.submit_primary(cx)))
                 } else {
-                    button.opacity(0.4)
+                    button
                 }
             });
         let save_only = (!is_edit).then(|| {
@@ -2287,9 +2287,8 @@ impl ServerFormView {
                 .gap_2()
                 .items_center()
                 .child(
-                    Button::new("addkey-choose-file")
-                        .child(tr("Choose file…"))
-                        .on_click(cx.listener(|_this, _, window, cx| {
+                    controls::quiet_button("addkey-choose-file", tr("Choose file…")).on_click(
+                        cx.listener(|_this, _, window, cx| {
                             cx.spawn_in(window, async move |this, cx| {
                                 let handle = rfd::AsyncFileDialog::new().pick_file().await;
                                 let Some(handle) = handle else { return };
@@ -2314,7 +2313,8 @@ impl ServerFormView {
                                 .ok();
                             })
                             .detach();
-                        })),
+                        }),
+                    ),
                 )
                 .child(
                     div()
@@ -3338,10 +3338,10 @@ fn section_label(text: &'static str, is_first: bool) -> gpui::Div {
         .h(rems_from_px(20.))
         .flex()
         .items_center()
-        .text_size(rems_from_px(11.))
+        .text_size(rems_from_px(12.))
         .font_weight(gpui::FontWeight::SEMIBOLD)
-        .text_color(crate::theme::text_dim())
-        .child(text.to_uppercase())
+        .text_color(crate::theme::muted_gray())
+        .child(text)
 }
 
 /// The filled box around a text field: a hairline, the accent once focused,
