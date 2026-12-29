@@ -740,6 +740,7 @@
   ],
   "Undo": "Вернуть",
   "Unsaved changes in an open form will be lost.": "Несохранённые изменения в открытой форме пропадут.",
+  "Up to {count} terminals in one tab": "В одной вкладке не больше {count} терминалов",
   "Update failed": "Не удалось обновить",
   "Update {version}": "Обновить до {version}",
   "Upload": "Загрузить",

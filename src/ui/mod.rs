@@ -102,6 +102,9 @@ pub fn float_chrome<E: gpui::Styled>(element: E) -> E {
         .shadow(float_shadow())
 }
 
+/// Puts the text of a toast level with its icon, which gpui-component keeps 18px from the top.
+pub const TOAST_PADDING: gpui::Pixels = gpui::px(17.);
+
 /// A size that follows the interface scale; equals `px(value)` at 100%.
 pub const fn rems_from_px(value: f32) -> gpui::Rems {
     gpui::rems(value / crate::theme::UI_REM_BASE)

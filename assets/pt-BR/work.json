@@ -722,6 +722,7 @@
   ],
   "Undo": "Desfazer",
   "Unsaved changes in an open form will be lost.": "Alterações não salvas em um formulário aberto serão perdidas.",
+  "Up to {count} terminals in one tab": "Até {count} terminais por aba",
   "Update failed": "Falha na atualização",
   "Update {version}": "Atualizar para {version}",
   "Upload": "Enviar",

@@ -245,8 +245,8 @@ const ENTRIES: &[SearchEntry] = &[
     ),
     entry(
         SidebarPanels,
-        key!("Coloured host icons"),
-        "sidebar colored distro боковая панель иконки дистрибутив",
+        key!("Colored host icons"),
+        "sidebar coloured distro боковая панель иконки дистрибутив",
     ),
     entry(
         SidebarPanels,
@@ -562,7 +562,7 @@ const ENTRIES: &[SearchEntry] = &[
     ),
     entry(
         About,
-        key!("Check for updates on start"),
+        key!("Check for updates"),
         "auto update автообновление",
     ),
     entry(

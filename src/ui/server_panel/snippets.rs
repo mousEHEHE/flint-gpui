@@ -302,6 +302,7 @@ impl ServerPanel {
             .child(
                 Textarea::new(&editor.script)
                     .h(rems_from_px(70.))
+                    .bg(theme::field())
                     .font_family(theme::mono_font()),
             )
             .child(

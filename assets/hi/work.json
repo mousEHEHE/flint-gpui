@@ -722,6 +722,7 @@
   ],
   "Undo": "पहले जैसा करें",
   "Unsaved changes in an open form will be lost.": "खुले फ़ॉर्म के बिना सहेजे बदलाव खो जाएँगे।",
+  "Up to {count} terminals in one tab": "एक टैब में ज़्यादा से ज़्यादा {count} टर्मिनल",
   "Update failed": "अपडेट विफल",
   "Update {version}": "{version} पर अपडेट करें",
   "Upload": "अपलोड करें",

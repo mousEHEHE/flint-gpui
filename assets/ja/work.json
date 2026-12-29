@@ -668,6 +668,7 @@
   "Typing into {count} terminals": "{count}個のターミナルに入力中",
   "Undo": "元に戻す",
   "Unsaved changes in an open form will be lost.": "開いているフォームの未保存の変更は失われます。",
+  "Up to {count} terminals in one tab": "1つのタブで開けるターミナルは{count}個までです",
   "Update failed": "アップデートに失敗しました",
   "Update {version}": "{version}にアップデート",
   "Upload": "アップロード",

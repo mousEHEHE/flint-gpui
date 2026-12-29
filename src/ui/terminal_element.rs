@@ -1494,7 +1494,7 @@ impl Element for TerminalElement {
             let _ = shaped.paint(pos, line_height, TextAlign::Left, None, window, cx);
         }
 
-        // Scrollbar: an overlay on the right edge, shown whenever there is
+        // Scrollbar: in the padding beside the text, shown whenever there is
         // scrollback. Hit-testing for the drag lives in TerminalView's mouse
         // handlers.
         if layout.history_size > 0 {
@@ -1505,7 +1505,9 @@ impl Element for TerminalElement {
             let width = px(6.0);
             let radius = width * 0.5; // pill ends
 
-            let track_x = bounds.origin.x + bounds.size.width - width - margin;
+            let padding = px(Preferences::terminal_padding(cx));
+            let beside = padding.min(width + margin);
+            let track_x = bounds.origin.x + bounds.size.width - width - margin + beside;
             let track_y = bounds.origin.y + margin;
             let track_h = (bounds.size.height - margin * 2.0).max(px(0.0));
 
@@ -1543,7 +1545,6 @@ impl Element for TerminalElement {
             // its left, the right margin and the view's side padding out to the
             // window edge, and the full height, so the thin bar is easy to grab.
             let grab_pad = px(4.0);
-            let padding = px(Preferences::terminal_padding(cx));
             self.view.update(cx, |view, _| {
                 view.scrollbar_geom = Some(ScrollbarGeom {
                     hit_x0: track_x - grab_pad,

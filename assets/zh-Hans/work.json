@@ -668,6 +668,7 @@
   "Typing into {count} terminals": "正在向 {count} 个终端输入",
   "Undo": "撤销",
   "Unsaved changes in an open form will be lost.": "打开的表单中未保存的更改将丢失。",
+  "Up to {count} terminals in one tab": "每个标签页最多 {count} 个终端",
   "Update failed": "更新失败",
   "Update {version}": "更新到 {version}",
   "Upload": "上传",

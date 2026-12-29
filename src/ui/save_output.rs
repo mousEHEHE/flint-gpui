@@ -1,6 +1,6 @@
 //! "Save Output…" of the terminal menu: the scrollback and the screen as a text file.
 
-use gpui::{Anchor, Context, Window};
+use gpui::{Anchor, Context, Styled as _, Window};
 use gpui_component::{notification::Notification, WindowExt as _};
 
 use crate::core_errors::tr_error;
@@ -10,6 +10,7 @@ use crate::ui::file_pane::{local_offset_secs, unix_to_ymd};
 use crate::ui::phrase_view::write_private_file;
 use crate::ui::sidebar::unix_now;
 use crate::ui::terminal_view::TerminalView;
+use crate::ui::TOAST_PADDING;
 use crate::update::is_windows_device_name;
 
 /// Four bytes each at most: the name with its date stays under the 255 bytes of a file name.
@@ -59,7 +60,7 @@ async fn save_as(
     Some(match written {
         Ok(()) => {
             tracing::info!(path = %shown, "terminal output saved");
-            Notification::success(trf!("Saved to {path}", path = shown))
+            Notification::success(trf!("Saved to {path}", path = shown)).py(TOAST_PADDING)
         }
         Err(e) => {
             tracing::error!(?e, path = %shown, "failed to save terminal output");
@@ -69,7 +70,9 @@ async fn save_as(
 }
 
 pub(crate) fn failed(message: String) -> Notification {
-    Notification::error(message).autohide(false)
+    Notification::error(message)
+        .autohide(false)
+        .py(TOAST_PADDING)
 }
 
 fn output_file_text(mut text: String) -> String {

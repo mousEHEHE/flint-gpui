@@ -1569,7 +1569,7 @@ impl Sidebar {
     }
 }
 
-/// The login, then the plan in dimmer text. The name gives way first.
+/// The login, then the plan in dimmer text if the name leaves room for it.
 /// Signed out, an invitation to sign in instead.
 fn account_name(name: SharedString, is_signed_in: bool, cx: &gpui::App) -> gpui::Div {
     if !is_signed_in {
@@ -1596,12 +1596,17 @@ fn account_name(name: SharedString, is_signed_in: bool, cx: &gpui::App) -> gpui:
     h_flex()
         .flex_1()
         .min_w_0()
-        .gap(rems_from_px(4.))
+        .gap_x(rems_from_px(4.))
+        // A plan that does not fit goes to the second line, which is cut off.
+        .flex_wrap()
+        .h(rems_from_px(17.))
+        .line_height(rems_from_px(17.))
+        .overflow_hidden()
         .text_size(rems_from_px(13.))
         .font_weight(gpui::FontWeight::MEDIUM)
         .child(
             div()
-                .min_w_0()
+                .max_w_full()
                 .truncate()
                 .text_color(cx.theme().foreground)
                 .child(name),

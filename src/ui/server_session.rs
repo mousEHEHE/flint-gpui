@@ -33,6 +33,7 @@ use crate::ui::tmux_tabs::{self, TmuxSessions, TmuxTab};
 use crate::ui::transfer_rate::TransferRate;
 use crate::ui::VaultState;
 use crate::ui::{bracket_ipv6, float_chrome, resize_edge, ResizeEdge};
+use crate::x11_forward::LocalDisplay;
 use crate::{key, trf, trn};
 use gpui::prelude::*;
 use gpui::{
@@ -167,7 +168,11 @@ impl ForwardRuntime {
 
 pub enum ServerSessionEvent {
     StatusChanged(String),
-    Progress(String),
+    /// See [`BrowserEvent::Progress`].
+    Progress {
+        text: String,
+        is_task: bool,
+    },
     /// Something the user asked for did not work. Stays on screen until dismissed.
     Failed(String),
     /// The shell is ready, on a first connect or a reconnect. `elapsed` is the
@@ -838,7 +843,11 @@ async fn drive_connection(
                             session.fail_session_transfers(CONNECTION_CLOSED, cx);
                             session.attach_sftp_when_open(sftp_open, cx);
                             session.replace_server_shells(shells, cx);
-                            session.is_terminal_focus_pending = true;
+                            if is_reconnect {
+                                session.is_terminal_focus_offered = true;
+                            } else {
+                                session.is_terminal_focus_pending = true;
+                            }
                             session.reconnecting = None;
                             session.disconnected = None;
                             session.connect_failure = None;
@@ -1016,6 +1025,8 @@ pub struct ServerSession {
     connecting_since: Instant,
     /// The keys go to the files once they are there.
     is_files_focus_pending: bool,
+    /// The panes a reconnect has replaced. If they had the keys, the new ones get them.
+    files_before_reconnect: Option<[FocusHandle; 2]>,
     /// The host key card on screen, and what had the keys before it.
     host_key_focus: Option<(FocusHandle, Option<FocusHandle>)>,
     /// When the next one-time code may be sent, while a sign-in waits for it.
@@ -1034,6 +1045,8 @@ pub struct ServerSession {
     pub(crate) tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     /// The active terminal should take the keyboard on the next render.
     pub(crate) is_terminal_focus_pending: bool,
+    /// Like the one above, but a file or a field that has the keys keeps them.
+    pub(crate) is_terminal_focus_offered: bool,
     /// The file panes are hidden and the terminal fills the tab.
     pub(crate) is_sftp_hidden: bool,
     /// The server's shell history, kept so a terminal tab opened later gets
@@ -1308,6 +1321,7 @@ impl ServerSession {
             tmux: TmuxSessions::default(),
             connecting_since: Instant::now(),
             is_files_focus_pending: false,
+            files_before_reconnect: None,
             host_key_focus: None,
             code_wait_until: None,
             connection: Some(ssh_conn),
@@ -1318,6 +1332,7 @@ impl ServerSession {
             tab_rename: None,
             tab_menu: None,
             is_terminal_focus_pending: false,
+            is_terminal_focus_offered: false,
             is_sftp_hidden: false,
             shell_history: Vec::new(),
             initial_restore,
@@ -1410,6 +1425,7 @@ impl ServerSession {
             tmux: TmuxSessions::default(),
             connecting_since: Instant::now(),
             is_files_focus_pending: false,
+            files_before_reconnect: None,
             host_key_focus: None,
             code_wait_until: None,
             connection: None,
@@ -1420,6 +1436,7 @@ impl ServerSession {
             tab_rename: None,
             tab_menu: None,
             is_terminal_focus_pending: true,
+            is_terminal_focus_offered: false,
             is_sftp_hidden: true,
             shell_history: Vec::new(),
             initial_restore: None,
@@ -1915,8 +1932,11 @@ impl ServerSession {
             BrowserEvent::StatusChanged(msg) => {
                 cx.emit(ServerSessionEvent::StatusChanged(msg.clone()));
             }
-            BrowserEvent::Progress(msg) => {
-                cx.emit(ServerSessionEvent::Progress(msg.clone()));
+            BrowserEvent::Progress { text, is_task } => {
+                cx.emit(ServerSessionEvent::Progress {
+                    text: text.clone(),
+                    is_task: *is_task,
+                });
             }
             BrowserEvent::Error(msg) => {
                 cx.emit(ServerSessionEvent::Failed(capitalize_first(&tr_error(msg))));
@@ -2048,7 +2068,8 @@ impl ServerSession {
             }
             browser.restore_kept(cx);
         });
-        self.browser = Some(browser);
+        let old = self.browser.replace(browser);
+        self.files_before_reconnect = old.map(|old| old.read(cx).pane_focus_handles(cx));
         self.restore_peer(left_server, cx);
     }
 
@@ -2164,6 +2185,17 @@ impl ServerSession {
             let mut route = route.lock().expect("route mutex");
             set_hop_old_server_options(&mut route, entry_id, is_legacy, encoding);
         }
+    }
+
+    /// Turned off, new windows are refused at once. Turned on, it waits for the next connection.
+    pub(crate) fn set_x11(&self, display: Option<LocalDisplay>, cx: &mut Context<Self>) {
+        let is_off = display.is_none();
+        self.route.lock().expect("route mutex").target.forward_x11 = display;
+        let Some(connection) = self.connection.clone().filter(|_| is_off) else {
+            return;
+        };
+        cx.spawn(async move |_, _| connection.stop_x11().await)
+            .detach();
     }
 
     /// Leave the error card and let the parked reconnect loop try again with
@@ -2838,6 +2870,10 @@ impl ServerSession {
     }
 
     fn focus_files_if_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(old) = self.files_before_reconnect.take() {
+            let had_keys = old.iter().any(|pane| pane.contains_focused(window, cx));
+            self.is_files_focus_pending |= had_keys;
+        }
         // Not hours later, when a reconnect brings them back.
         if self.sftp_error.is_some() || self.disconnected.is_some() {
             self.is_files_focus_pending = false;

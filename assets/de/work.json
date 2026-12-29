@@ -722,6 +722,7 @@
   ],
   "Undo": "Rückgängig",
   "Unsaved changes in an open form will be lost.": "Nicht gespeicherte Änderungen in einem offenen Formular gehen verloren.",
+  "Up to {count} terminals in one tab": "Höchstens {count} Terminals in einem Tab",
   "Update failed": "Update fehlgeschlagen",
   "Update {version}": "Auf {version} aktualisieren",
   "Upload": "Hochladen",

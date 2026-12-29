@@ -350,8 +350,10 @@ impl SettingsView {
             );
             (title, group("", vec![empty.into_any_element()]))
         } else {
+            let filter = controls::filter_field(&self.key_search, window, cx);
             let head = title
-                .child(controls::filter_field(&self.key_search, window, cx))
+                // Gives way where the labels of the buttons are long.
+                .child(filter.flex_1().max_w(rems_from_px(200.)))
                 .child(generate)
                 .child(add);
             (head, self.render_key_rows(filtered, cx))
@@ -841,6 +843,7 @@ impl SettingsView {
         } else {
             Textarea::new(&self.add_paste)
                 .h(rems_from_px(120.))
+                .bg(crate::theme::field())
                 .into_any_element()
         };
 

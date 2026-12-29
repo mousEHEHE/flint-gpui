@@ -82,7 +82,11 @@ const PREVIEW_MOVE_DELAY: Duration = Duration::from_millis(120);
 pub enum BrowserEvent {
     StatusChanged(String),
     /// How far a transfer is. Comes often, so it never covers a failure.
-    Progress(String),
+    /// `is_task`: the session lists this transfer itself.
+    Progress {
+        text: String,
+        is_task: bool,
+    },
     Error(String),
     ConflictDetected {
         local: PathBuf,
@@ -1437,7 +1441,7 @@ impl SftpBrowser {
                     return;
                 }
                 self.progress_shown_at = Some(std::time::Instant::now());
-                let msg = if total > 0 {
+                let text = if total > 0 {
                     let pct = ((done as f64 / total as f64) * 100.0).min(100.0) as u32;
                     format!(
                         "{name}: {pct}% ({} / {})",
@@ -1447,7 +1451,10 @@ impl SftpBrowser {
                 } else {
                     format!("{name}: {}", crate::ui::file_pane::fmt_size(done))
                 };
-                cx.emit(BrowserEvent::Progress(msg));
+                cx.emit(BrowserEvent::Progress {
+                    text,
+                    is_task: id.is_some(),
+                });
                 return;
             }
 
@@ -3994,12 +4001,12 @@ impl SftpBrowser {
         {
             return true;
         }
-        self.left_focus_handle(cx).contains_focused(window, cx)
-            || self
-                .right
-                .pane
-                .focus_handle(cx)
-                .contains_focused(window, cx)
+        let panes = self.pane_focus_handles(cx);
+        panes.iter().any(|pane| pane.contains_focused(window, cx))
+    }
+
+    pub(crate) fn pane_focus_handles(&self, cx: &App) -> [FocusHandle; 2] {
+        [self.left_focus_handle(cx), self.right.pane.focus_handle(cx)]
     }
 
     /// Keep the keys in the left half when what it shows was just replaced.

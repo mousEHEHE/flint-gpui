@@ -13,6 +13,7 @@ use crate::key;
 use crate::preferences::Preferences;
 use crate::ui::controls::{self, Choice, TrPlaceholder as _};
 use crate::ui::rems_from_px;
+use crate::ui::server_session::capitalize_first;
 
 pub(super) struct HighlightRow {
     input: Entity<InputState>,
@@ -136,7 +137,7 @@ impl SettingsView {
             )
             .children(
                 row.is_bad
-                    .then(|| controls::error_text(tr("bad pattern"), cx)),
+                    .then(|| controls::error_text(capitalize_first(tr("bad pattern")), cx)),
             )
     }
 

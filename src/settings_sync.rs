@@ -36,7 +36,7 @@ const SYNCED_SETTINGS: [(&str, &str); 31] = [
     ("is_suggestions_enabled", key!("suggestions")),
     ("host_subtitle", key!("host subtitle")),
     ("is_sidebar_compact", key!("compact rows")),
-    ("is_sidebar_icons_colored", key!("coloured host icons")),
+    ("is_sidebar_icons_colored", key!("colored host icons")),
     ("app_icon", key!("app icon")),
     ("editor_command", key!("editor")),
     ("is_editor_default_open", key!("editor")),

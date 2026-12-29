@@ -944,6 +944,9 @@ impl Render for CommandPalette {
                 let label = sections[next_section].0.clone();
                 body_rows.push(
                     div()
+                        // A full list would squeeze it.
+                        .flex_none()
+                        .when(ix > 0, |el| el.mt(rems_from_px(6.)))
                         .h(rems_from_px(28.))
                         .flex()
                         .items_end()

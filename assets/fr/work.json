@@ -722,6 +722,7 @@
   ],
   "Undo": "Annuler",
   "Unsaved changes in an open form will be lost.": "Les modifications non enregistrées d’un formulaire ouvert seront perdues.",
+  "Up to {count} terminals in one tab": "{count} terminaux au maximum par onglet",
   "Update failed": "Échec de la mise à jour",
   "Update {version}": "Mettre à jour vers {version}",
   "Upload": "Envoyer",

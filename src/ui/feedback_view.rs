@@ -24,6 +24,7 @@ const MAX_MESSAGE_CHARS: usize = 4000;
 
 pub enum FeedbackEvent {
     Closed,
+    SignInRequested,
 }
 
 enum Status {
@@ -188,12 +189,14 @@ impl Render for FeedbackView {
             .child(controls::dialog_title(tr("Write to the developer")));
 
         if self.session_token(cx).is_none() {
+            let sign_in = controls::primary_button("feedback-sign-in", tr("Sign in"))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(FeedbackEvent::SignInRequested)));
             return body
                 .child(controls::status_line(
                     tr("Messages are sent from your sync account. Sign in under Settings, Sync first."),
                     theme::muted_gray(),
                 ))
-                .child(controls::dialog_footer(div(), close(tr("Close"), cx)));
+                .child(controls::dialog_footer(close(tr("Close"), cx), sign_in));
         }
         if matches!(self.status, Status::Sent) {
             return body

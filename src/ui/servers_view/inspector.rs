@@ -113,14 +113,7 @@ impl ServersView {
             .bg(flint_theme::inspector_background())
             .child(seam_line())
             .child(header)
-            .child(
-                // Covering the list, the fields keep a readable column: 520 plus the paddings.
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .when(is_covering, |el| el.max_w(rems_from_px(560.)))
-                    .child(form),
-            )
+            .child(div().flex_1().min_h_0().child(form))
             .into_any_element()
     }
 

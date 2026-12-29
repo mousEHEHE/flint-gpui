@@ -84,7 +84,7 @@ impl ServerTools {
         let memory = format_bytes(process.memory);
         let usage = match process.cpu {
             Some(cpu) => format!("{cpu}% \u{b7} {memory}"),
-            None => memory,
+            None => format!("\u{2014} \u{b7} {memory}"),
         };
         let usage = div()
             .flex_none()

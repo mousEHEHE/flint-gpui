@@ -35,6 +35,7 @@ use crate::ui::rems_from_px;
 use crate::ui::server_panel::ServerTools;
 use crate::ui::server_session::{ServerSession, ServerSessionEvent};
 use crate::ui::session_recording;
+use crate::ui::sftp_browser::SftpBrowser;
 use crate::ui::shortcut_hints;
 use crate::ui::sidebar::unseen_dot;
 use crate::ui::sudo_prompt::SudoOffer;
@@ -100,6 +101,17 @@ fn panes_left(
         split.filter(|layout| matches!(layout, Pane::Split(_))),
         active.unwrap_or(tab.min(open.len().saturating_sub(1))),
     )
+}
+
+/// Two panes share the room along `axis`. More are laid out evenly, or each new one would be
+/// half as big as the last.
+fn with_new_pane(mut layout: Pane, active: TileId, new: TileId, axis: Axis) -> SplitPanes {
+    layout.split(active, new, axis);
+    let panes = layout.tiles();
+    if panes.len() > 2 {
+        return Pane::even(&panes);
+    }
+    Some(layout)
 }
 
 /// A terminal tab being dragged onto a pane. `session` keeps the drop to the
@@ -470,8 +482,18 @@ impl ServerSession {
             && self.terminals.len() < MAX_TERMINALS
     }
 
+    fn tell_if_full(&self, cx: &mut Context<Self>) {
+        if self.terminals.len() >= MAX_TERMINALS {
+            cx.emit(ServerSessionEvent::StatusChanged(trf!(
+                "Up to {count} terminals in one tab",
+                count = MAX_TERMINALS
+            )));
+        }
+    }
+
     /// Open one more shell on the live connection and show it.
     pub fn open_extra_terminal(&mut self, cx: &mut Context<Self>) {
+        self.tell_if_full(cx);
         self.open_terminal(None, cx);
     }
 
@@ -694,7 +716,7 @@ impl ServerSession {
             .into_any_element()
     }
 
-    /// Show the shell just added at the end: in half of the pane with the keys when a split
+    /// Show the shell just added at the end: next to the pane with the keys when a split
     /// asked for it, otherwise in that whole pane.
     fn show_new_terminal(&mut self, cx: &mut Context<Self>) {
         let new = self.terminals.len() - 1;
@@ -714,13 +736,13 @@ impl ServerSession {
             Some(size) if size.width < size.height => Axis::Vertical,
             _ => Axis::Horizontal,
         };
-        self.split
-            .get_or_insert(Pane::Leaf(active.tile_id))
-            .split(active.tile_id, new, axis);
+        let layout = self.split.take().unwrap_or(Pane::Leaf(active.tile_id));
+        self.split = with_new_pane(layout, active.tile_id, new, axis);
     }
 
     /// A shell on this computer in a new pane of the server's tab.
     pub fn open_local_beside(&mut self, cx: &mut Context<Self>) {
+        self.tell_if_full(cx);
         if self.is_split_pending || !self.can_open_terminal() {
             return;
         }
@@ -728,8 +750,9 @@ impl ServerSession {
         self.open_local_terminal(cx);
     }
 
-    /// Open a shell in half of the pane with the keys.
+    /// Open a shell next to the pane with the keys.
     pub fn split_terminal(&mut self, cx: &mut Context<Self>) {
+        self.tell_if_full(cx);
         // A held Cmd+D repeats before the first shell arrives.
         if self.is_split_pending || !self.can_open_terminal() {
             return;
@@ -1212,7 +1235,7 @@ impl ServerSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.is_terminal_focus_pending {
+        if !self.is_terminal_focus_pending && !self.is_terminal_focus_offered {
             return;
         }
         // Every tab switch asks for the focus, so this is where hidden tabs are told.
@@ -1221,10 +1244,20 @@ impl ServerSession {
         if window.has_active_dialog(cx) {
             return;
         }
-        self.is_terminal_focus_pending = false;
+        let is_asked = std::mem::take(&mut self.is_terminal_focus_pending);
+        self.is_terminal_focus_offered = false;
+        // What is typed into an open file or a field must not go to the shell.
+        if !is_asked && self.has_keys_elsewhere(window, cx) {
+            return;
+        }
         if let Some(terminal) = self.active_terminal() {
             terminal.read(cx).focus_handle(cx).focus(window, cx);
         }
+    }
+
+    fn has_keys_elsewhere(&self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let is_in_files = |browser: &Entity<SftpBrowser>| browser.read(cx).has_focus(window, cx);
+        self.browser.as_ref().is_some_and(is_in_files) || window.has_focused_input(cx)
     }
 
     /// Only once connected: until then the window's title row stays bare.
@@ -2057,6 +2090,25 @@ mod tests {
         assert_eq!((left.unwrap().tiles(), active), (vec![b, c], 2));
         // One pane left is no split.
         assert_eq!(panes_left(split, Some(b), 2, &[d, a]), (None, 1));
+    }
+
+    #[test]
+    fn every_split_leaves_panes_of_a_useful_size() {
+        let panes: [TileId; MAX_TERMINALS] = ids();
+        let two = with_new_pane(Pane::Leaf(panes[0]), panes[0], panes[1], Axis::Vertical).unwrap();
+        assert!(
+            two.rects().iter().all(|(_, area)| area.width == 1.),
+            "one above the other"
+        );
+
+        let mut layout = two;
+        for pair in panes.windows(2).skip(1) {
+            layout = with_new_pane(layout, pair[0], pair[1], Axis::Horizontal).unwrap();
+        }
+        assert_eq!(layout.tiles(), panes);
+        for (_, area) in layout.rects() {
+            assert!(area.width > 0.3 && area.height > 0.3, "{area:?}");
+        }
     }
 
     #[test]

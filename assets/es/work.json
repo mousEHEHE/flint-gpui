@@ -722,6 +722,7 @@
   ],
   "Undo": "Deshacer",
   "Unsaved changes in an open form will be lost.": "Se perderán los cambios sin guardar de los formularios abiertos.",
+  "Up to {count} terminals in one tab": "Hasta {count} terminales por pestaña",
   "Update failed": "Error al actualizar",
   "Update {version}": "Actualizar a {version}",
   "Upload": "Subir",

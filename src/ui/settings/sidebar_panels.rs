@@ -90,7 +90,7 @@ impl SettingsView {
         ));
         rows.push(switch_row(
             "sidebar-icons-colored",
-            tr("Coloured host icons"),
+            tr("Colored host icons"),
             |p| p.is_sidebar_icons_colored,
             |p, is_on| p.is_sidebar_icons_colored = is_on,
             cx,

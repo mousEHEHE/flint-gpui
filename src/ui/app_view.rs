@@ -6,8 +6,8 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, AnyElement, AnyWindowHandle, App, Context, DragMoveEvent, Entity, EntityId,
-    FocusHandle, Focusable, ModifiersChangedEvent, StyleRefinement, SystemNotification, Task,
-    WeakEntity, Window,
+    FocusHandle, Focusable, ModifiersChangedEvent, MouseMoveEvent, PlatformInput, StyleRefinement,
+    SystemNotification, Task, WeakEntity, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -68,10 +68,11 @@ use crate::ui::update_service::UpdateService;
 use crate::ui::update_view::{UpdateView, UpdateViewEvent};
 use crate::ui::whats_new_view::{WhatsNewEvent, WhatsNewView};
 use crate::ui::window_chrome;
-use crate::ui::{dialog_chrome, VaultState, DIALOG_NARROW, DIALOG_WIDE};
+use crate::ui::{dialog_chrome, VaultState, DIALOG_NARROW, DIALOG_WIDE, TOAST_PADDING};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::ui::{resize_edge, ResizeEdge};
 use crate::vault::{AuthMethod, ServerEntry, SettingsState, VaultError, VaultManager};
+use crate::x11_forward::LocalDisplay;
 use crate::{key, trf, trn};
 use flint_core::route::{self, CredentialIssue};
 use flint_core::snippet_variables::Template;
@@ -222,6 +223,7 @@ pub struct AppView {
     grid: Entity<TerminalGrid>,
     is_grid_shown: bool,
     closed_tabs: ClosedTabs,
+    had_overlay: bool,
 }
 
 impl Focusable for AppView {
@@ -537,6 +539,7 @@ impl AppView {
             active_tab: 0,
             grid,
             is_grid_shown: false,
+            had_overlay: false,
             closed_tabs: ClosedTabs::default(),
         }
     }
@@ -2613,9 +2616,13 @@ impl AppView {
                     this.set_status(msg.clone(), cx);
                     this.sync_session_states(cx);
                 }
-                ServerSessionEvent::Progress(msg) => {
-                    if !this.is_status_error {
-                        this.set_status(msg.clone(), cx);
+                ServerSessionEvent::Progress { text, is_task } => {
+                    // The tab in front has a line of its own for its transfers.
+                    let is_in_view = *is_task
+                        && this.settings_view.is_none()
+                        && this.session_on_screen() == Some(session_entity);
+                    if !this.is_status_error && !is_in_view {
+                        this.set_status(text.clone(), cx);
                     }
                 }
                 ServerSessionEvent::Failed(msg) => {
@@ -3020,6 +3027,7 @@ impl AppView {
         // Away from the header's buttons and from the tasks popover, which open at the top.
         let toast = toast
             .placement(gpui::Anchor::BottomRight)
+            .py(TOAST_PADDING)
             .on_click(move |_, window, cx| {
                 this.update(cx, |this, cx| this.show_transfers(&session, window, cx))
                     .ok();
@@ -4120,6 +4128,15 @@ impl AppView {
         }
     }
 
+    fn sessions_of(&self, id: Uuid, cx: &App) -> Vec<Entity<ServerSession>> {
+        let target = id.to_string();
+        self.tabs
+            .iter()
+            .filter(|session| session.read(cx).server_id == target)
+            .cloned()
+            .collect()
+    }
+
     /// Hand a host's just-saved forwards to its open session, if it has one.
     fn push_edits_to_session(
         &mut self,
@@ -4128,14 +4145,7 @@ impl AppView {
         is_tmux: bool,
         cx: &mut Context<Self>,
     ) {
-        let target = id.to_string();
-        let sessions: Vec<Entity<ServerSession>> = self
-            .tabs
-            .iter()
-            .filter(|session| session.read(cx).server_id == target)
-            .cloned()
-            .collect();
-        for session in sessions {
+        for session in self.sessions_of(id, cx) {
             let forwards = forwards.clone();
             session.update(cx, |session, cx| {
                 // For the terminals opened from now on.
@@ -4252,6 +4262,10 @@ impl AppView {
                     window.close_dialog(cx);
                     this.focus_handle.focus(window, cx);
                 }
+                FeedbackEvent::SignInRequested => {
+                    window.close_dialog(cx);
+                    this.open_settings_section(SettingsSection::Sync, window, cx);
+                }
             },
         )
         .detach();
@@ -4360,6 +4374,11 @@ impl AppView {
                             .is_some_and(|vm| vm.is_team_record(id));
                         let forwards = forward_runtimes(entry, is_team_host);
                         this.push_edits_to_session(id, forwards, entry.is_tmux, cx);
+                        let has_x11 = entry.forward_x11 && !is_team_host;
+                        let display = has_x11.then(LocalDisplay::from_env);
+                        for session in this.sessions_of(id, cx) {
+                            session.update(cx, |s, cx| s.set_x11(display.clone(), cx));
+                        }
                         // Also in the sessions that go through this host.
                         let encoding = find_encoding(entry.text_encoding.as_deref());
                         for session in &this.tabs {
@@ -4420,6 +4439,23 @@ impl AppView {
         self.settings_view.is_some()
             || self.command_palette.is_some()
             || window.has_active_dialog(cx)
+    }
+
+    /// gpui shows the tooltip of a button that a dialog has covered, until the mouse moves.
+    fn drop_covered_tooltip(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let is_open = self.command_palette.is_some() || window.has_active_dialog(cx);
+        let had_overlay = std::mem::replace(&mut self.had_overlay, is_open);
+        if !is_open || had_overlay || window.last_input_was_keyboard() {
+            return;
+        }
+        window.defer(cx, |window, cx| {
+            let event = MouseMoveEvent {
+                position: window.mouse_position(),
+                pressed_button: None,
+                modifiers: window.modifiers(),
+            };
+            window.dispatch_event(PlatformInput::MouseMove(event), cx);
+        });
     }
 
     fn shortcut_close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4838,6 +4874,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.focus_front_tab_if_changed(window, cx);
+        self.drop_covered_tooltip(window, cx);
         if self.next_snippet_run(window, cx).is_some() {
             cx.defer_in(window, |this, window, cx| this.ask_next_snippet(window, cx));
         }

@@ -565,7 +565,18 @@ impl ServerFormView {
         };
         this.initial = Some(this.values(cx));
         this.follow_code(cx);
+        this.update_tag_hint(window, cx);
         this
+    }
+
+    /// Beside a tag the field is too narrow for the long hint.
+    fn update_tag_hint(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let hint = match self.tag_names.is_empty() {
+            true => tr("Type a tag and press Enter"),
+            false => tr("New tag"),
+        };
+        self.tag_input
+            .update(cx, |input, cx| input.set_placeholder(hint, window, cx));
     }
 
     /// `None` without a secret, and for a team host, which never has one.
@@ -810,6 +821,7 @@ impl ServerFormView {
         }
         self.tag_input
             .update(cx, |s, cx| s.set_value("", window, cx));
+        self.update_tag_hint(window, cx);
         self.tag_highlight = None;
         cx.notify();
     }
@@ -866,6 +878,7 @@ impl ServerFormView {
         }
         self.tag_input
             .update(cx, |s, cx| s.set_value("", window, cx));
+        self.update_tag_hint(window, cx);
         self.tag_highlight = None;
         cx.notify();
     }
@@ -1480,8 +1493,9 @@ impl Render for ServerFormView {
                             .text_color(muted_fg)
                             .cursor_pointer()
                             .hover(move |s| s.bg(list_hover).text_color(fg))
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 this.tag_names.remove(ix);
+                                this.update_tag_hint(window, cx);
                                 cx.notify();
                             }))
                             .child(Icon::new(IconName::Close).size(rems_from_px(12.))),
@@ -1762,7 +1776,9 @@ impl Render for ServerFormView {
             .child(
                 labeled(
                     tr("Notes"),
-                    Textarea::new(&self.notes_input).h(rems_from_px(76.)),
+                    Textarea::new(&self.notes_input)
+                        .h(rems_from_px(76.))
+                        .bg(crate::theme::field()),
                 )
                 .mt(rems_from_px(12.)),
             );
@@ -2474,6 +2490,7 @@ impl ServerFormView {
         } else {
             Textarea::new(&self.addkey_paste)
                 .h(rems_from_px(120.))
+                .bg(crate::theme::field())
                 .into_any_element()
         };
 
@@ -2936,7 +2953,11 @@ impl ServerFormView {
     fn render_startup_command(&self) -> impl IntoElement {
         v_flex()
             .gap(rems_from_px(6.))
-            .child(Textarea::new(&self.startup_command).h(rems_from_px(76.)))
+            .child(
+                Textarea::new(&self.startup_command)
+                    .h(rems_from_px(76.))
+                    .bg(crate::theme::field()),
+            )
             .child(
                 div()
                     .text_size(rems_from_px(12.))

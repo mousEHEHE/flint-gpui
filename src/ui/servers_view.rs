@@ -1832,8 +1832,9 @@ impl ServersView {
             Box::new(cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::ShowUpdate))),
         );
         let has_pane = pane_width > 0.;
-        // Turned on but without room for it, the button would do nothing.
-        let show_inspector = (!has_pane && !Preferences::is_inspector_shown(cx)).then(|| {
+        // Without room for the pane the button would do nothing.
+        let has_room = has_room_for_pane(flint_theme::inspector_width(), window, cx);
+        let show_inspector = (!has_pane && has_room).then(|| {
             quiet_icon_button(
                 "show-inspector",
                 "icons/panel-right.svg",

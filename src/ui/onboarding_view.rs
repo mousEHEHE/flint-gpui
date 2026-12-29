@@ -440,7 +440,7 @@ fn page_top() -> Div {
         .w_full()
         .flex_1()
         .min_h_0()
-        .gap(rems_from_px(16.))
+        .gap(rems_from_px(12.))
         .items_center()
 }
 
@@ -450,9 +450,10 @@ fn page_layer(screen: Screen) -> Stateful<Div> {
         .id(("onboarding-step", screen as usize))
         .absolute()
         .inset_0()
-        .pt(rems_from_px(20.))
-        .pb(rems_from_px(16.))
-        .gap(rems_from_px(16.))
+        // In the smallest window the lists end in the middle of a row, so it shows that they go on.
+        .pt(rems_from_px(4.))
+        .pb(rems_from_px(10.))
+        .gap(rems_from_px(12.))
         .items_center()
 }
 

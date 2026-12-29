@@ -286,8 +286,8 @@ impl SettingsView {
         Ok(tr("Settings imported").into())
     }
 
-    /// The "Check for updates on start" preference, with a button to check
-    /// right now and how the last check ended.
+    /// The "Check for updates" preference, with a button to check right now
+    /// and how the last check ended.
     fn render_update_check(&mut self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let is_automatic = Preferences::update_checks(cx) == Some(UpdateChecks::OnStart);
         let service = UpdateService::global(cx);
@@ -329,7 +329,7 @@ impl SettingsView {
 
         vec![
             row(
-                tr("Check for updates on start"),
+                tr("Check for updates"),
                 Some(tr("On start and every 6 hours. It sends only your OS name.").into()),
                 controls::switch("about-check-for-updates", is_automatic, |is_on, _, cx| {
                     let answer = if is_on {

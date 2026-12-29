@@ -2852,7 +2852,8 @@ impl FilePane {
         if first > 0 {
             // One "…" for the folders that do not fit; it opens the nearest of them.
             // The narrowest pane has room for the current folder only.
-            if self.columns().extra_buttons {
+            if self.columns().extra_buttons && has_room_for_dots(&crumbs, self.path_width / px(1.))
+            {
                 crumbs.drain(..first - 1);
                 crumbs[0].0 = "\u{2026}".to_string();
             } else {
@@ -2925,12 +2926,21 @@ fn tool_button(id: &'static str, icon: impl Into<Icon>, is_enabled: bool) -> But
         .text_color(if is_enabled { ink } else { ink.opacity(0.4) })
 }
 
-/// The first crumb to draw in `width`, so the current folder is always in view.
-/// Goes by the width of a monospace character at the crumbs' size.
-fn first_shown_crumb(crumbs: &[(String, String)], width: f32) -> usize {
+/// With its separator. Goes by the width of a monospace character at the crumbs' size.
+fn crumb_width(label: &str) -> f32 {
     const CHAR: f32 = 7.2;
     const PADDING: f32 = 8.;
-    let crumb_width = |label: &str| label.chars().count() as f32 * CHAR + PADDING + CHAR;
+    label.chars().count() as f32 * CHAR + PADDING + CHAR
+}
+
+/// Whether the current folder stays whole beside a "…".
+fn has_room_for_dots(crumbs: &[(String, String)], width: f32) -> bool {
+    let current = crumbs.last().map_or(0., |(label, _)| crumb_width(label));
+    crumb_width("\u{2026}") + current <= width
+}
+
+/// The first crumb to draw in `width`, so the current folder is always in view.
+fn first_shown_crumb(crumbs: &[(String, String)], width: f32) -> usize {
     let total: f32 = crumbs.iter().map(|(label, _)| crumb_width(label)).sum();
     if total <= width {
         return 0;
@@ -4371,6 +4381,8 @@ mod tests {
         assert_eq!(first_shown_crumb(&crumbs, 600.), 0);
         assert_eq!(crumbs[first_shown_crumb(&crumbs, 200.)].0, "releases");
         assert_eq!(first_shown_crumb(&crumbs, 10.), crumbs.len() - 1);
+        assert!(has_room_for_dots(&crumbs, 200.));
+        assert!(!has_room_for_dots(&crumbs, 80.));
         assert_eq!(first_shown_crumb(&breadcrumbs("/"), 10.), 0);
     }
 
