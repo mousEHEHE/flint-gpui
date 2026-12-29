@@ -1,114 +1,114 @@
 {
-  "version": "0.3.1",
+  "version": "0.3.2",
   "languages": {
     "en": {
-      "title": "New design",
-      "text": "Search is now in the sidebar.",
+      "title": "Up to 8 terminals in one tab",
+      "text": "Cmd+D opens one more beside the others, on Windows it is Ctrl+Shift+D.",
       "items": [
-        "Groups are easier to tell apart in the host list",
-        "Settings are easier to read",
-        "A team member's role changes in one menu",
-        "New sign-in and connection screens",
-        "Animations on the first start"
+        "Files open on servers without SFTP too",
+        "You can connect to old servers and routers",
+        "Paused transfers stay after a restart",
+        "Sign in with an SSH certificate",
+        "Words you choose are highlighted in the terminal"
       ]
     },
     "ru": {
-      "title": "Новый дизайн",
-      "text": "Поиск теперь в боковой панели.",
+      "title": "До 8 терминалов в одной вкладке",
+      "text": "Cmd+D открывает ещё один рядом, на Windows это Ctrl+Shift+D.",
       "items": [
-        "В списке хостов легче различать группы",
-        "Настройки стало проще читать",
-        "Роль в команде меняется в одном меню",
-        "Новые экраны входа и подключения",
-        "Анимации при первом запуске"
+        "Файлы открываются и на серверах без SFTP",
+        "Можно подключаться к старым серверам и роутерам",
+        "Передачи на паузе остаются после перезапуска",
+        "Вход по SSH-сертификату",
+        "Свои слова подсвечиваются в терминале"
       ]
     },
     "de": {
-      "title": "Neues Design",
-      "text": "Die Suche ist jetzt in der Seitenleiste.",
+      "title": "Bis zu 8 Terminals in einem Tab",
+      "text": "Cmd+D öffnet ein weiteres daneben, unter Windows ist es Ctrl+Shift+D.",
       "items": [
-        "Gruppen in der Hostliste sind leichter zu unterscheiden",
-        "Die Einstellungen sind leichter zu lesen",
-        "Die Rolle im Team wird in einem Menü geändert",
-        "Neue Bildschirme für Anmeldung und Verbindung",
-        "Animationen beim ersten Start"
+        "Dateien öffnen sich auch auf Servern ohne SFTP",
+        "Verbindungen zu alten Servern und Routern sind möglich",
+        "Pausierte Übertragungen bleiben nach einem Neustart erhalten",
+        "Anmeldung mit SSH-Zertifikat",
+        "Eigene Wörter werden im Terminal hervorgehoben"
       ]
     },
     "es": {
-      "title": "Nuevo diseño",
-      "text": "La búsqueda está ahora en la barra lateral.",
+      "title": "Hasta 8 terminales en una pestaña",
+      "text": "Cmd+D abre otro al lado, en Windows es Ctrl+Shift+D.",
       "items": [
-        "Los grupos se distinguen mejor en la lista de hosts",
-        "Los ajustes son más fáciles de leer",
-        "El rol en el equipo se cambia en un solo menú",
-        "Nuevas pantallas de acceso y conexión",
-        "Animaciones en el primer inicio"
+        "Los archivos se abren también en servidores sin SFTP",
+        "Se puede conectar a servidores y routers antiguos",
+        "Las transferencias en pausa se conservan al reiniciar",
+        "Acceso con certificado SSH",
+        "Las palabras que elijas se resaltan en el terminal"
       ]
     },
     "fr": {
-      "title": "Nouveau design",
-      "text": "La recherche est maintenant dans la barre latérale.",
+      "title": "Jusqu’à 8 terminaux dans un onglet",
+      "text": "Cmd+D en ouvre un autre à côté, sous Windows c’est Ctrl+Shift+D.",
       "items": [
-        "Les groupes se distinguent mieux dans la liste des hôtes",
-        "Les réglages sont plus faciles à lire",
-        "Le rôle dans l’équipe se change dans un seul menu",
-        "Nouveaux écrans d’ouverture et de connexion",
-        "Des animations au premier lancement"
+        "Les fichiers s’ouvrent aussi sur les serveurs sans SFTP",
+        "Connexion possible aux anciens serveurs et routeurs",
+        "Les transferts en pause restent après un redémarrage",
+        "Connexion avec un certificat SSH",
+        "Les mots de votre choix sont surlignés dans le terminal"
       ]
     },
     "pt-BR": {
-      "title": "Novo design",
-      "text": "A busca agora fica na barra lateral.",
+      "title": "Até 8 terminais em uma aba",
+      "text": "Cmd+D abre mais um ao lado, no Windows é Ctrl+Shift+D.",
       "items": [
-        "Os grupos são mais fáceis de distinguir na lista de hosts",
-        "As configurações são mais fáceis de ler",
-        "A função na equipe muda em um só menu",
-        "Novas telas de entrada e de conexão",
-        "Animações na primeira abertura"
+        "Os arquivos abrem também em servidores sem SFTP",
+        "Dá para se conectar a servidores e roteadores antigos",
+        "Transferências pausadas continuam lá depois de reiniciar",
+        "Acesso com certificado SSH",
+        "As palavras que você escolher ficam destacadas no terminal"
       ]
     },
     "hi": {
-      "title": "नया डिज़ाइन",
-      "text": "खोज अब साइडबार में है।",
+      "title": "एक टैब में 8 तक टर्मिनल",
+      "text": "Cmd+D बगल में एक और खोलता है, Windows पर यह Ctrl+Shift+D है।",
       "items": [
-        "होस्ट सूची में ग्रुप पहचानना आसान है",
-        "सेटिंग्स पढ़ना आसान है",
-        "टीम में भूमिका एक ही मेनू से बदलती है",
-        "साइन-इन और कनेक्शन की नई स्क्रीन",
-        "पहली बार खोलने पर एनिमेशन"
+        "बिना SFTP वाले सर्वर पर भी फ़ाइलें खुलती हैं",
+        "पुराने सर्वर और राउटर से कनेक्ट कर सकते हैं",
+        "रोके गए ट्रांसफ़र रीस्टार्ट के बाद भी बने रहते हैं",
+        "SSH सर्टिफ़िकेट से साइन-इन",
+        "आपके चुने हुए शब्द टर्मिनल में हाइलाइट होते हैं"
       ]
     },
     "zh-Hans": {
-      "title": "全新设计",
-      "text": "搜索移到了侧边栏。",
+      "title": "一个标签页最多 8 个终端",
+      "text": "按 Cmd+D 在旁边再打开一个，在 Windows 上是 Ctrl+Shift+D。",
       "items": [
-        "主机列表中的分组更容易区分",
-        "设置更易读",
-        "在一个菜单中更改团队角色",
-        "全新的登录和连接界面",
-        "首次启动时的动画"
+        "没有 SFTP 的服务器也能打开文件",
+        "可以连接旧服务器和路由器",
+        "暂停的传输在重启后仍然保留",
+        "使用 SSH 证书登录",
+        "在终端中高亮你指定的词"
       ]
     },
     "ja": {
-      "title": "新しいデザイン",
-      "text": "検索がサイドバーに移動しました。",
+      "title": "1つのタブに最大8個のターミナル",
+      "text": "Cmd+D で隣にもう1つ開きます。Windows では Ctrl+Shift+D です。",
       "items": [
-        "ホスト一覧でグループを見分けやすく",
-        "設定が読みやすく",
-        "チームの役割を1つのメニューで変更",
-        "サインインと接続の画面を刷新",
-        "初回起動時のアニメーション"
+        "SFTP のないサーバーでもファイルを開ける",
+        "古いサーバーやルーターに接続できる",
+        "一時停止した転送が再起動後も残る",
+        "SSH 証明書でサインイン",
+        "指定した語をターミナルで強調表示"
       ]
     },
     "ko": {
-      "title": "새로운 디자인",
-      "text": "검색이 사이드바로 이동했습니다.",
+      "title": "탭 하나에 터미널 최대 8개",
+      "text": "Cmd+D로 옆에 하나 더 엽니다. Windows에서는 Ctrl+Shift+D입니다.",
       "items": [
-        "호스트 목록에서 그룹을 더 쉽게 구분",
-        "더 읽기 쉬운 설정",
-        "팀 역할을 메뉴 하나에서 변경",
-        "새로운 로그인 및 연결 화면",
-        "첫 실행 시 애니메이션"
+        "SFTP가 없는 서버에서도 파일 열기",
+        "오래된 서버와 라우터에 연결 가능",
+        "일시 중지한 전송이 다시 시작한 뒤에도 유지",
+        "SSH 인증서로 로그인",
+        "지정한 단어를 터미널에서 강조 표시"
       ]
     }
   }

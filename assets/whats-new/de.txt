@@ -1,3 +1,26 @@
+# 0.3.2
+
+Geändert
+- `Cmd+D` teilt das Terminal jetzt immer, unter Windows ist es `Ctrl+Shift+D`
+- Mit `Cmd+J` oder `Ctrl+Shift+J` geht es zurück zu einem Terminal
+
+Neu
+- Bis zu 8 Terminals in einem Tab
+- Pausierte Übertragungen bleiben nach einem Neustart erhalten
+- Dateien öffnen sich auch auf Servern ohne SFTP
+- Verbindungen zu alten Servern und Routern sind möglich
+- Die Terminal-Kodierung lässt sich für jeden Host wählen
+- Anmeldung mit SSH-Zertifikat
+- Fenster von Programmen auf dem Server öffnen sich auf Ihrem Computer
+- Die Terminal-Ausgabe lässt sich in eine Datei speichern
+- Eigene Wörter werden im Terminal hervorgehoben
+- Suche mit regulären Ausdrücken
+- Beim ersten Start wählen Sie aus, was Sie nutzen
+
+Behoben
+- Flint öffnet sich nicht mehr doppelt und verliert dadurch keine Hosts mehr
+- Nach einem Verbindungsabbruch landet Text aus dem Editor nicht mehr im Terminal
+
 # 0.3.1
 
 Neu

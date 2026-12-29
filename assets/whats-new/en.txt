@@ -1,3 +1,26 @@
+# 0.3.2
+
+Changed
+- `Cmd+D` now always splits the terminal, on Windows it is `Ctrl+Shift+D`
+- `Cmd+J` or `Ctrl+Shift+J` goes back to one terminal
+
+New
+- Up to 8 terminals in one tab
+- Paused transfers stay after a restart
+- Files open on servers without SFTP too
+- You can connect to old servers and routers
+- Each host can have its own terminal encoding
+- Sign in with an SSH certificate
+- Windows of programs on the server open on your computer
+- Terminal output can be saved to a file
+- Words you choose are highlighted in the terminal
+- Search with regular expressions
+- On the first start you can pick what you use
+
+Fixed
+- Flint no longer opens twice and loses hosts because of it
+- After a lost connection, text from the editor no longer ends up in the terminal
+
 # 0.3.1
 
 New

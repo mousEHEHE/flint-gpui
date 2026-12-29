@@ -1,3 +1,26 @@
+# 0.3.2
+
+Cambios
+- `Cmd+D` ahora siempre divide el terminal, en Windows es `Ctrl+Shift+D`
+- Con `Cmd+J` o `Ctrl+Shift+J` se vuelve a un solo terminal
+
+Novedades
+- Hasta 8 terminales en una pestaña
+- Las transferencias en pausa se conservan al reiniciar
+- Los archivos se abren también en servidores sin SFTP
+- Se puede conectar a servidores y routers antiguos
+- Cada host puede tener su propia codificación del terminal
+- Acceso con certificado SSH
+- Las ventanas de los programas del servidor se abren en tu ordenador
+- La salida del terminal se puede guardar en un archivo
+- Las palabras que elijas se resaltan en el terminal
+- Búsqueda con expresiones regulares
+- En el primer inicio eliges lo que usas
+
+Corregido
+- Flint ya no se abre dos veces ni pierde hosts por ello
+- Tras perder la conexión, el texto del editor ya no acaba en el terminal
+
 # 0.3.1
 
 Novedades
