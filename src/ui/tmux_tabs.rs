@@ -2,7 +2,8 @@
 
 use flint_core::session_log::SessionLog;
 
-use crate::shell::ShellHandle;
+use crate::i18n::tr;
+use crate::shell::{PreviousScreen, ShellHandle};
 use crate::ssh::{SshConnection, SshError};
 use crate::tmux::{session_name, TmuxStart};
 
@@ -60,19 +61,43 @@ impl TmuxSessions {
     }
 }
 
+/// What a terminal leaves for the one that replaces it after a reconnect.
+pub(crate) struct OldScreen {
+    pub(crate) shell: ShellHandle,
+    /// Rows and columns, once it was drawn.
+    pub(crate) size: Option<(u16, u16)>,
+}
+
+/// The shell of a terminal on a new connection, at the size and below the output of `old`.
+pub(crate) async fn open_shell_after(
+    conn: &SshConnection,
+    old: Option<OldScreen>,
+    number: Option<usize>,
+    log: Option<SessionLog>,
+) -> Result<(ShellHandle, Option<TmuxTab>), SshError> {
+    let (rows, cols) = old.as_ref().and_then(|old| old.size).unwrap_or((24, 80));
+    let previous = old.map(|old| PreviousScreen {
+        shell: old.shell,
+        note: tr("Connection restored").to_string(),
+    });
+    open_shell(conn, previous, rows, cols, number, log).await
+}
+
 /// A shell on the host, in its tmux session when it has one.
 pub(crate) async fn open_shell(
     conn: &SshConnection,
+    previous: Option<PreviousScreen>,
     rows: u16,
     cols: u16,
     number: Option<usize>,
     log: Option<SessionLog>,
 ) -> Result<(ShellHandle, Option<TmuxTab>), SshError> {
     let Some(number) = number else {
-        return Ok((conn.open_shell(rows, cols, log).await?, None));
+        let shell = conn.open_shell_after(previous, rows, cols, log).await?;
+        return Ok((shell, None));
     };
     let (shell, start) = conn
-        .open_tmux_shell(rows, cols, session_name(number), log)
+        .open_tmux_shell(rows, cols, session_name(number), previous, log)
         .await?;
     Ok((shell, Some(TmuxTab { number, start })))
 }

@@ -97,6 +97,7 @@
   "Connecting to {name}…": "{name} से कनेक्ट हो रहा है…",
   "Connecting…": "कनेक्ट हो रहा है…",
   "Connection reset by peer (os error 54)": "पीयर ने कनेक्शन रीसेट कर दिया (os error 54)",
+  "Connection restored": "कनेक्शन फिर से जुड़ गया",
   "Connection to {name} lost": "{name} से कनेक्शन टूट गया",
   "Containers": "कंटेनर",
   "Continue": "आगे बढ़ें",

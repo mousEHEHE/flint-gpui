@@ -35,7 +35,7 @@ use crate::ui::terminal_search::{self, SearchState};
 use crate::ui::terminal_suggestions::{
     cursor_line, readable_line, screen_to_cursor, NavAction, SuggestionState,
 };
-use crate::ui::tmux_tabs::TmuxTab;
+use crate::ui::tmux_tabs::{OldScreen, TmuxTab};
 use crate::{trf, trn};
 use flint_core::term_emulator::{CommandExit, CommandInfo};
 
@@ -753,6 +753,13 @@ impl TerminalView {
     /// The grid size last sent to the remote PTY, as (rows, columns).
     pub fn grid_size(&self) -> Option<(u16, u16)> {
         self.last_size
+    }
+
+    pub(crate) fn old_screen(&self) -> OldScreen {
+        OldScreen {
+            shell: self.shell.clone(),
+            size: self.last_size,
+        }
     }
 
     /// Add the server's shell history to the suggestions popup. Called by the

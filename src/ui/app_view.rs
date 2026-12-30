@@ -62,6 +62,7 @@ use crate::ui::sync_service::SyncService;
 use crate::ui::tasks_popover::TransferBatch;
 use crate::ui::terminal_grid::{GridEvent, TerminalGrid, ToggleGrid};
 use crate::ui::terminal_tabs::{paused_note, running_work_note, Closing};
+use crate::ui::tmux_tabs::OldScreen;
 use crate::ui::transfer_conflict::transfer_conflict_dialog;
 use crate::ui::update_consent_view::{UpdateConsentEvent, UpdateConsentView};
 use crate::ui::update_service::UpdateService;
@@ -2594,6 +2595,7 @@ impl AppView {
             session.os = os;
             session.tmux.is_on = is_tmux;
             session.tmux.reopen = previous.tmux_sessions;
+            session.old_screens = previous.screens;
             session
         });
 
@@ -2878,8 +2880,10 @@ impl AppView {
         // is required: open_server's single-open guard would otherwise just
         // re-activate this dead tab instead of connecting.
         let server_id = session.read(cx).server_id.clone();
+        let screens = session.update(cx, |session, cx| session.take_screens_for_new_tab(cx));
         let old = session.read(cx);
         let replaced = ReplacedSession {
+            screens,
             forwards: old.forwards.clone(),
             tmux_sessions: old.tmux_numbers(cx).into_iter().flatten().collect(),
         };
@@ -5229,6 +5233,7 @@ fn quick_connect_entry(
 struct ReplacedSession {
     forwards: Vec<ForwardRuntime>,
     tmux_sessions: Vec<usize>,
+    screens: Vec<OldScreen>,
 }
 
 /// The form does not know the detected OS, recency, the last shown SFTP folders or the

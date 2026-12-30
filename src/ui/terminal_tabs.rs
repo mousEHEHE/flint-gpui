@@ -42,7 +42,7 @@ use crate::ui::sudo_prompt::SudoOffer;
 use crate::ui::terminal_grid::{dragged_border, render_border};
 use crate::ui::terminal_palette::TerminalColors;
 use crate::ui::terminal_view::{TerminalEvent, TerminalView};
-use crate::ui::tmux_tabs::{self, TmuxTab};
+use crate::ui::tmux_tabs::{self, OldScreen, TmuxTab};
 use crate::{trf, trn};
 use zeroize::Zeroizing;
 
@@ -422,6 +422,34 @@ impl ServerSession {
             .collect()
     }
 
+    /// The screens for a reconnect that keeps every server terminal.
+    pub(crate) fn server_screens(&self, cx: &App) -> Vec<OldScreen> {
+        (0..self.terminals.len())
+            .filter(|&ix| self.is_server_terminal(ix, cx))
+            .map(|ix| self.terminals[ix].read(cx).old_screen())
+            .collect()
+    }
+
+    /// The screens for a tab that replaces this one: as many terminals as it will open, so those
+    /// in tmux, or else only the one in front.
+    pub(crate) fn take_screens_for_new_tab(&mut self, cx: &App) -> Vec<OldScreen> {
+        let Some(front) = self.server_terminal(cx) else {
+            // It never connected, and still holds those of the tab before it.
+            return std::mem::take(&mut self.old_screens);
+        };
+        let front = front.read(cx).old_screen();
+        let in_tmux: Vec<_> = self
+            .server_screens(cx)
+            .into_iter()
+            .zip(self.tmux_numbers(cx))
+            .filter_map(|(screen, number)| number.map(|_| screen))
+            .collect();
+        if in_tmux.is_empty() {
+            return vec![front];
+        }
+        in_tmux
+    }
+
     /// Where commands for the server go: the terminal in front, or when that
     /// one runs on this computer, another pane, then the first server tab.
     pub(crate) fn server_terminal(&self, cx: &App) -> Option<&Entity<TerminalView>> {
@@ -596,7 +624,7 @@ impl ServerSession {
 
         cx.spawn(async move |this, cx| {
             let log = session_recording::start(&this, cx);
-            let result = tmux_tabs::open_shell(&conn, rows, cols, number, log).await;
+            let result = tmux_tabs::open_shell(&conn, None, rows, cols, number, log).await;
             this.update(cx, |session, cx| {
                 session.tmux.end_opening(number);
                 match result {
