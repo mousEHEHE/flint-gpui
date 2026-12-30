@@ -580,6 +580,9 @@ pub struct Preferences {
     pub terminal_padding: f32,
     #[serde(default, deserialize_with = "or_default")]
     pub terminal_bell: TerminalBell,
+    /// A system notification when a long command ends while flint is in the background.
+    #[serde(default = "default_true")]
+    pub is_command_notice_on: bool,
     #[serde(
         default = "default_terminal_keepalive_secs",
         deserialize_with = "or_default"
@@ -1005,6 +1008,7 @@ impl Default for Preferences {
             terminal_scrollback_lines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
             terminal_padding: DEFAULT_TERMINAL_PADDING,
             terminal_bell: TerminalBell::default(),
+            is_command_notice_on: true,
             terminal_keepalive_secs: DEFAULT_TERMINAL_KEEPALIVE_SECS,
             is_session_recording: false,
             session_log_folder: None,
@@ -1178,6 +1182,11 @@ impl Preferences {
         cx.try_global::<Self>()
             .map(|prefs| prefs.terminal_bell)
             .unwrap_or_default()
+    }
+
+    pub fn is_command_notice_on(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_none_or(|prefs| prefs.is_command_notice_on)
     }
 
     pub fn is_session_recording(cx: &gpui::App) -> bool {

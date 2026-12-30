@@ -13,7 +13,7 @@ use crate::vault::SettingsState;
 /// The preferences that suit every device, by JSON key, with the banner's name for each.
 /// Sizes of this screen and window, see-through, security, the recording of sessions and the
 /// sidebar layout (synced on its own) stay on each device.
-const SYNCED_SETTINGS: [(&str, &str); 31] = [
+const SYNCED_SETTINGS: [(&str, &str); 32] = [
     ("theme", key!("theme")),
     ("dark_theme", key!("dark theme")),
     ("light_theme", key!("light theme")),
@@ -31,6 +31,7 @@ const SYNCED_SETTINGS: [(&str, &str); 31] = [
     ("terminal_scrollback_lines", key!("scrollback")),
     ("terminal_padding", key!("terminal padding")),
     ("terminal_bell", key!("bell")),
+    ("is_command_notice_on", key!("command notifications")),
     ("terminal_keepalive_secs", key!("keepalive")),
     ("is_copy_on_select", key!("copy on select")),
     ("is_suggestions_enabled", key!("suggestions")),

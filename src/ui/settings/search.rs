@@ -383,6 +383,12 @@ const ENTRIES: &[SearchEntry] = &[
     ),
     entry(
         Terminal,
+        key!("Notify when a command finishes"),
+        "notification long done failed background alert shell integration терминал уведомление \
+         команда закончилась завершилась",
+    ),
+    entry(
+        Terminal,
         key!("Record server sessions"),
         "terminal log file folder save output history transcript терминал запись журнал лог \
          файл папка сохранять вывод",

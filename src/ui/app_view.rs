@@ -216,7 +216,7 @@ pub struct AppView {
     status_clear_task: Option<Task<()>>,
     window_handle: AnyWindowHandle,
     file_associations: SharedFileAssociations,
-    tabs: Vec<Entity<ServerSession>>,
+    pub(crate) tabs: Vec<Entity<ServerSession>>,
     active_tab: usize,
     /// Terminals of several tabs side by side. While it shows, `active_tab` is the tab of its
     /// active tile.
@@ -256,6 +256,19 @@ impl AppView {
             this.follow_synced_settings(window, cx)
         })
         .detach();
+        // A click should bring flint forward, not just dismiss the banner.
+        let (this, handle) = (cx.weak_entity(), window.window_handle());
+        cx.on_system_notification_response(move |response, cx| {
+            cx.activate(true);
+            let this = this.clone();
+            handle
+                .update(cx, |_, window, cx| {
+                    this.update(cx, |this, cx| {
+                        this.follow_notification(&response.tag, window, cx)
+                    })
+                })
+                .ok();
+        });
         // The title bar shows the update mark.
         cx.observe(&UpdateService::global(cx), |_, _, cx| cx.notify())
             .detach();
@@ -1037,6 +1050,11 @@ impl AppView {
             PaletteCommand::ShowTool(tool) => {
                 if let Some(session) = self.session_on_screen() {
                     session.update(cx, |session, cx| session.show_server_tool(tool, cx));
+                }
+            }
+            PaletteCommand::SetUpCommandMarks => {
+                if let Some(session) = self.tabs.get(self.active_tab) {
+                    session.update(cx, |session, cx| session.ask_to_set_up_marks(window, cx));
                 }
             }
             PaletteCommand::FocusFiles => {
@@ -2082,7 +2100,7 @@ impl AppView {
         // sessions come and go.
         let mut sessions: Vec<(String, HostStatus)> = Vec::with_capacity(self.tabs.len());
         let mut connected_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut unseen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut unseen = std::collections::HashMap::new();
         for s in &self.tabs {
             let sess = s.read(cx);
             let id = sess.server_id.clone();
@@ -2090,7 +2108,7 @@ impl AppView {
                 continue;
             }
             if sess.unseen.has_unseen {
-                unseen_ids.insert(id.clone());
+                unseen.insert(id.clone(), sess.finished_status(cx));
             }
             let status = if !sess.terminals.is_empty() || sess.is_local {
                 HostStatus::Connected
@@ -2107,7 +2125,7 @@ impl AppView {
         self.sidebar.update(cx, |s, cx| {
             s.set_sessions(sessions, cx);
             s.set_grid_row(grid_row, cx);
-            s.set_unseen_sessions(unseen_ids, cx);
+            s.set_unseen_sessions(unseen, cx);
         });
         self.servers_view
             .update(cx, |s, cx| s.set_connected_ids(connected_ids, cx));
@@ -2764,6 +2782,14 @@ impl AppView {
                     this.reconnect_session_asking(session_entity, window, cx);
                 }
                 ServerSessionEvent::UnseenOutput => this.sync_session_states(cx),
+                ServerSessionEvent::LongCommandEnded {
+                    terminal,
+                    exit,
+                    duration,
+                } => this.notify_command_ended(terminal, *exit, *duration, window, cx),
+                ServerSessionEvent::MarksSetupRequested => {
+                    session_entity.update(cx, |session, cx| session.ask_to_set_up_marks(window, cx))
+                }
                 ServerSessionEvent::ConnectionStateChanged => {
                     this.sync_session_states(cx);
                     // A snippet queued for a host that could not be reached must
@@ -3288,7 +3314,7 @@ impl AppView {
         .detach();
     }
 
-    fn show_session(
+    pub(crate) fn show_session(
         &mut self,
         session: &Entity<ServerSession>,
         window: &mut Window,
