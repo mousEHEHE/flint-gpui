@@ -20,9 +20,15 @@ struct Entry {
     is_live: bool,
 }
 
+/// A record and the name of the IndexedDB object store it came from.
+pub struct StoredRecord {
+    pub store: Option<String>,
+    pub record: Record,
+}
+
 /// Read every table and log in `dir`, keep the newest live value per key, then
-/// parse each into a record.
-pub fn extract_records(dir: &Path, decryptor: &Decryptor) -> Result<Vec<Record>> {
+/// parse each object store row into a record.
+pub fn extract_records(dir: &Path, decryptor: &Decryptor) -> Result<Vec<StoredRecord>> {
     let mut map: BTreeMap<Vec<u8>, Entry> = BTreeMap::new();
     let entries = std::fs::read_dir(dir).with_context(|| format!("read_dir {}", dir.display()))?;
     for entry in entries.flatten() {
@@ -47,18 +53,95 @@ pub fn extract_records(dir: &Path, decryptor: &Decryptor) -> Result<Vec<Record>>
         }
     }
 
+    Ok(parse_rows(&map, decryptor))
+}
+
+fn parse_rows(map: &BTreeMap<Vec<u8>, Entry>, decryptor: &Decryptor) -> Vec<StoredRecord> {
+    // A name can sort after its rows, so all names are read first.
+    let names = store_names(map);
     let mut records = Vec::new();
     for (user_key, entry) in map {
-        if !entry.is_live {
+        let Some(value) = entry.value.as_deref().filter(|_| entry.is_live) else {
+            continue;
+        };
+        let Some(key) = split_key(user_key) else {
+            continue;
+        };
+        if key.store == 0 || key.index != 1 {
             continue;
         }
-        let Some(value) = entry.value else { continue };
-        let primary_key = recover_primary_key(&user_key);
-        if let Some(record) = v8::scan_value(&value, decryptor, primary_key) {
-            records.push(record);
+        let primary_key = recover_primary_key(user_key);
+        if let Some(record) = v8::scan_value(value, decryptor, primary_key) {
+            let store = names.get(&(key.database, key.store)).cloned();
+            records.push(StoredRecord { store, record });
         }
     }
-    Ok(records)
+    records
+}
+
+/// The parts of an IndexedDB key: the three ids of its prefix and what follows.
+struct IndexedDbKey<'a> {
+    database: u64,
+    store: u64,
+    index: u64,
+    rest: &'a [u8],
+}
+
+/// The first byte packs the byte lengths of the three ids that follow it.
+fn split_key(key: &[u8]) -> Option<IndexedDbKey<'_>> {
+    let (&lengths, ids) = key.split_first()?;
+    let database_len = usize::from(lengths >> 5) + 1;
+    let store_len = usize::from((lengths >> 2) & 7) + 1;
+    let index_len = usize::from(lengths & 3) + 1;
+    let database = ids.get(..database_len)?;
+    let store = ids.get(database_len..database_len + store_len)?;
+    let index_end = database_len + store_len + index_len;
+    let index = ids.get(database_len + store_len..index_end)?;
+    Some(IndexedDbKey {
+        database: id_le(database),
+        store: id_le(store),
+        index: id_le(index),
+        rest: ids.get(index_end..)?,
+    })
+}
+
+fn id_le(bytes: &[u8]) -> u64 {
+    bytes
+        .iter()
+        .rev()
+        .fold(0, |id, &byte| (id << 8) | u64::from(byte))
+}
+
+/// Object store names, keyed by (database id, store id).
+fn store_names(map: &BTreeMap<Vec<u8>, Entry>) -> BTreeMap<(u64, u64), String> {
+    map.iter()
+        .filter_map(|(user_key, entry)| {
+            let value = entry.value.as_deref().filter(|_| entry.is_live)?;
+            let key = split_key(user_key)?;
+            if key.store != 0 || key.index != 0 {
+                return None;
+            }
+            Some(((key.database, named_store(key.rest)?), utf16_be(value)))
+        })
+        .collect()
+}
+
+/// A store name key ends with `50, varint store id, 0`.
+fn named_store(rest: &[u8]) -> Option<u64> {
+    let [50, id @ .., 0] = rest else {
+        return None;
+    };
+    let mut pos = 0;
+    let store = read_varint(id, &mut pos).ok()?;
+    (pos == id.len()).then_some(store)
+}
+
+fn utf16_be(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+        .collect();
+    String::from_utf16_lossy(&units)
 }
 
 /// IndexedDB integer object-store keys end with `[0x03][8-byte LE double]`.
@@ -490,6 +573,73 @@ mod tests {
         let entry = map.get(user_key.as_slice()).unwrap();
         assert_eq!(entry.seq, 7);
         assert_eq!(entry.value.as_deref(), Some(b"v".as_slice()));
+    }
+
+    fn put_log(puts: &[(Vec<u8>, Vec<u8>)]) -> BTreeMap<Vec<u8>, Entry> {
+        let mut batch = 1u64.to_le_bytes().to_vec();
+        batch.extend_from_slice(&(puts.len() as u32).to_le_bytes());
+        for (key, value) in puts {
+            batch.push(1);
+            varint(&mut batch, key.len() as u64);
+            batch.extend_from_slice(key);
+            varint(&mut batch, value.len() as u64);
+            batch.extend_from_slice(value);
+        }
+        let mut map = BTreeMap::new();
+        read_log(&log_record(1, &batch), &mut map);
+        map
+    }
+
+    fn name_entry(store: u16, name: &str) -> (Vec<u8>, Vec<u8>) {
+        let mut key = vec![0, 1, 0, 0, 50];
+        varint(&mut key, u64::from(store));
+        key.push(0);
+        let value = name.encode_utf16().flat_map(u16::to_be_bytes).collect();
+        (key, value)
+    }
+
+    /// A row of database 1 with a two-byte store id and the value {label: "a"}.
+    fn row(store: u16, index: u8, primary_key: f64) -> (Vec<u8>, Vec<u8>) {
+        let mut key = vec![0b000_001_00, 1];
+        key.extend_from_slice(&store.to_le_bytes());
+        key.extend_from_slice(&[index, 0x03]);
+        key.extend_from_slice(&primary_key.to_le_bytes());
+        (key, b"o\"\x05label\"\x01a{\x01".to_vec())
+    }
+
+    fn parsed(puts: &[(Vec<u8>, Vec<u8>)]) -> Vec<StoredRecord> {
+        let decryptor = Decryptor::new(zeroize::Zeroizing::new(vec![0; 32]));
+        parse_rows(&put_log(puts), &decryptor)
+    }
+
+    #[test]
+    fn a_row_carries_the_name_of_its_store() {
+        for store in [5, 300] {
+            let records = parsed(&[name_entry(store, "hosts"), row(store, 1, 7.0)]);
+            assert_eq!(records.len(), 1);
+            assert_eq!(records[0].store.as_deref(), Some("hosts"));
+            assert_eq!(records[0].record.get("local_id").unwrap().as_i64(), Some(7));
+        }
+    }
+
+    #[test]
+    fn a_row_of_an_unnamed_store_has_no_store() {
+        let records = parsed(&[name_entry(5, "hosts"), row(6, 1, 7.0)]);
+        assert_eq!(records.len(), 1);
+        assert!(records[0].store.is_none());
+    }
+
+    #[test]
+    fn only_rows_of_index_one_are_records() {
+        assert!(parsed(&[row(5, 2, 7.0), row(5, 3, 8.0)]).is_empty());
+    }
+
+    #[test]
+    fn a_truncated_key_prefix_is_skipped() {
+        let (_, value) = row(5, 1, 7.0);
+        for key in [vec![], vec![0xFF], vec![0b000_001_00, 1, 5]] {
+            assert!(parsed(&[(key, value.clone())]).is_empty());
+        }
     }
 
     /// Snappy path through the crate: compress a value, decompress via

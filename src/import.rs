@@ -247,11 +247,33 @@ pub struct ImportedSnippet {
     pub script: String,
 }
 
+/// A key a source carries that none of its hosts uses.
+#[derive(Clone)]
+pub struct ImportedKey {
+    pub name: String,
+    pub pem: String,
+    pub passphrase: Option<String>,
+}
+
+impl std::fmt::Debug for ImportedKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ImportedKey")
+            .field("name", &self.name)
+            .field("pem", &"<redacted>")
+            .field(
+                "passphrase",
+                &self.passphrase.as_ref().map(|_| "<redacted>"),
+            )
+            .finish()
+    }
+}
+
 /// Everything one `termius-export` file holds.
 #[derive(Debug)]
 pub struct TermiusImport {
     pub hosts: Vec<ImportedHost>,
     pub snippets: Vec<ImportedSnippet>,
+    pub unused_keys: Vec<ImportedKey>,
     /// Records that were left out, one user-facing line each: what the record
     /// is and why it could not be read.
     pub skipped: Vec<String>,
@@ -1134,6 +1156,7 @@ pub fn parse_termius_export(text: &str) -> Result<TermiusImport, String> {
     };
 
     let mut hosts = Vec::new();
+    let mut used_keys = HashSet::new();
     for record in &host_records {
         if record.host.trim().is_empty() {
             let label = record.label.trim();
@@ -1144,11 +1167,13 @@ pub fn parse_termius_export(text: &str) -> Result<TermiusImport, String> {
             });
             continue;
         }
+        used_keys.extend(used_key_id(record));
         hosts.push(termius_host(record, &lookup));
     }
     Ok(TermiusImport {
         hosts,
         snippets,
+        unused_keys: unused_keys(&key_records, &used_keys),
         skipped,
     })
 }
@@ -1202,14 +1227,32 @@ struct TermiusLookup<'a> {
     snippet_names: HashMap<&'a str, &'a str>,
 }
 
+/// The key a host logs in with. A `key_id` next to another method is not used.
+fn used_key_id(record: &TermiusHost) -> Option<&str> {
+    let auth = record.auth.as_ref().filter(|auth| auth.method == "key")?;
+    auth.key_id.as_deref()
+}
+
+fn unused_keys(records: &[TermiusKey], used: &HashSet<&str>) -> Vec<ImportedKey> {
+    records
+        .iter()
+        .filter(|key| !used.contains(key.id.as_str()) && !key.pem.trim().is_empty())
+        .map(|key| ImportedKey {
+            name: Some(&key.name)
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or(&key.id)
+                .clone(),
+            pem: key.pem.clone(),
+            passphrase: key.passphrase.clone(),
+        })
+        .collect()
+}
+
 fn termius_host(record: &TermiusHost, lookup: &TermiusLookup) -> ImportedHost {
     // `method` is the recommended auth; password is reported independently
     // and kept as a fallback either way.
     let auth = record.auth.as_ref();
-    let key = auth
-        .filter(|auth| auth.method == "key")
-        .and_then(|auth| auth.key_id.as_deref())
-        .and_then(|id| lookup.keys.get(id));
+    let key = used_key_id(record).and_then(|id| lookup.keys.get(id));
     let password = auth
         .and_then(|auth| auth.password.clone())
         .filter(|p| !p.is_empty());
@@ -2266,6 +2309,36 @@ mod tests {
                 "snippet \"s3\" (no name or no script)".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn termius_export_keeps_the_keys_no_host_uses() {
+        let json = r#"{
+            "format": "termius-export",
+            "version": 1,
+            "keys": [
+                {"id": "used", "name": "used", "pem": "PEM"},
+                {"id": "spare", "name": " ", "pem": "PEM-BODY", "passphrase": "key-pass"},
+                {"id": "pw", "name": "pw", "pem": "PEM"},
+                {"id": "lost", "name": "lost", "pem": "PEM"},
+                {"id": "blank", "name": "blank", "pem": "  "}
+            ],
+            "hosts": [
+                {"label": "a", "host": "203.0.113.1",
+                 "auth": {"method": "key", "key_id": "used"}},
+                {"label": "b", "host": "203.0.113.2",
+                 "auth": {"method": "password", "key_id": "pw"}},
+                {"label": "c", "host": "", "auth": {"method": "key", "key_id": "lost"}}
+            ]
+        }"#;
+
+        let keys = parse_termius_export(json).unwrap().unused_keys;
+        let names: Vec<&str> = keys.iter().map(|key| key.name.as_str()).collect();
+        assert_eq!(names, ["spare", "pw", "lost"]);
+        let text = format!("{:?}", keys[0]);
+        for secret in ["PEM-BODY", "key-pass"] {
+            assert!(!text.contains(secret), "{text}");
+        }
     }
 
     #[test]

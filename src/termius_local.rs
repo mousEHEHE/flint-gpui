@@ -9,7 +9,7 @@
 //! The LevelDB and V8 parsers track the on-disk formats Termius ships today; an
 //! Electron bump can change either and break the read.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use serde_json::{json, Value as Json};
@@ -22,6 +22,7 @@ mod v8;
 use crate::core_errors::tr_error;
 use crate::i18n::tr;
 use crate::{trf, trn};
+use leveldb::StoredRecord;
 use secretbox::Decryptor;
 use v8::V8Value;
 
@@ -98,10 +99,11 @@ pub fn import_from_installed_termius() -> Result<InstalledImport, String> {
         ));
     }
 
+    log_store_counts(&records);
     let export = build_export(records);
     let text = serde_json::to_string(&export).map_err(|e| e.to_string())?;
     let import = crate::import::parse_termius_export(&text)?;
-    if import.hosts.is_empty() && import.snippets.is_empty() {
+    if import.hosts.is_empty() && import.snippets.is_empty() && import.unused_keys.is_empty() {
         tracing::warn!(dir = %dir.display(), "Termius database read but no hosts or snippets found");
         return Err(tr(
             "Found the Termius database but could not read any hosts or snippets from it. \
@@ -145,22 +147,31 @@ fn is_termius_running() -> bool {
 // Classify records and join them into the termius-export model.
 // ---------------------------------------------------------------------------
 
-/// The classified record tables, keyed by `local_id`. A record's table is
-/// decided by which fields it has.
+/// The classified record tables, keyed by `local_id`. A record's table is its
+/// object store, or is guessed from its fields when the store has no name.
 #[derive(Default)]
 struct Tables {
     hosts: BTreeMap<i64, Record>,
     configs: BTreeMap<i64, Record>,
     identities: BTreeMap<i64, Record>,
     keys: BTreeMap<i64, Record>,
-    config_identity: BTreeMap<i64, Record>,
+    config_identity: Vec<Record>,
     groups: BTreeMap<i64, Record>,
     tags: BTreeMap<i64, Record>,
     tag_hosts: Vec<Record>,
     snippets: BTreeMap<i64, Record>,
 }
 
-fn build_export(records: Vec<Record>) -> Json {
+fn log_store_counts(records: &[StoredRecord]) {
+    let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for stored in records {
+        let store = stored.store.as_deref().unwrap_or("(unnamed)");
+        *counts.entry(store).or_default() += 1;
+    }
+    tracing::info!(?counts, "Termius records per store");
+}
+
+fn build_export(records: Vec<StoredRecord>) -> Json {
     let tables = classify(records);
     let config_to_identity = map_config_to_identity(&tables);
     let host_tags = map_host_tags(&tables);
@@ -182,37 +193,62 @@ fn build_export(records: Vec<Record>) -> Json {
     })
 }
 
-fn classify(records: Vec<Record>) -> Tables {
+fn classify(records: Vec<StoredRecord>) -> Tables {
     let mut tables = Tables::default();
-    for record in records {
-        let has = |k: &str| record.contains_key(k);
-        if has("address") && has("label") {
-            merge_into(&mut tables.hosts, record);
-        } else if has("parent_group") {
-            merge_into(&mut tables.groups, record);
-        } else if has("host") && has("tag") {
-            tables.tag_hosts.push(record);
-        } else if has("private_key") {
-            merge_into(&mut tables.keys, record);
-        } else if has("username") && has("ssh_key") {
-            merge_into(&mut tables.identities, record);
-        } else if has("ssh_config") && has("identity") {
-            merge_into(&mut tables.config_identity, record);
-        } else if (has("port") || has("identity")) && has("env_variables") {
-            merge_into(&mut tables.configs, record);
-        } else if has("script") && has("label") {
-            // Snippets carry {label, script}. Command history shares `script`
-            // but has no label, so both keys are required. This must precede
-            // the tag rule: a snippet also looks like {label, is_shared}.
-            merge_into(&mut tables.snippets, record);
-        } else if has("label")
-            && has("is_shared")
-            && !(has("username") || has("private_key") || has("ssh_config") || has("script"))
-        {
-            merge_into(&mut tables.tags, record);
+    for StoredRecord { store, record } in records {
+        match store {
+            Some(store) => classify_by_store(&mut tables, &store, record),
+            None => classify_by_fields(&mut tables, record),
         }
     }
     tables
+}
+
+fn classify_by_store(tables: &mut Tables, store: &str, record: Record) {
+    match store {
+        "hosts" => merge_into(&mut tables.hosts, record),
+        "ssh_configs" => merge_into(&mut tables.configs, record),
+        "ssh_identities" => merge_into(&mut tables.identities, record),
+        "ssh_config_identities" | "ssh_config_identities_shared" => {
+            tables.config_identity.push(record)
+        }
+        "groups" => merge_into(&mut tables.groups, record),
+        "tags" => merge_into(&mut tables.tags, record),
+        "tag_hosts" => tables.tag_hosts.push(record),
+        "snippets" => merge_into(&mut tables.snippets, record),
+        "keys" => merge_into(&mut tables.keys, record),
+        _ => {}
+    }
+}
+
+/// The fallback for a database whose store names cannot be read.
+fn classify_by_fields(tables: &mut Tables, record: Record) {
+    let has = |k: &str| record.contains_key(k);
+    if has("address") && has("label") {
+        merge_into(&mut tables.hosts, record);
+    } else if has("parent_group") {
+        merge_into(&mut tables.groups, record);
+    } else if has("host") && has("tag") {
+        tables.tag_hosts.push(record);
+    } else if has("private_key") {
+        merge_into(&mut tables.keys, record);
+    } else if has("username") && has("ssh_key") {
+        merge_into(&mut tables.identities, record);
+    } else if has("ssh_config") && has("identity") {
+        tables.config_identity.push(record);
+    } else if (has("port") || has("identity")) && has("env_variables") {
+        merge_into(&mut tables.configs, record);
+    } else if has("script") && has("label") {
+        // Snippets carry {label, script}. Command history shares `script`
+        // but has no label, so both keys are required. This must precede
+        // the tag rule: a snippet also looks like {label, is_shared}.
+        merge_into(&mut tables.snippets, record);
+    } else if has("label")
+        && has("is_shared")
+        && !(has("username") || has("private_key") || has("ssh_config") || has("script"))
+    {
+        merge_into(&mut tables.tags, record);
+    }
 }
 
 /// Merge a record into its table by `local_id`. A later partial record fills
@@ -257,7 +293,7 @@ fn foreign_key(value: Option<&V8Value>) -> Option<i64> {
 /// ssh_config id -> identity id, from the join table.
 fn map_config_to_identity(tables: &Tables) -> BTreeMap<i64, i64> {
     let mut map = BTreeMap::new();
-    for record in tables.config_identity.values() {
+    for record in &tables.config_identity {
         let config = foreign_key(record.get("ssh_config"));
         let identity = foreign_key(record.get("identity"));
         if let (Some(config), Some(identity)) = (config, identity) {
@@ -370,16 +406,28 @@ fn build_host(
 ) -> Json {
     let config = host.get("ssh_config");
     let config_id = foreign_key(config);
-    let port = inline_port(config).unwrap_or(22);
 
-    let identity = resolve_identity(config, config_id, config_to_identity, tables);
-    let username = identity
-        .map(|i| string_field(i, "username"))
+    // Termius takes each field from the nearest level that sets it.
+    let levels = host_levels(host, tables);
+    let port = levels
+        .iter()
+        .find_map(|level| resolve_port(level.get("ssh_config"), tables))
+        .unwrap_or(22);
+    let identities: Vec<&Record> = levels
+        .iter()
+        .filter_map(|level| resolve_identity(level.get("ssh_config"), config_to_identity, tables))
+        .collect();
+    let username = identities
+        .iter()
+        .find_map(|i| optional_field(i, "username"))
         .unwrap_or_default();
-    let password = identity
-        .and_then(|i| non_empty(string_field(i, "password")))
+    let password = identities
+        .iter()
+        .find_map(|i| optional_field(i, "password"))
         .unwrap_or_default();
-    let key_id = identity.and_then(|i| foreign_key(i.get("ssh_key")));
+    let key_id = identities
+        .iter()
+        .find_map(|i| foreign_key(i.get("ssh_key")));
     // A key whose PEM could not be decrypted is empty: treat it as no key.
     let key_ref = key_id
         .filter(|id| {
@@ -419,18 +467,39 @@ fn build_host(
     })
 }
 
-/// The identity for a host: inline on the ssh_config, else via the join table.
+/// The host, then its groups, nearest first.
+fn host_levels<'a>(host: &'a Record, tables: &'a Tables) -> Vec<&'a Record> {
+    let mut levels = vec![host];
+    let mut seen = BTreeSet::new();
+    let mut next = foreign_key(host.get("group"));
+    // `seen` stops a parent_group cycle in malformed data.
+    while let Some(group) = next
+        .filter(|&id| seen.insert(id))
+        .and_then(|id| tables.groups.get(&id))
+    {
+        levels.push(group);
+        next = foreign_key(group.get("parent_group"));
+    }
+    levels
+}
+
+/// The identity of an ssh_config: inline, else on the standalone config
+/// record, else via the join table.
 fn resolve_identity<'a>(
-    config: Option<&'a V8Value>,
-    config_id: Option<i64>,
+    config: Option<&V8Value>,
     config_to_identity: &BTreeMap<i64, i64>,
     tables: &'a Tables,
 ) -> Option<&'a Record> {
+    let config_id = foreign_key(config);
     let inline = config
         .and_then(V8Value::as_object)
         .and_then(|map| foreign_key(map.get("identity")));
-    let identity_id =
-        inline.or_else(|| config_id.and_then(|id| config_to_identity.get(&id).copied()))?;
+    let standalone = config_id
+        .and_then(|id| tables.configs.get(&id))
+        .and_then(|c| foreign_key(c.get("identity")));
+    let identity_id = inline
+        .or(standalone)
+        .or_else(|| config_id.and_then(|id| config_to_identity.get(&id).copied()))?;
     tables.identities.get(&identity_id)
 }
 
@@ -454,10 +523,19 @@ fn resolve_startup_snippet(
         .then(|| format!("s{snippet_id}"))
 }
 
-fn inline_port(config: Option<&V8Value>) -> Option<u16> {
-    config?
-        .as_object()
-        .and_then(|map| map.get("port"))
+/// The port of an ssh_config: inline, else on the standalone config record.
+fn resolve_port(config: Option<&V8Value>, tables: &Tables) -> Option<u16> {
+    let inline = config
+        .and_then(V8Value::as_object)
+        .and_then(|map| port_number(map.get("port")));
+    inline.or_else(|| {
+        let standalone = tables.configs.get(&foreign_key(config)?)?;
+        port_number(standalone.get("port"))
+    })
+}
+
+fn port_number(value: Option<&V8Value>) -> Option<u16> {
+    value
         .and_then(V8Value::as_i64)
         .and_then(|p| u16::try_from(p).ok())
         .filter(|&p| p != 0)
@@ -504,11 +582,20 @@ mod tests {
         }
         V8Value::Object(map)
     }
-    fn record(pairs: &[(&str, V8Value)]) -> Record {
-        let V8Value::Object(map) = obj(pairs) else {
+    fn record(pairs: &[(&str, V8Value)]) -> StoredRecord {
+        let V8Value::Object(record) = obj(pairs) else {
             unreachable!()
         };
-        map
+        StoredRecord {
+            store: None,
+            record,
+        }
+    }
+    fn stored(store: &str, pairs: &[(&str, V8Value)]) -> StoredRecord {
+        StoredRecord {
+            store: Some(store.to_string()),
+            ..record(pairs)
+        }
     }
 
     #[test]
@@ -602,5 +689,214 @@ mod tests {
         let import = crate::import::parse_termius_export(&text).unwrap();
         assert_eq!(import.hosts.len(), 1);
         assert_eq!(import.hosts[0].username.as_deref(), Some("root"));
+    }
+
+    fn parse(records: Vec<StoredRecord>) -> crate::import::TermiusImport {
+        let text = serde_json::to_string(&build_export(records)).unwrap();
+        crate::import::parse_termius_export(&text).unwrap()
+    }
+
+    fn group(id: i64, name: &str, parent: V8Value, config: V8Value) -> StoredRecord {
+        record(&[
+            ("local_id", int(id)),
+            ("label", s(name)),
+            ("parent_group", parent),
+            ("ssh_config", config),
+        ])
+    }
+
+    fn identity(id: i64, username: &str, ssh_key: V8Value) -> StoredRecord {
+        record(&[
+            ("local_id", int(id)),
+            ("username", s(username)),
+            ("ssh_key", ssh_key),
+        ])
+    }
+
+    fn key(id: i64, pem: &str) -> StoredRecord {
+        record(&[
+            ("local_id", int(id)),
+            ("label", s("key")),
+            ("private_key", s(pem)),
+        ])
+    }
+
+    #[test]
+    fn a_key_no_host_uses_is_kept() {
+        let import = parse(vec![key(40, "SPARE KEY")]);
+        assert_eq!(import.unused_keys[0].pem, "SPARE KEY");
+    }
+
+    #[test]
+    fn host_inherits_each_field_from_its_groups() {
+        let import = parse(vec![
+            record(&[
+                ("local_id", int(1)),
+                ("label", s("web")),
+                ("address", s("10.0.0.1")),
+                ("group", int(3)),
+            ]),
+            group(
+                3,
+                "child",
+                int(2),
+                obj(&[("local_id", int(10)), ("identity", int(20))]),
+            ),
+            group(2, "parent", V8Value::Null, int(11)),
+            record(&[
+                ("local_id", int(11)),
+                ("port", int(2200)),
+                ("env_variables", V8Value::Null),
+            ]),
+            record(&[
+                ("local_id", int(100)),
+                ("ssh_config", int(11)),
+                ("identity", int(21)),
+            ]),
+            identity(20, "child-user", V8Value::Null),
+            identity(21, "parent-user", int(40)),
+            key(40, "PARENT KEY"),
+        ]);
+
+        let host = &import.hosts[0];
+        assert_eq!(host.username.as_deref(), Some("child-user"));
+        assert_eq!(host.key_pem.as_deref(), Some("PARENT KEY"));
+        assert_eq!(host.port, 2200);
+        assert_eq!(host.group_path, vec!["parent", "child"]);
+    }
+
+    #[test]
+    fn host_values_win_over_group_values() {
+        let import = parse(vec![
+            record(&[
+                ("local_id", int(1)),
+                ("label", s("web")),
+                ("address", s("10.0.0.1")),
+                ("group", int(2)),
+                ("ssh_config", int(10)),
+            ]),
+            record(&[
+                ("local_id", int(10)),
+                ("port", int(2222)),
+                ("identity", int(20)),
+                ("env_variables", V8Value::Null),
+            ]),
+            group(
+                2,
+                "infra",
+                V8Value::Null,
+                obj(&[
+                    ("local_id", int(11)),
+                    ("port", int(2200)),
+                    ("identity", int(21)),
+                ]),
+            ),
+            identity(20, "own-user", V8Value::Null),
+            identity(21, "group-user", int(40)),
+            key(40, "GROUP KEY"),
+        ]);
+
+        let host = &import.hosts[0];
+        assert_eq!(host.port, 2222);
+        assert_eq!(host.username.as_deref(), Some("own-user"));
+        assert_eq!(host.key_pem.as_deref(), Some("GROUP KEY"));
+    }
+
+    #[test]
+    fn group_cycle_terminates() {
+        let import = parse(vec![
+            record(&[
+                ("local_id", int(1)),
+                ("label", s("web")),
+                ("address", s("10.0.0.1")),
+                ("group", int(2)),
+            ]),
+            group(2, "a", int(3), V8Value::Null),
+            group(3, "b", int(2), V8Value::Null),
+        ]);
+        assert_eq!(import.hosts.len(), 1);
+        assert_eq!(import.hosts[0].port, 22);
+    }
+
+    #[test]
+    fn other_stores_do_not_become_tags() {
+        let labelled = |store: &str, id: i64, name: &str| {
+            stored(
+                store,
+                &[
+                    ("local_id", int(id)),
+                    ("label", s(name)),
+                    ("is_shared", V8Value::Bool(false)),
+                ],
+            )
+        };
+        let export = build_export(vec![
+            stored(
+                "hosts",
+                &[
+                    ("local_id", int(1)),
+                    ("label", s("web")),
+                    ("address", s("10.0.0.1")),
+                ],
+            ),
+            labelled("pf_rules", 5, "forward"),
+            labelled("tags", 5, "prod"),
+            labelled("pf_rules", 6, "other forward"),
+            labelled("snippets_packages", 7, "package"),
+            stored("tag_hosts", &[("host", int(1)), ("tag", int(5))]),
+        ]);
+        assert_eq!(export["tags"], json!([{ "id": "t5", "name": "prod" }]));
+        assert_eq!(export["hosts"][0]["tags"], json!(["t5"]));
+    }
+
+    #[test]
+    fn a_host_resolves_from_named_stores() {
+        let reference = |id: i64| obj(&[("id", int(900 + id)), ("local_id", int(id))]);
+        let import = parse(vec![
+            stored(
+                "hosts",
+                &[
+                    ("local_id", int(1)),
+                    ("label", s("web")),
+                    ("address", s("10.0.0.1")),
+                    ("group", reference(2)),
+                    ("ssh_config", reference(10)),
+                ],
+            ),
+            stored("ssh_configs", &[("local_id", int(10)), ("port", int(2222))]),
+            // The two join stores repeat ids, and both must count.
+            stored(
+                "ssh_config_identities_shared",
+                &[
+                    ("local_id", int(1)),
+                    ("ssh_config", reference(11)),
+                    ("identity", reference(21)),
+                ],
+            ),
+            stored(
+                "ssh_config_identities",
+                &[
+                    ("local_id", int(1)),
+                    ("ssh_config", reference(10)),
+                    ("identity", reference(20)),
+                ],
+            ),
+            stored(
+                "ssh_identities",
+                &[
+                    ("local_id", int(20)),
+                    ("username", s("deploy")),
+                    ("ssh_key", reference(40)),
+                ],
+            ),
+            stored("keys", &[("local_id", int(40)), ("private_key", s("PEM"))]),
+            stored("groups", &[("local_id", int(2)), ("label", s("infra"))]),
+        ]);
+
+        let host = &import.hosts[0];
+        assert_eq!(host.port, 2222);
+        assert_eq!(host.username.as_deref(), Some("deploy"));
+        assert_eq!(host.key_pem.as_deref(), Some("PEM"));
+        assert_eq!(host.group_path, vec!["infra"]);
     }
 }

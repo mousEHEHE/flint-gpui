@@ -24,7 +24,7 @@ use crate::core_errors::tr_error;
 use crate::i18n::{tr, tr_in};
 use crate::import::{
     backup_host, parse_termius_export, scan_all, ImportSource, ImportedHost, ImportedJump,
-    ImportedSnippet, JumpTarget,
+    ImportedKey, ImportedSnippet, JumpTarget,
 };
 use crate::import_files::{self, FileHosts};
 use crate::mcp::escape::visible_line;
@@ -154,6 +154,7 @@ enum Picked {
 struct LoadedFile {
     hosts: Vec<LoadedHost>,
     snippets: Vec<ImportedSnippet>,
+    keys: Vec<ImportedKey>,
     skipped: Vec<String>,
     /// Notes on how complete the read is, such as Termius still running.
     warnings: Vec<String>,
@@ -164,6 +165,7 @@ impl From<FileHosts> for LoadedFile {
         Self {
             hosts: file.hosts.into_iter().map(load_host).collect(),
             snippets: Vec::new(),
+            keys: Vec::new(),
             skipped: file.skipped,
             warnings: file.warnings,
         }
@@ -213,6 +215,7 @@ fn loaded_file_from_import(
     Ok(LoadedFile {
         hosts: import.hosts.into_iter().map(load_host).collect(),
         snippets: import.snippets,
+        keys: import.unused_keys,
         skipped: import.skipped,
         warnings,
     })
@@ -222,6 +225,9 @@ pub struct ImportView {
     vault_state: Entity<VaultState>,
     candidates: Vec<Candidate>,
     snippets: Vec<SnippetCandidate>,
+    /// Keys of the loaded file that no host of it uses, shown as one row.
+    unused_keys: Vec<ImportedKey>,
+    is_unused_keys_selected: bool,
     /// The scan of the ssh config and PuTTY has not come back yet.
     is_scanning: bool,
     /// User-facing problem with the last "load from file" or import attempt.
@@ -261,6 +267,8 @@ impl ImportView {
             vault_state,
             candidates: Vec::new(),
             snippets: Vec::new(),
+            unused_keys: Vec::new(),
+            is_unused_keys_selected: false,
             is_scanning: true,
             file_error: None,
             file_skipped: Vec::new(),
@@ -357,6 +365,16 @@ impl ImportView {
         self.candidates.iter().filter(|c| c.is_selected).count()
             + self.snippets.iter().filter(|s| s.is_selected).count()
             + usize::from(self.is_unused_selected())
+            + usize::from(self.has_unused_keys_row() && self.is_unused_keys_selected)
+    }
+
+    fn has_unused_keys_row(&self) -> bool {
+        !self.unused_keys.is_empty()
+    }
+
+    fn toggle_unused_keys(&mut self, cx: &mut Context<Self>) {
+        self.is_unused_keys_selected = !self.is_unused_keys_selected;
+        cx.notify();
     }
 
     fn is_unused_selected(&self) -> bool {
@@ -400,6 +418,7 @@ impl ImportView {
         if let Some(backup) = &mut self.open_backup {
             backup.is_unused_selected = is_selected;
         }
+        self.is_unused_keys_selected = is_selected;
         cx.notify();
     }
 
@@ -603,7 +622,8 @@ impl ImportView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.file_error = if !file.hosts.is_empty() || !file.snippets.is_empty() {
+        let is_empty = file.hosts.is_empty() && file.snippets.is_empty() && file.keys.is_empty();
+        self.file_error = if !is_empty {
             None
         } else if file.skipped.is_empty() {
             Some(tr("There are no hosts or snippets in it.").to_string())
@@ -615,6 +635,11 @@ impl ImportView {
         }
         self.file_skipped = file.skipped;
         self.file_warnings = file.warnings;
+        self.unused_keys = match self.vault_state.read(cx).manager() {
+            Some(vm) => keys_not_stored(vm, file.keys),
+            None => file.keys,
+        };
+        self.is_unused_keys_selected = true;
         self.candidates
             .retain(|c| !c.host.source.is_other_program_file());
         let existing = Self::existing_addresses(&self.vault_state, cx);
@@ -667,6 +692,11 @@ impl ImportView {
             .map(|s| s.snippet.clone())
             .collect();
 
+        let keys = match self.is_unused_keys_selected {
+            true => self.unused_keys.clone(),
+            false => Vec::new(),
+        };
+
         let choice = self.backup_choice();
         let backup = self.open_backup.as_ref().map(|open| &open.records);
         let counts = self.vault_state.update(cx, |vs, _| {
@@ -674,7 +704,7 @@ impl ImportView {
                 tracing::error!("import attempted with a locked vault");
                 return None;
             };
-            Some(write_all(vm, &selected, &snippets, backup, &choice))
+            Some(write_all(vm, &selected, &snippets, &keys, backup, &choice))
         });
 
         // Closing with "Imported 0 hosts." would read as a success.
@@ -702,6 +732,18 @@ fn backup_problem(error: &BackupError) -> String {
     )
 }
 
+/// The keys whose text the vault does not hold yet.
+fn keys_not_stored(vm: &VaultManager, mut keys: Vec<ImportedKey>) -> Vec<ImportedKey> {
+    let summaries = vm.list_keys().unwrap_or_default();
+    let stored: HashSet<&str> = summaries
+        .iter()
+        .filter_map(|summary| vm.get_key(summary.id).ok())
+        .map(|key| key.pem.trim())
+        .collect();
+    keys.retain(|key| !stored.contains(key.pem.trim()));
+    keys
+}
+
 /// The secondary text of the "Other keys and proxies" row, or `None` without such a row.
 fn unused_summary(names: &[&str], has_proxy_rule: bool) -> Option<String> {
     let mut parts: Vec<&str> = names.to_vec();
@@ -718,13 +760,14 @@ pub struct ImportCounts {
     /// Snippets created. One whose name was already taken is left alone and
     /// not counted.
     snippets_added: usize,
-    /// Hosts whose key could not be read or decoded. Those were imported
+    /// Keys that could not be read or decoded. Their hosts were imported
     /// with fallback auth.
     keys_failed: usize,
     /// `ProxyJump`s that could not be turned into a link: those hosts were
     /// imported as direct connections.
     jumps_skipped: usize,
-    /// Keys and proxies a backup brought, also the ones its hosts use.
+    /// Keys and proxies a backup brought, also the ones its hosts use. The
+    /// keys also count the new ones no host uses.
     keys_added: usize,
     proxies_added: usize,
     /// Hosts of a backup whose key it does not hold.
@@ -860,19 +903,22 @@ fn write_all(
     vm: &mut VaultManager,
     selected: &[(ImportedHost, Option<String>, Option<String>)],
     snippets: &[ImportedSnippet],
+    keys: &[ImportedKey],
     backup: Option<&Backup>,
     choice: &BackupChoice,
 ) -> ImportCounts {
     let mut counts = ImportCounts::default();
     let saved = vm.batch(|vm| {
         counts = write_selected(vm, selected, snippets);
+        // After the hosts, so a key they share keeps the name they gave it.
+        add_unused_keys(vm, keys, &mut counts);
         let Some(backup) = backup else { return };
         // Its save waits for the batch, so the error comes from there.
         let (brought, _) = vm.import_backup(backup, choice);
         counts.added += brought.hosts;
         counts.snippets_added += brought.snippets;
         counts.jumps_skipped += brought.jumps_lost;
-        counts.keys_added = brought.keys;
+        counts.keys_added += brought.keys;
         counts.proxies_added = brought.proxies;
         counts.keys_missing = brought.keys_missing;
         counts.autostarts_off = brought.autostarts_off;
@@ -885,6 +931,19 @@ fn write_all(
         counts.save_error = Some(tr_error(&e));
     }
     counts
+}
+
+fn add_unused_keys(vm: &mut VaultManager, keys: &[ImportedKey], counts: &mut ImportCounts) {
+    let key_count = |vm: &VaultManager| vm.list_keys().map_or(0, |keys| keys.len());
+    let before = key_count(vm);
+    for key in keys {
+        let added = vm.add_key_dedup(key.name.clone(), key.pem.clone(), key.passphrase.clone());
+        if let Err(e) = added {
+            tracing::warn!(name = key.name, error = %e, "could not import key");
+            counts.keys_failed += 1;
+        }
+    }
+    counts.keys_added += key_count(vm) - before;
 }
 
 /// Write every selected row into the vault in one batch, then link the
@@ -1239,7 +1298,10 @@ impl Render for ImportView {
         let (danger, warning) = (theme.danger, theme.warning);
         let host_count = self.candidates.len();
         let snippet_count = self.snippets.len();
-        let total = host_count + snippet_count + usize::from(self.has_unused_row());
+        let total = host_count
+            + snippet_count
+            + usize::from(self.has_unused_row())
+            + usize::from(self.has_unused_keys_row());
         let selected = self.selected_count();
 
         let summary = if total == 0 && self.is_scanning {
@@ -1553,10 +1615,26 @@ impl ImportView {
             .when(c.is_in_vault, |el| el.child(exists_marker(cx)));
             list_items.push(row.into_any_element());
         }
+        list_items.extend(self.render_unused_rows(cx));
+        list_items
+    }
+
+    fn render_unused_rows(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        if self.has_unused_keys_row() {
+            let names: Vec<&str> = self.unused_keys.iter().map(|k| k.name.as_str()).collect();
+            let row = list_row(
+                "import-keys-row",
+                Checkbox::new("import-keys-check").checked(self.is_unused_keys_selected),
+                tr("SSH keys").to_string(),
+                names.join(", "),
+                false,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_unused_keys(cx)));
+            rows.push(row.into_any_element());
+        }
         let backup = self.open_backup.as_ref();
         if let Some((backup, names)) = backup.and_then(|b| Some((b, b.unused.clone()?))) {
-            let is_first = self.candidates.is_empty() && self.snippets.is_empty();
-            list_items.push(section_head(tr("Not used by a host"), is_first));
             let row = list_row(
                 "import-unused-row",
                 Checkbox::new("import-unused-check").checked(backup.is_unused_selected),
@@ -1565,9 +1643,13 @@ impl ImportView {
                 false,
             )
             .on_click(cx.listener(|this, _, _, cx| this.toggle_unused(cx)));
-            list_items.push(row.into_any_element());
+            rows.push(row.into_any_element());
         }
-        list_items
+        if !rows.is_empty() {
+            let is_first = self.candidates.is_empty() && self.snippets.is_empty();
+            rows.insert(0, section_head(tr("Not used by a host"), is_first));
+        }
+        rows
     }
 }
 
@@ -2226,10 +2308,35 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
             ..Default::default()
         };
         let hosts = [(termius_host("db", None), None, None)];
-        let counts = write_all(&mut vm, &hosts, &[], Some(&backup), &choice);
+        let counts = write_all(&mut vm, &hosts, &[], &[], Some(&backup), &choice);
         assert_eq!((counts.added, counts.keys_added), (3, 1));
         assert_eq!(counts.save_error, None);
         assert_eq!(vm.list_entries().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn keys_no_host_uses_are_stored_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut vm = test_vault(&dir);
+        let key = |pem: &str, passphrase: Option<&str>| ImportedKey {
+            name: "spare".to_string(),
+            pem: pem.to_string(),
+            passphrase: passphrase.map(str::to_string),
+        };
+        let keys = [
+            key("not a key", None),
+            key(PLAIN_KEY, None),
+            key(ENCRYPTED_KEY, Some("secret")),
+        ];
+        let choice = BackupChoice::default();
+
+        let counts = write_all(&mut vm, &[], &[], &keys, None, &choice);
+        assert_eq!((counts.keys_added, counts.keys_failed), (2, 1));
+        assert_eq!(vm.list_keys().unwrap().len(), 2);
+        assert_eq!(keys_not_stored(&vm, keys.to_vec()).len(), 1);
+
+        let counts = write_all(&mut vm, &[], &[], &keys[1..], None, &choice);
+        assert_eq!((counts.keys_added, counts.keys_failed), (0, 0));
     }
 
     #[test]
@@ -2243,7 +2350,7 @@ rPsm5Jy1UfbG8+m0J7gky/ZrNv/D6t4V1tbNHx7uAoAbKdhFjg08MADGiNbx1C/5P+INJ3
         std::fs::create_dir(&path).unwrap();
         let hosts = [(termius_host("db", None), None, None)];
         let choice = BackupChoice::default();
-        let counts = write_all(&mut vm, &hosts, &[], Some(&backup), &choice);
+        let counts = write_all(&mut vm, &hosts, &[], &[], Some(&backup), &choice);
         assert_eq!(counts.added, 1);
         assert!(counts.save_error.is_some());
         let (message, has_problem) = counts.message();
