@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use crate::core_errors::tr_error;
@@ -11,16 +12,17 @@ use crate::ui::{motion, rems_from_px, scaled_px};
 use crate::{key, trf, trn};
 use gpui::prelude::*;
 use gpui::{
-    actions, canvas, div, px, Anchor, App, Bounds, ClickEvent, ClipboardItem, Context, Div,
-    ElementId, Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    MouseDownEvent, Pixels, Point, ScrollHandle, SharedString, Stateful, Window,
+    actions, canvas, div, px, Anchor, App, ClickEvent, ClipboardItem, Context, Div, ElementId,
+    Entity, EventEmitter, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Point, ScrollHandle, ScrollStrategy, SharedString, Stateful, Window,
 };
 use gpui_component::{
     h_flex,
     input::{Escape, Input, InputState},
     spinner::Spinner,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Icon, IconName, Sizable as _,
+    v_flex, v_virtual_list, ActiveTheme as _, Icon, IconName, Sizable as _,
+    VirtualListScrollHandle,
 };
 use uuid::Uuid;
 
@@ -212,14 +214,39 @@ fn keep_visible(selected: &mut Vec<Uuid>, visible: &[Uuid]) {
     selected.retain(|id| visible.contains(id));
 }
 
-/// The scroll offset that brings `row` into `list`, moved no further than needed.
-fn offset_showing(row: Bounds<Pixels>, list: Bounds<Pixels>, offset: Pixels) -> Pixels {
-    if row.top() < list.top() {
-        offset + list.top() - row.top()
-    } else if row.bottom() > list.bottom() {
-        offset + list.bottom() - row.bottom()
-    } else {
-        offset
+/// One line of the list. Only the lines in view are drawn, so each has a set height.
+enum ListRow {
+    Space(f32),
+    Header {
+        name: String,
+        group: Option<Uuid>,
+        count: usize,
+        /// The place among the hosts of the first one under it.
+        first_ix: usize,
+        space_above: f32,
+    },
+    Draft(ServerEntrySummary),
+    Host {
+        ix: usize,
+        entry: ServerEntrySummary,
+    },
+    /// Says that more hosts match outside the filters.
+    Outside(String),
+}
+
+const HEADER_HEIGHT: f32 = 28.;
+const SPACE_ABOVE_OUTSIDE: f32 = 8.;
+
+/// The height of a row with the space around it, in px at 100%.
+fn list_row_height(row: &ListRow, next: Option<&ListRow>) -> f32 {
+    match row {
+        ListRow::Space(height) => *height,
+        ListRow::Header { space_above, .. } => space_above + HEADER_HEIGHT + flint_theme::row_gap(),
+        ListRow::Draft(_) | ListRow::Host { .. } => {
+            let has_gap = matches!(next, Some(ListRow::Host { .. }));
+            flint_theme::row_height() + if has_gap { flint_theme::row_gap() } else { 0. }
+        }
+        ListRow::Outside(_) => SPACE_ABOVE_OUTSIDE + flint_theme::button_height(),
     }
 }
 
@@ -275,7 +302,7 @@ pub struct ServersView {
     /// Picked with the keys or Cmd/Shift+click. The last one is where the
     /// arrow keys move from.
     selected: Vec<Uuid>,
-    list_scroll: ScrollHandle,
+    list_scroll: VirtualListScrollHandle,
     tab_scroll: ScrollHandle,
     /// The scope and the width the filter tabs last scrolled to the picked one for.
     tabs_shown_for: Option<(HostScope, Pixels)>,
@@ -391,7 +418,7 @@ impl ServersView {
             focus_handle: cx.focus_handle().tab_stop(true),
             vault_state,
             selected: Vec::new(),
-            list_scroll: ScrollHandle::new(),
+            list_scroll: VirtualListScrollHandle::new(),
             tab_scroll: ScrollHandle::new(),
             tabs_shown_for: None,
             host_to_show: None,
@@ -803,7 +830,7 @@ impl ServersView {
         id: Uuid,
         in_inspector: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> PopoverMenu {
         let is_menu_open = if in_inspector {
             self.is_inspector_menu_open
         } else {
@@ -870,6 +897,19 @@ impl ServersView {
             })
             .child(Icon::new(IconName::Ellipsis).size(rems_from_px(14.)));
 
+        let menu_id: ElementId = if in_inspector {
+            "inspector-more".into()
+        } else {
+            ("server-row-more", ix).into()
+        };
+        let menu = PopoverMenu::new(menu_id, is_menu_open, trigger)
+            .anchor(Anchor::TopRight)
+            .position(self.row_menu_at.filter(|_| !in_inspector));
+        // The items read the vault, too slow for every row in view.
+        if !is_menu_open {
+            return menu;
+        }
+
         let sharing_items: Vec<ContextMenuItem> =
             host_sharing::menu_choices(&self.vault_state, id, cx)
                 .into_iter()
@@ -902,11 +942,6 @@ impl ServersView {
         let add_tag = host_labels::tag_menu("row-menu-tag", &self.vault_state, cx, pick);
         let delete_hosts = self.hosts_for_row(id);
 
-        let menu_id: ElementId = if in_inspector {
-            "inspector-more".into()
-        } else {
-            ("server-row-more", ix).into()
-        };
         let open_items = vec![
             ContextMenuItem::new(
                 "row-menu-new-tab",
@@ -983,21 +1018,18 @@ impl ServersView {
         )
         .bound_shortcut(keymap::label("hosts.delete", cx))
         .danger();
-        PopoverMenu::new(menu_id, is_menu_open, trigger)
-            .anchor(Anchor::TopRight)
-            .position(self.row_menu_at.filter(|_| !in_inspector))
-            .groups([
-                open_items,
-                edit_items,
-                vec![move_to_group, add_tag],
-                export_key.into_iter().chain(sharing_items).collect(),
-                vec![delete_item],
-            ])
-            .on_dismiss(cx.listener(move |this, _, _, cx| {
-                this.menu_dismissed_at = Some((id, Instant::now()));
-                this.close_menus();
-                cx.notify();
-            }))
+        menu.groups([
+            open_items,
+            edit_items,
+            vec![move_to_group, add_tag],
+            export_key.into_iter().chain(sharing_items).collect(),
+            vec![delete_item],
+        ])
+        .on_dismiss(cx.listener(move |this, _, _, cx| {
+            this.menu_dismissed_at = Some((id, Instant::now()));
+            this.close_menus();
+            cx.notify();
+        }))
     }
 
     fn is_signed_in(&self, cx: &App) -> bool {
@@ -1115,15 +1147,12 @@ impl ServersView {
         name: &str,
         group: Option<Uuid>,
         count: usize,
-        is_first: bool,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         h_flex()
             .id(SharedString::from(format!("group-header-{name}")))
             .w_full()
-            .h(rems_from_px(28.))
-            .mt(rems_from_px(if is_first { 8. } else { 16. }))
-            .mb(rems_from_px(flint_theme::row_gap()))
+            .h(rems_from_px(HEADER_HEIGHT))
             .px(rems_from_px(ROW_INSET))
             .gap(rems_from_px(6.))
             .items_center()
@@ -1161,30 +1190,29 @@ impl ServersView {
             .into_any_element()
     }
 
-    /// The hosts of one folder, one row each, a small gap between them.
-    fn host_rows(
-        &self,
-        entries: Vec<ServerEntrySummary>,
-        first_ix: usize,
-        now: i64,
-        draft: Option<&ServerEntrySummary>,
-        cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
-        let rows: Vec<gpui::AnyElement> = draft
-            .map(|draft| draft_row(draft, cx))
-            .into_iter()
-            .chain(
-                entries
-                    .into_iter()
-                    .enumerate()
-                    .map(|(pos, entry)| self.server_row(first_ix + pos, entry, now, cx)),
-            )
-            .collect();
-        v_flex()
-            .w_full()
-            .gap(rems_from_px(flint_theme::row_gap()))
-            .children(rows)
-            .into_any_element()
+    fn list_row(&self, row: &ListRow, now: i64, cx: &mut Context<Self>) -> Div {
+        // The padding is on the row, so the plates keep off the pane's edges.
+        let line = div().w_full().px(rems_from_px(8.));
+        match row {
+            ListRow::Space(_) => line,
+            ListRow::Header {
+                name,
+                group,
+                count,
+                first_ix,
+                space_above,
+            } => {
+                let header = self.group_header(name, *group, *count, cx);
+                line.pt(rems_from_px(*space_above))
+                    .child(self.arriving_header(*first_ix, header))
+            }
+            ListRow::Draft(draft) => line.child(draft_row(draft, cx)),
+            ListRow::Host { ix, entry } => line.child(self.server_row(*ix, entry.clone(), now, cx)),
+            ListRow::Outside(text) => line.pt(rems_from_px(SPACE_ABOVE_OUTSIDE)).child(
+                self.outside_line(text.clone(), cx)
+                    .px(rems_from_px(ROW_INSET)),
+            ),
+        }
     }
 
     fn row_presence(&self, ix: usize) -> f32 {
@@ -1299,9 +1327,6 @@ impl ServersView {
             .rounded(rems_from_px(flint_theme::row_radius()))
             .cursor_pointer()
             .when_some(fill, |row, fill| row.bg(fill))
-            .when(self.host_to_show == Some(id), |row| {
-                row.child(scroll_into_view(self.list_scroll.clone()))
-            })
             .hover(move |s| s.bg(hover_fill))
             .on_drag(dragged, move |_, _, _, cx| {
                 cx.new(|_| DraggedHostsPreview(drag_label.clone()))
@@ -1433,25 +1458,6 @@ fn main_width(window: &Window, cx: &App) -> f32 {
 /// Whether a right pane `pane_width` wide fits beside a usable list.
 fn has_room_for_pane(pane_width: f32, window: &Window, cx: &App) -> bool {
     main_width(window, cx) >= MIN_LIST_WIDTH + pane_width
-}
-
-/// A child of the row that scrolls `list` to it.
-fn scroll_into_view(list: ScrollHandle) -> impl IntoElement {
-    canvas(
-        move |row, window, _| {
-            let mut offset = list.offset();
-            let shown = offset_showing(row, list.bounds(), offset.y);
-            if shown != offset.y {
-                offset.y = shown;
-                list.set_offset(offset);
-                // The rows of this frame are placed already.
-                window.on_next_frame(|window, _| window.refresh());
-            }
-        },
-        |_, _, _, _| {},
-    )
-    .absolute()
-    .size_full()
 }
 
 /// `list` knows its size only once drawn, and what is drawn beside it depends on that.
@@ -2215,7 +2221,8 @@ impl ServersView {
         &self,
         filtered: Vec<ServerEntrySummary>,
         draft: Option<ServerEntrySummary>,
-        footer: Option<Div>,
+        outside: Option<String>,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
         let mut grouped: BTreeMap<String, Vec<ServerEntrySummary>> = BTreeMap::new();
@@ -2251,54 +2258,87 @@ impl ServersView {
             })
             .unwrap_or_default();
         let now = crate::ui::sidebar::unix_now();
-        let mut content: Vec<gpui::AnyElement> = Vec::new();
-        let mut ix = 0usize;
-        for (group_name, entries) in grouped {
-            let group = group_ids.get(&group_name).copied();
-            let count = entries.len();
+        let mut rows: Vec<ListRow> = Vec::new();
+        let mut host_count = 0;
+        for (name, entries) in grouped {
             // The group picked alone is named by its tab.
-            if self.scope == HostScope::Group(group_name.clone()) {
-                content.push(div().h(rems_from_px(8.)).into_any_element());
+            if self.scope == HostScope::Group(name.clone()) {
+                rows.push(ListRow::Space(8.));
             } else {
-                let header = self.group_header(&group_name, group, count, ix == 0, cx);
-                content.push(self.arriving_header(ix, header));
+                rows.push(ListRow::Header {
+                    group: group_ids.get(&name).copied(),
+                    count: entries.len(),
+                    first_ix: host_count,
+                    space_above: if rows.is_empty() { 8. } else { 16. },
+                    name: name.clone(),
+                });
             }
-            let is_draft_here = draft_group.as_ref() == Some(&Some(group_name));
-            let draft_here = draft.as_ref().filter(|_| is_draft_here);
-            content.push(self.host_rows(entries, ix, now, draft_here, cx));
-            ix += count;
+            let is_draft_here = draft_group.as_ref() == Some(&Some(name));
+            rows.extend(draft.clone().filter(|_| is_draft_here).map(ListRow::Draft));
+            for entry in entries {
+                rows.push(ListRow::Host {
+                    ix: host_count,
+                    entry,
+                });
+                host_count += 1;
+            }
         }
         if !ungrouped.is_empty() || is_draft_ungrouped {
             // A heading only under folders; alone, the rows need no title.
             if has_groups {
-                let header = self.group_header(tr("Ungrouped"), None, ungrouped.len(), false, cx);
-                content.push(self.arriving_header(ix, header));
+                rows.push(ListRow::Header {
+                    name: tr("Ungrouped").to_string(),
+                    group: None,
+                    count: ungrouped.len(),
+                    first_ix: host_count,
+                    space_above: 16.,
+                });
             } else {
-                content.push(div().h(rems_from_px(8.)).into_any_element());
+                rows.push(ListRow::Space(8.));
             }
-            let draft_here = draft.as_ref().filter(|_| is_draft_ungrouped);
-            content.push(self.host_rows(ungrouped, ix, now, draft_here, cx));
+            rows.extend(draft.filter(|_| is_draft_ungrouped).map(ListRow::Draft));
+            for entry in ungrouped {
+                rows.push(ListRow::Host {
+                    ix: host_count,
+                    entry,
+                });
+                host_count += 1;
+            }
         }
-        content.extend(footer.map(|footer| {
-            let footer = footer.px(rems_from_px(ROW_INSET)).mt(rems_from_px(8.));
-            footer.into_any_element()
-        }));
-        // The padding is on the inner column, so the row plates keep off
-        // the pane's edges whatever the scroll container does with its own.
-        div()
-            .id("servers-list")
-            .track_scroll(&self.list_scroll)
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(
-                v_flex()
-                    .w_full()
-                    .px(rems_from_px(8.))
-                    .pb(rems_from_px(16.))
-                    .children(content),
-            )
-            .into_any_element()
+        rows.extend(outside.map(ListRow::Outside));
+        rows.push(ListRow::Space(16.));
+
+        let shown_row = self.host_to_show.and_then(|id| {
+            rows.iter()
+                .position(|row| matches!(row, ListRow::Host { entry, .. } if entry.id == id))
+        });
+        if let Some(row) = shown_row {
+            self.list_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        let heights = rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let height = rems_from_px(list_row_height(row, rows.get(ix + 1)));
+                gpui::size(px(0.), height.to_pixels(window.rem_size()))
+            })
+            .collect();
+        v_virtual_list(
+            cx.entity(),
+            "servers-list",
+            Rc::new(heights),
+            move |this, range, _, cx| {
+                rows[range]
+                    .iter()
+                    .map(|row| this.list_row(row, now, cx))
+                    .collect()
+            },
+        )
+        .track_scroll(&self.list_scroll)
+        .flex_1()
+        .min_h_0()
+        .into_any_element()
     }
 
     /// What the group and tags in force leave out: "Berlin, #prod".
@@ -2313,7 +2353,7 @@ impl ServersView {
     }
 
     /// Says that the search also matches hosts the group or tags hide.
-    fn matches_outside(&self, shown_count: usize, cx: &mut Context<Self>) -> Option<Div> {
+    fn matches_outside(&self, shown_count: usize, cx: &App) -> Option<String> {
         let search = self.search.trim().to_lowercase();
         if search.is_empty() {
             return None;
@@ -2327,13 +2367,16 @@ impl ServersView {
         if outside == 0 {
             return None;
         }
-        let text = trn!(
+        Some(trn!(
             outside,
             "{count} more outside {place}",
             "{count} more outside {place}",
             place = self.filter_label()
-        );
-        let line = h_flex()
+        ))
+    }
+
+    fn outside_line(&self, text: String, cx: &mut Context<Self>) -> Div {
+        h_flex()
             .gap(rems_from_px(8.))
             .items_center()
             .text_size(rems_from_px(13.))
@@ -2342,8 +2385,7 @@ impl ServersView {
             .child(
                 controls::quiet_button("search-all-hosts", tr("Search all"))
                     .on_click(cx.listener(|this, _, _, cx| this.show_all(cx))),
-            );
-        Some(line)
+            )
     }
 
     fn list_body(
@@ -2363,7 +2405,7 @@ impl ServersView {
             };
             self.note_drawn(now, false, cx);
             self.arrival = None;
-            return self.host_list(filtered, draft, None, cx);
+            return self.host_list(filtered, draft, None, window, cx);
         }
         let outside = self.matches_outside(filtered.len(), cx);
         let is_search_empty = self.search.trim().is_empty();
@@ -2409,13 +2451,13 @@ impl ServersView {
                 .text_size(rems_from_px(13.))
                 .text_color(flint_theme::muted_gray())
                 .child(text)
-                .children(outside)
+                .children(outside.map(|text| self.outside_line(text, cx)))
                 .into_any_element();
         }
         if filtered.is_empty() {
             return quiet_line(trf!("No hosts match \"{query}\"", query = self.search));
         }
-        let list = self.host_list(filtered, None, outside, cx);
+        let list = self.host_list(filtered, None, outside, window, cx);
         self.arriving_list(list, window, cx)
     }
 }
@@ -2531,23 +2573,6 @@ mod tests {
         assert_eq!(step_host(&order, Some(a), false), Some(a));
         assert_eq!(step_host(&order, Some(Uuid::new_v4()), false), Some(a));
         assert_eq!(step_host(&[], None, true), None);
-    }
-
-    #[test]
-    fn the_list_scrolls_only_to_a_row_out_of_view_and_no_further() {
-        let bounds = |top: f32, height: f32| {
-            Bounds::new(
-                gpui::point(px(0.), px(top)),
-                gpui::size(px(300.), px(height)),
-            )
-        };
-        let list = bounds(100., 200.);
-        let offset_for = |top| offset_showing(bounds(top, 40.), list, px(-50.));
-        assert_eq!(offset_for(100.), px(-50.));
-        assert_eq!(offset_for(260.), px(-50.));
-        assert_eq!(offset_for(261.), px(-51.));
-        assert_eq!(offset_for(300.), px(-90.));
-        assert_eq!(offset_for(90.), px(-40.));
     }
 
     #[test]
