@@ -351,6 +351,46 @@ impl HostSubtitle {
     }
 }
 
+/// Where the open sessions are listed.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabsPlacement {
+    #[default]
+    Sidebar,
+    /// Along the top of the window. The sidebar is then only beside the hosts.
+    Top,
+}
+
+impl TabsPlacement {
+    pub const ALL: [TabsPlacement; 2] = [TabsPlacement::Sidebar, TabsPlacement::Top];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TabsPlacement::Sidebar => tr("In the sidebar"),
+            TabsPlacement::Top => tr("On top"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostListStyle {
+    #[default]
+    Rows,
+    Cards,
+}
+
+impl HostListStyle {
+    pub const ALL: [HostListStyle; 2] = [HostListStyle::Rows, HostListStyle::Cards];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            HostListStyle::Rows => tr("Rows"),
+            HostListStyle::Cards => tr("Cards"),
+        }
+    }
+}
+
 /// A block of the server panel the user can hide.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -624,6 +664,13 @@ pub struct Preferences {
     /// uploads come from Finder or Explorer.
     #[serde(default)]
     pub is_second_pane_shown: bool,
+    /// Whether a server just opened shows its files beside the terminal.
+    #[serde(default)]
+    pub is_files_shown_on_open: bool,
+    #[serde(default)]
+    pub tabs_placement: TabsPlacement,
+    #[serde(default)]
+    pub host_list_style: HostListStyle,
     /// Whether the main window shows the hosts sidebar.
     #[serde(default = "default_true")]
     pub is_sidebar_shown: bool,
@@ -1020,6 +1067,9 @@ impl Default for Preferences {
             update_checks: None,
             terminal_position: TerminalPosition::default(),
             is_second_pane_shown: false,
+            is_files_shown_on_open: false,
+            tabs_placement: TabsPlacement::default(),
+            host_list_style: HostListStyle::default(),
             is_sidebar_shown: true,
             is_touch_id_enabled: false,
             remember_unlock: RememberUnlock::Never,
@@ -1255,6 +1305,38 @@ impl Preferences {
     pub fn is_second_pane_shown(cx: &gpui::App) -> bool {
         cx.try_global::<Self>()
             .is_some_and(|prefs| prefs.is_second_pane_shown)
+    }
+
+    pub fn is_files_shown_on_open(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.is_files_shown_on_open)
+    }
+
+    pub fn is_tabs_on_top(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.tabs_placement == TabsPlacement::Top)
+    }
+
+    /// The sidebar is beside a session too, not only beside the host list.
+    pub fn is_sidebar_beside_tabs(cx: &gpui::App) -> bool {
+        Self::is_sidebar_shown(cx) && !Self::is_tabs_on_top(cx)
+    }
+
+    pub fn is_host_cards(cx: &gpui::App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|prefs| prefs.host_list_style == HostListStyle::Cards)
+    }
+
+    pub fn is_termius_layout(&self) -> bool {
+        self.tabs_placement == TabsPlacement::Top && self.host_list_style == HostListStyle::Cards
+    }
+
+    pub fn set_termius_layout(&mut self, is_on: bool) {
+        (self.tabs_placement, self.host_list_style) = if is_on {
+            (TabsPlacement::Top, HostListStyle::Cards)
+        } else {
+            Default::default()
+        };
     }
 
     pub fn pane_transparency(cx: &gpui::App) -> PaneTransparency {
@@ -2084,6 +2166,22 @@ mod tests {
         let back: Preferences = serde_json::from_str(&json).unwrap();
         assert_eq!(back.terminal_position, TerminalPosition::Beside);
         assert!(back.is_second_pane_shown);
+    }
+
+    #[test]
+    fn the_termius_layout_is_off_when_missing_and_round_trips() {
+        let mut prefs: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
+        assert!(!prefs.is_termius_layout());
+        assert!(!prefs.is_files_shown_on_open);
+
+        prefs.set_termius_layout(true);
+        let json = serde_json::to_string(&prefs).unwrap();
+        assert!(json.contains(r#""tabs_placement":"top""#), "{json}");
+        let mut back: Preferences = serde_json::from_str(&json).unwrap();
+        assert!(back.is_termius_layout());
+        back.set_termius_layout(false);
+        assert_eq!(back.tabs_placement, TabsPlacement::Sidebar);
+        assert_eq!(back.host_list_style, HostListStyle::Rows);
     }
 
     #[test]

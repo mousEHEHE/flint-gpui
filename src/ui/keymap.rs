@@ -18,9 +18,9 @@ use crate::ui::app_view::{
     ActivateTab7, ActivateTab8, ActivateTab9, CloseTab, CloseTerminalTab, DecreaseUiScale,
     FocusNextPane, FocusPreviousPane, GoToTerminalFolder, IncreaseUiScale, JoinTerminals,
     LockVault, NewConnection, NewTerminal, NextTab, NextTerminalTab, OpenLocalTerminal, PrevTab,
-    PrevTerminalTab, Quit, ReopenClosedTab, ResetUiScale, SplitLocalTerminal, SplitTerminal,
-    ToggleCommandPalette, ToggleFilesFocus, ToggleServerPanel, ToggleSettings, ToggleSftpPane,
-    ToggleSidebar,
+    PrevTerminalTab, Quit, ReopenClosedTab, ResetUiScale, ShowFiles, SplitLocalTerminal,
+    SplitTerminal, ToggleCommandPalette, ToggleFilesFocus, ToggleServerPanel, ToggleSettings,
+    ToggleSftpPane, ToggleSidebar,
 };
 use crate::ui::file_editor::{SaveFile, KEY_CONTEXT as FILE_EDITOR};
 use crate::ui::file_pane_keys::{PaneCommand, KEY_CONTEXT as FILE_PANE};
@@ -254,6 +254,7 @@ pub const COMMANDS: &[Command] = &[
     global("tabs.close_terminal", key!("Close terminal tab"), Tabs, "cmd-shift-w", "ctrl-alt-shift-w", action::<CloseTerminalTab>),
     global("tabs.other_pane", key!("Focus next pane"), Tabs, "cmd-alt-right", "ctrl-shift-o", action::<FocusNextPane>),
     global("tabs.previous_pane", key!("Focus previous pane"), Tabs, "cmd-alt-left", "ctrl-alt-shift-o", action::<FocusPreviousPane>),
+    global("tabs.sftp", "SFTP", Tabs, "cmd-shift-s", "ctrl-alt-shift-s", action::<ShowFiles>),
     global("tabs.grid", key!("Show or leave the terminal grid"), Tabs, "cmd-g", "ctrl-shift-g", action::<ToggleGrid>),
     in_grid("tabs.tile_left", key!("Grid: tile on the left"), "ctrl-cmd-left", "ctrl-shift-left", action::<FocusTileLeft>),
     in_grid("tabs.tile_right", key!("Grid: tile on the right"), "ctrl-cmd-right", "ctrl-shift-right", action::<FocusTileRight>),

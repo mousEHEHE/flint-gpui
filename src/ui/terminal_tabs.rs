@@ -730,7 +730,7 @@ impl ServerSession {
                 .relative()
                 .size_full()
                 .child(crate::ui::servers_view::list_backdrop(
-                    Preferences::is_sidebar_shown(cx),
+                    Preferences::is_sidebar_beside_tabs(cx),
                 ))
                 .into_any_element();
         };
@@ -1383,10 +1383,14 @@ impl ServerSession {
                     .items_center()
                     .child(
                         segmented()
-                            .child(self.render_second_pane_toggle(is_narrow, cx))
-                            .child(self.render_sftp_toggle(is_narrow, cx)),
+                            .child(self.render_sftp_toggle(is_narrow, cx))
+                            .children(
+                                (!self.is_sftp_hidden)
+                                    .then(|| self.render_second_pane_toggle(is_narrow, cx)),
+                            ),
                     )
-                    .child(self.render_layout_switch(cx))
+                    // Without the files there is nothing to lay out.
+                    .children((!self.is_sftp_hidden).then(|| self.render_layout_switch(cx)))
                     .child(self.render_server_panel_toggle(cx)),
             )
             .into_any_element()
@@ -1889,7 +1893,7 @@ impl ServerSession {
         .into_any_element()
     }
 
-    /// Named after what the second pane shows: "Local" or the other server.
+    /// Not named "Local": the pane starts with this computer and can show any server.
     pub(crate) fn render_second_pane_toggle(
         &self,
         is_narrow: bool,
@@ -1902,8 +1906,7 @@ impl ServerSession {
             .and_then(|browser| browser.read(cx).left_source_name());
         let (icon, label): (&'static str, SharedString) = match peer_name {
             Some(name) => ("icons/server.svg", name.into()),
-            None if cfg!(target_os = "macos") => ("icons/laptop.svg", tr("Local").into()),
-            None => ("icons/monitor.svg", tr("Local").into()),
+            None => ("icons/columns-2.svg", tr("Second pane").into()),
         };
         toggle_button("second-pane-toggle", is_shown, cx)
             .h(rems_from_px(SEGMENT_ITEM_HEIGHT))
@@ -1912,7 +1915,8 @@ impl ServerSession {
                 el.child(div().max_w(rems_from_px(140.)).truncate().child(label))
             })
             .tooltip(|window, cx| {
-                Tooltip::new(tr("Show or hide the second file pane")).build(window, cx)
+                Tooltip::new(tr("Second file pane: this computer or another server"))
+                    .build(window, cx)
             })
             .on_click(cx.listener(|this, _, _, cx| this.toggle_second_pane(cx)))
             .into_any_element()

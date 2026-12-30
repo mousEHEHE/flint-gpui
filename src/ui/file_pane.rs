@@ -244,6 +244,8 @@ pub enum FilePaneEvent {
     },
     /// The source pill was clicked: the user wants to choose what this pane shows.
     SourcePickerRequested,
+    /// The close button of the header, see `FilePane::is_closable`.
+    CloseRequested,
 }
 
 /// Whose rights the pane works with.
@@ -644,6 +646,8 @@ pub struct FilePane {
     /// A click on the button of the open menu closes it before the button sees it.
     bookmark_menu_dismissed_at: Option<Instant>,
     pub root_mode: RootMode,
+    /// The header has a button that closes the pane.
+    pub is_closable: bool,
     pub path: String,
     pub entries: Vec<FileEntry>,
     /// A listing has landed. Until then `path` is only a placeholder and
@@ -740,6 +744,7 @@ impl FilePane {
             is_bookmark_menu_open: false,
             bookmark_menu_dismissed_at: None,
             root_mode: RootMode::default(),
+            is_closable: false,
             path,
             entries: Vec::new(),
             is_listed: false,
@@ -3220,6 +3225,13 @@ impl Render for FilePane {
                             .loading(self.is_animating)
                             .tooltip(tr("Refresh"))
                             .on_click(cx.listener(|this, _, _, cx| this.refresh(cx)))
+                    }))
+                    .children((!is_path_alone && self.is_closable).then(|| {
+                        tool_button("close-pane", IconName::Close, true)
+                            .tooltip(tr("Close pane"))
+                            .on_click(
+                                cx.listener(|_, _, _, cx| cx.emit(FilePaneEvent::CloseRequested)),
+                            )
                     })),
             )
             .child(

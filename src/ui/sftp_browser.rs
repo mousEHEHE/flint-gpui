@@ -41,7 +41,7 @@ use crate::ui::file_text::{NotEditable, EDIT_MAX_BYTES};
 use crate::ui::kept_transfers::{self, KeptTransfers};
 use crate::ui::server_session::capitalize_first;
 use crate::ui::transfer_conflict::{
-    free_name, ConflictChoice, Endpoint, FileFacts, TransferConflict,
+    free_name, AnswersConflicts, ConflictChoice, Endpoint, FileFacts, TransferConflict,
 };
 use crate::ui::{controls, rems_from_px};
 use crate::vault::paused_transfers::PausedTransfer;
@@ -278,7 +278,7 @@ pub enum TransferKind {
 }
 
 impl TransferKind {
-    fn done_status(self) -> &'static str {
+    pub(crate) fn done_status(self) -> &'static str {
         match self {
             Self::Upload => tr("Upload complete"),
             Self::Download => tr("Download complete"),
@@ -383,7 +383,7 @@ impl LiveTransfer {
 
 /// Transfer ids are unique in the whole app, so a task of a browser that was
 /// rebuilt on reconnect is never mistaken for a new one.
-static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
+pub(crate) static NEXT_TRANSFER_ID: AtomicU64 = AtomicU64::new(1);
 
 pub struct SftpBrowser {
     _refresh_task: Task<()>,
@@ -1641,6 +1641,7 @@ impl SftpBrowser {
             | FilePaneEvent::TerminalFolderRequested
             | FilePaneEvent::OpenAsRootRequested
             | FilePaneEvent::LeaveRootRequested
+            | FilePaneEvent::CloseRequested
             | FilePaneEvent::CdTerminalHere(_)
             | FilePaneEvent::EditInFlint(_)
             | FilePaneEvent::EditInTerminal(_) => {}
@@ -1863,14 +1864,7 @@ impl SftpBrowser {
                 let Some(sftp) = self.primary(side) else {
                     return;
                 };
-                let path = path.clone();
-                let op = async move {
-                    let empty = scratch_file();
-                    std::fs::write(&empty, b"")?;
-                    let result = sftp.upload_file(empty.clone(), path).await;
-                    let _ = std::fs::remove_file(&empty);
-                    result
-                };
+                let op = create_remote_file(sftp, path.clone());
                 self.remote_fs_op(side, op, tr("File created"), cx);
             }
             FilePaneEvent::Duplicate { from, to } => {
@@ -1907,24 +1901,8 @@ impl SftpBrowser {
                 let Some(sftp) = self.side(side).map(|remote| remote.primary.clone()) else {
                     return;
                 };
-                let (paths, mode) = (paths.clone(), *mode);
-                self.remote_fs_op(
-                    side,
-                    async move {
-                        let total = paths.len();
-                        let mut errors = Vec::new();
-                        for path in paths {
-                            if let Err(e) = sftp.set_permissions(path.clone(), mode).await {
-                                tracing::warn!(path, ?e, "chmod failed");
-                                errors.push(e.to_string());
-                            }
-                        }
-                        batch_result(BatchAction::SetMode, total, errors)
-                            .map_err(anyhow::Error::msg)
-                    },
-                    tr("Permissions updated"),
-                    cx,
-                );
+                let op = set_remote_mode(sftp, paths.clone(), *mode);
+                self.remote_fs_op(side, op, tr("Permissions updated"), cx);
             }
             // Only the session's own pane opens files, feeds drag-out and
             // talks to the terminal. Its pill opens no picker.
@@ -1937,7 +1915,8 @@ impl SftpBrowser {
             | FilePaneEvent::TerminalFolderRequested
             | FilePaneEvent::OpenAsRootRequested
             | FilePaneEvent::LeaveRootRequested
-            | FilePaneEvent::SourcePickerRequested => {}
+            | FilePaneEvent::SourcePickerRequested
+            | FilePaneEvent::CloseRequested => {}
         }
     }
 
@@ -2530,8 +2509,7 @@ impl SftpBrowser {
         self.request_transfers(sources, to, cx);
     }
 
-    /// Copy each item to its path in the same place. On a server a file goes
-    /// there and back through this computer: SFTP has no copy.
+    /// Copy each item to its path in the same place.
     fn copy_within(
         &mut self,
         at: Endpoint,
@@ -2557,30 +2535,7 @@ impl SftpBrowser {
         let Some(sftp) = self.primary(side) else {
             return;
         };
-        let op = async move {
-            let total = pairs.len();
-            let mut errors = Vec::new();
-            for (item, to) in pairs {
-                if item.is_dir {
-                    errors.push(trf!(
-                        "{path}: folders can't be copied on the server",
-                        path = item.path
-                    ));
-                    continue;
-                }
-                let local = scratch_file();
-                let result = match sftp.download_file(item.path.clone(), local.clone()).await {
-                    Ok(_) => sftp.upload_file(local.clone(), to).await,
-                    Err(e) => Err(e),
-                };
-                let _ = std::fs::remove_file(&local);
-                if let Err(e) = result {
-                    tracing::warn!(path = %item.path, ?e, "copy on the server failed");
-                    errors.push(format!("{}: {}", item.path, tr_error(&e)));
-                }
-            }
-            batch_result(BatchAction::Copy, total, errors).map_err(anyhow::Error::msg)
-        };
+        let op = copy_remote_items(sftp, pairs);
         self.remote_fs_op(side, op, tr("Copied"), cx);
     }
 
@@ -2763,48 +2718,9 @@ impl SftpBrowser {
         cx.emit(BrowserEvent::TransferConflict);
     }
 
-    /// The dialog was closed without an answer: skip that one conflict and ask
-    /// about the others, whatever the "for all" box says.
-    pub fn dismiss_transfer_conflict(&mut self, id: u64, cx: &mut Context<Self>) {
-        self.is_conflict_choice_for_all = false;
-        self.resolve_transfer_conflict(id, ConflictChoice::Skip, cx);
-    }
-
     /// The conflict the user has to answer next.
     pub fn pending_transfer_conflict(&self) -> Option<&TransferConflict> {
         self.transfer_conflicts.front()
-    }
-
-    pub fn transfer_conflict_count(&self) -> usize {
-        self.transfer_conflicts.len()
-    }
-
-    /// Apply the user's answer to conflict `id`, and to every other waiting
-    /// conflict when the "for all" box is ticked. Does nothing when `id` is
-    /// no longer the one being asked about.
-    pub fn resolve_transfer_conflict(
-        &mut self,
-        id: u64,
-        choice: ConflictChoice,
-        cx: &mut Context<Self>,
-    ) {
-        if self.pending_transfer_conflict().map(|c| c.id) != Some(id) {
-            return;
-        }
-        let count = if self.is_conflict_choice_for_all {
-            self.transfer_conflicts.len()
-        } else {
-            1
-        };
-        let resolved: Vec<TransferConflict> = self.transfer_conflicts.drain(..count).collect();
-        let mut taken = TakenNames::new();
-        for conflict in resolved {
-            self.apply_conflict_choice(conflict, choice, &mut taken, cx);
-        }
-        self.is_conflict_choice_for_all = false;
-        if !self.transfer_conflicts.is_empty() {
-            cx.emit(BrowserEvent::TransferConflict);
-        }
     }
 
     fn apply_conflict_choice(
@@ -3992,6 +3908,40 @@ impl SftpBrowser {
     }
 }
 
+impl AnswersConflicts for SftpBrowser {
+    fn conflict_count(&self) -> usize {
+        self.transfer_conflicts.len()
+    }
+
+    fn is_choice_for_all(&self) -> bool {
+        self.is_conflict_choice_for_all
+    }
+
+    fn set_choice_for_all(&mut self, is_for_all: bool) {
+        self.is_conflict_choice_for_all = is_for_all;
+    }
+
+    fn resolve_conflict(&mut self, id: u64, choice: ConflictChoice, cx: &mut Context<Self>) {
+        if self.pending_transfer_conflict().map(|c| c.id) != Some(id) {
+            return;
+        }
+        let count = if self.is_conflict_choice_for_all {
+            self.transfer_conflicts.len()
+        } else {
+            1
+        };
+        let resolved: Vec<TransferConflict> = self.transfer_conflicts.drain(..count).collect();
+        let mut taken = TakenNames::new();
+        for conflict in resolved {
+            self.apply_conflict_choice(conflict, choice, &mut taken, cx);
+        }
+        self.is_conflict_choice_for_all = false;
+        if !self.transfer_conflicts.is_empty() {
+            cx.emit(BrowserEvent::TransferConflict);
+        }
+    }
+}
+
 impl SftpBrowser {
     /// Whether the keys currently go to one of the file panes.
     pub fn has_focus(&self, window: &Window, cx: &App) -> bool {
@@ -4282,7 +4232,7 @@ impl SftpBrowser {
 
 /// Read for the pane's preview and show the result there. The task is kept
 /// by the preview, so closing it or moving on cancels the read.
-fn load_preview(
+pub(crate) fn load_preview(
     pane: &Entity<FilePane>,
     is_after_move: bool,
     read: impl std::future::Future<Output = anyhow::Result<FileHead>> + 'static,
@@ -4304,7 +4254,7 @@ fn load_preview(
     preview.update(cx, |preview, _| preview.set_load(task));
 }
 
-async fn read_local_head(path: String, limit: usize) -> anyhow::Result<FileHead> {
+pub(crate) async fn read_local_head(path: String, limit: usize) -> anyhow::Result<FileHead> {
     use std::io::Read as _;
 
     let metadata = std::fs::metadata(&path)?;
@@ -4327,7 +4277,7 @@ const NO_APP_FOR_FILE: &str = key!("No app is set for this file type");
 /// Opening a file downloads it with no task row and no way to stop it.
 const TOO_LARGE_TO_OPEN: &str = key!("Too large to open here. Download it instead.");
 
-fn unsafe_name_message(name: &str) -> String {
+pub(crate) fn unsafe_name_message(name: &str) -> String {
     trf!(
         "Cannot download {name}: this name is not a valid file name on this computer.",
         name = name
@@ -4430,7 +4380,7 @@ fn reopen_step(has_local: bool, is_same: bool, is_disposable: bool) -> ReopenSte
     ReopenStep::Ask
 }
 
-fn not_listed_message(server: &str) -> String {
+pub(crate) fn not_listed_message(server: &str) -> String {
     trf!(
         "{server} has not listed a folder yet. Try again when its pane shows one.",
         server = server
@@ -4462,11 +4412,11 @@ fn transfer_wording(kind: PaneKind, other_server: Option<&str>) -> (&'static str
 }
 
 /// Both ends of a copy between two servers, as the tasks list names it.
-fn copy_route(from: &str, to: &str) -> String {
+pub(crate) fn copy_route(from: &str, to: &str) -> String {
     trf!("from {from} to {to}", from = from, to = to)
 }
 
-fn entry_facts(entry: &FileEntry) -> FileFacts {
+pub(crate) fn entry_facts(entry: &FileEntry) -> FileFacts {
     FileFacts {
         is_folder: entry.opens_as_folder(),
         size: entry.size,
@@ -4474,7 +4424,7 @@ fn entry_facts(entry: &FileEntry) -> FileFacts {
     }
 }
 
-fn peer_failure_title(was_connected: bool, name: &str) -> String {
+pub(crate) fn peer_failure_title(was_connected: bool, name: &str) -> String {
     if was_connected {
         trf!("Connection to {name} lost", name = name)
     } else {
@@ -4597,7 +4547,7 @@ fn ancestors_to_prefetch(path: &str) -> Vec<&str> {
         .collect()
 }
 
-fn is_same_dir(a: &str, b: &str) -> bool {
+pub(crate) fn is_same_dir(a: &str, b: &str) -> bool {
     std::path::Path::new(a) == std::path::Path::new(b)
 }
 
@@ -4700,14 +4650,14 @@ fn running_target_names<'a>(
 
 /// Where a failed listing is reported.
 #[derive(Debug, PartialEq)]
-enum ListFailureReport {
+pub(crate) enum ListFailureReport {
     /// In the pane, with Retry: the user is waiting on this folder or is in it.
     InPane,
     StatusLine,
     Silent,
 }
 
-fn list_failure_report(
+pub(crate) fn list_failure_report(
     pending: Option<&std::path::Path>,
     pane_path: &str,
     failed: &str,
@@ -4728,7 +4678,7 @@ fn list_failure_report(
 }
 
 #[derive(Clone, Copy)]
-enum BatchAction {
+pub(crate) enum BatchAction {
     Copy,
     Move,
     Delete,
@@ -4737,7 +4687,11 @@ enum BatchAction {
 
 /// Outcome of an operation over several entries. Every entry is tried, so the
 /// error says how many were left and why the first one failed.
-fn batch_result(action: BatchAction, total: usize, mut errors: Vec<String>) -> Result<(), String> {
+pub(crate) fn batch_result(
+    action: BatchAction,
+    total: usize,
+    mut errors: Vec<String>,
+) -> Result<(), String> {
     if errors.is_empty() {
         return Ok(());
     }
@@ -4759,7 +4713,7 @@ fn batch_result(action: BatchAction, total: usize, mut errors: Vec<String>) -> R
 
 /// Where each copied item lands in `dir`. A name that is taken there, by
 /// the item itself or another, gets " copy" added.
-fn paste_targets(
+pub(crate) fn paste_targets(
     items: &[EntryRef],
     dir: &str,
     is_taken: impl Fn(&str) -> bool,
@@ -4786,11 +4740,11 @@ fn paste_targets(
 }
 
 /// A file in the temp folder for a copy that passes through this computer.
-fn scratch_file() -> PathBuf {
+pub(crate) fn scratch_file() -> PathBuf {
     std::env::temp_dir().join(format!("flint-copy-{}", uuid::Uuid::new_v4()))
 }
 
-fn copy_local_items(pairs: &[(EntryRef, String)]) -> Result<(), String> {
+pub(crate) fn copy_local_items(pairs: &[(EntryRef, String)]) -> Result<(), String> {
     let mut errors = Vec::new();
     for (item, to) in pairs {
         let to = std::path::Path::new(to);
@@ -4822,7 +4776,7 @@ fn copy_local_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Res
 }
 
 /// A move never replaces: `rename` would silently overwrite a file there.
-fn move_local_items(items: &[EntryRef], dir: &str) -> Result<(), String> {
+pub(crate) fn move_local_items(items: &[EntryRef], dir: &str) -> Result<(), String> {
     let mut errors = Vec::new();
     for item in items {
         let Some(to) = move_destination(&item.path, dir) else {
@@ -4843,7 +4797,7 @@ fn move_local_items(items: &[EntryRef], dir: &str) -> Result<(), String> {
 
 /// Some servers' rename replaces an existing target, so a taken name is
 /// refused first.
-async fn move_remote_items(
+pub(crate) async fn move_remote_items(
     sftp: SftpHandle,
     items: Vec<EntryRef>,
     dir: String,
@@ -4869,14 +4823,14 @@ async fn move_remote_items(
     batch_result(BatchAction::Move, total, errors).map_err(anyhow::Error::msg)
 }
 
-const MOVED_TO_TRASH: &str = if cfg!(windows) {
+pub(crate) const MOVED_TO_TRASH: &str = if cfg!(windows) {
     key!("Moved to Recycle Bin")
 } else {
     key!("Moved to Trash")
 };
 
 /// What the Trash refuses stays where it is.
-fn delete_local_items(
+pub(crate) fn delete_local_items(
     items: &[EntryRef],
     trash: impl Fn(&str) -> Result<(), String>,
 ) -> Result<(), String> {
@@ -4892,7 +4846,7 @@ fn delete_local_items(
 }
 
 /// Takes a link itself, not what it points to.
-fn move_to_trash(path: &str) -> Result<(), String> {
+pub(crate) fn move_to_trash(path: &str) -> Result<(), String> {
     #[allow(unused_mut)]
     let mut context = trash::TrashContext::new();
     // The default asks Finder, which needs the user's permission.
@@ -4911,7 +4865,63 @@ fn move_to_trash(path: &str) -> Result<(), String> {
     })
 }
 
-async fn delete_remote_items(sftp: SftpHandle, items: Vec<EntryRef>) -> anyhow::Result<()> {
+pub(crate) async fn create_remote_file(sftp: SftpHandle, path: String) -> anyhow::Result<()> {
+    let empty = scratch_file();
+    std::fs::write(&empty, b"")?;
+    let result = sftp.upload_file(empty.clone(), path).await;
+    let _ = std::fs::remove_file(&empty);
+    result
+}
+
+/// A file goes there and back through this computer: SFTP has no copy.
+pub(crate) async fn copy_remote_items(
+    sftp: SftpHandle,
+    pairs: Vec<(EntryRef, String)>,
+) -> anyhow::Result<()> {
+    let total = pairs.len();
+    let mut errors = Vec::new();
+    for (item, to) in pairs {
+        if item.is_dir {
+            errors.push(trf!(
+                "{path}: folders can't be copied on the server",
+                path = item.path
+            ));
+            continue;
+        }
+        let local = scratch_file();
+        let result = match sftp.download_file(item.path.clone(), local.clone()).await {
+            Ok(_) => sftp.upload_file(local.clone(), to).await,
+            Err(e) => Err(e),
+        };
+        let _ = std::fs::remove_file(&local);
+        if let Err(e) = result {
+            tracing::warn!(path = %item.path, ?e, "copy on the server failed");
+            errors.push(format!("{}: {}", item.path, tr_error(&e)));
+        }
+    }
+    batch_result(BatchAction::Copy, total, errors).map_err(anyhow::Error::msg)
+}
+
+pub(crate) async fn set_remote_mode(
+    sftp: SftpHandle,
+    paths: Vec<String>,
+    mode: u32,
+) -> anyhow::Result<()> {
+    let total = paths.len();
+    let mut errors = Vec::new();
+    for path in paths {
+        if let Err(e) = sftp.set_permissions(path.clone(), mode).await {
+            tracing::warn!(path, ?e, "chmod failed");
+            errors.push(e.to_string());
+        }
+    }
+    batch_result(BatchAction::SetMode, total, errors).map_err(anyhow::Error::msg)
+}
+
+pub(crate) async fn delete_remote_items(
+    sftp: SftpHandle,
+    items: Vec<EntryRef>,
+) -> anyhow::Result<()> {
     let total = items.len();
     let mut errors = Vec::new();
     for item in items {
@@ -4931,7 +4941,7 @@ async fn delete_remote_items(sftp: SftpHandle, items: Vec<EntryRef>) -> anyhow::
 /// Kind, size and date of a local path, following a link; `None` if nothing
 /// is there. A link that points nowhere still takes the name, so it counts
 /// as a file.
-fn local_facts(path: &std::path::Path) -> Option<FileFacts> {
+pub(crate) fn local_facts(path: &std::path::Path) -> Option<FileFacts> {
     let meta = std::fs::metadata(path)
         .or_else(|_| std::fs::symlink_metadata(path))
         .ok()?;
@@ -4950,7 +4960,7 @@ fn modified_secs(meta: &std::fs::Metadata) -> u32 {
         .unwrap_or(0)
 }
 
-fn load_local_entries(path: &str) -> std::io::Result<Vec<crate::ssh::FileEntry>> {
+pub(crate) fn load_local_entries(path: &str) -> std::io::Result<Vec<crate::ssh::FileEntry>> {
     let mut entries: Vec<_> = std::fs::read_dir(path)?
         .filter_map(|e| e.ok())
         .filter_map(|e| {

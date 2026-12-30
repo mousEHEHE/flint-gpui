@@ -38,6 +38,7 @@ use crate::ui::window_chrome;
 use crate::ui::VaultState;
 use crate::vault::ServerEntrySummary;
 
+mod cards;
 mod inspector;
 
 actions!(servers_view, [DeleteSelectedHosts, FocusHostSearch]);
@@ -186,17 +187,13 @@ impl Render for DraggedHostsPreview {
     }
 }
 
-/// The host an arrow key moves to: the next one in `order`, or the first
-/// when none is picked yet.
-fn step_host(order: &[Uuid], from: Option<Uuid>, is_down: bool) -> Option<Uuid> {
+/// The host an arrow key moves to: `step` places on in `order`, or the first
+/// when none is picked yet. A step past either end goes to that end.
+fn step_host(order: &[Uuid], from: Option<Uuid>, step: isize) -> Option<Uuid> {
     let Some(pos) = from.and_then(|from| order.iter().position(|id| *id == from)) else {
         return order.first().copied();
     };
-    let next = if is_down {
-        (pos + 1).min(order.len() - 1)
-    } else {
-        pos.saturating_sub(1)
-    };
+    let next = pos.saturating_add_signed(step).min(order.len() - 1);
     order.get(next).copied()
 }
 
@@ -230,6 +227,16 @@ enum ListRow {
         ix: usize,
         entry: ServerEntrySummary,
     },
+    /// Over the cards of the folders and of the hosts.
+    Title {
+        text: &'static str,
+        space_above: f32,
+    },
+    GroupCards(Vec<cards::GroupCard>),
+    HostCards {
+        first_ix: usize,
+        hosts: Vec<ServerEntrySummary>,
+    },
     /// Says that more hosts match outside the filters.
     Outside(String),
 }
@@ -246,6 +253,8 @@ fn list_row_height(row: &ListRow, next: Option<&ListRow>) -> f32 {
             let has_gap = matches!(next, Some(ListRow::Host { .. }));
             flint_theme::row_height() + if has_gap { flint_theme::row_gap() } else { 0. }
         }
+        ListRow::Title { space_above, .. } => cards::title_height(*space_above),
+        ListRow::GroupCards(_) | ListRow::HostCards { .. } => cards::CARDS_HEIGHT,
         ListRow::Outside(_) => SPACE_ABOVE_OUTSIDE + flint_theme::button_height(),
     }
 }
@@ -339,6 +348,8 @@ pub struct ServersView {
     /// start on their own do not spin it: a short twitch every couple of
     /// minutes looks like a glitch.
     is_refreshing: bool,
+    /// How many cards are side by side. 1 for a list of rows.
+    card_columns: usize,
     last_drawn: LastDrawn,
     arrival: Option<Arrival>,
 }
@@ -438,6 +449,7 @@ impl ServersView {
             tag_filter: std::collections::HashSet::new(),
             ssh_config_host_count: 0,
             is_refreshing: false,
+            card_columns: 1,
             last_drawn: LastDrawn::Other,
             arrival: None,
         }
@@ -680,12 +692,17 @@ impl ServersView {
         let order = self.host_order(cx);
         keep_visible(&mut self.selected, &order);
         match keystroke.key.as_str() {
-            "up" | "down" => {
-                self.host_to_show = step_host(
-                    &order,
-                    self.selected.last().copied(),
-                    keystroke.key == "down",
-                );
+            key @ ("up" | "down" | "left" | "right") => {
+                let columns = self.card_columns as isize;
+                let step = match key {
+                    "up" => -columns,
+                    "down" => columns,
+                    // Beside a row there is nothing.
+                    _ if !Preferences::is_host_cards(cx) => return,
+                    "left" => -1,
+                    _ => 1,
+                };
+                self.host_to_show = step_host(&order, self.selected.last().copied(), step);
                 self.selected = self.host_to_show.into_iter().collect();
             }
             "enter" => {
@@ -1207,7 +1224,14 @@ impl ServersView {
                     .child(self.arriving_header(*first_ix, header))
             }
             ListRow::Draft(draft) => line.child(draft_row(draft, cx)),
-            ListRow::Host { ix, entry } => line.child(self.server_row(*ix, entry.clone(), now, cx)),
+            ListRow::Host { ix, entry } => line.child(self.server_row(*ix, entry, now, cx)),
+            ListRow::Title { text, space_above } => line
+                .pt(rems_from_px(*space_above))
+                .child(self.section_title(text)),
+            ListRow::GroupCards(groups) => line.child(self.group_cards(groups, cx)),
+            ListRow::HostCards { first_ix, hosts } => {
+                line.child(self.host_cards(*first_ix, hosts, cx))
+            }
             ListRow::Outside(text) => line.pt(rems_from_px(SPACE_ABOVE_OUTSIDE)).child(
                 self.outside_line(text.clone(), cx)
                     .px(rems_from_px(ROW_INSET)),
@@ -1272,59 +1296,38 @@ impl ServersView {
             .into_any_element()
     }
 
-    /// One host: its system's mark with a dot while connected, the name, the
-    /// address, the tags and when it was last opened. The row's actions take
-    /// the place of the time while it is hovered.
-    fn server_row(
+    /// What a host's row and its card share: the fill, the clicks, the drag
+    /// and the colour mark. `fill` is that of a host not picked.
+    fn host_frame(
         &self,
         ix: usize,
-        entry: ServerEntrySummary,
-        now: i64,
+        entry: &ServerEntrySummary,
+        fill: Option<gpui::Hsla>,
         cx: &mut Context<Self>,
-    ) -> gpui::AnyElement {
+    ) -> Stateful<Div> {
         let id = entry.id;
-        let name = host_name(&entry);
-        let is_menu_open = self.open_menu_for == Some(id);
-        let is_selected = self.selected.contains(&id);
-        let is_connected = self.is_connected(id);
-        let last_opened = entry
-            .last_opened_at
-            .map(|at| crate::ui::sidebar::relative_time(at, now))
-            .unwrap_or_default();
         let dragged = DraggedHosts(self.hosts_for_row(id));
         let drag_label: SharedString = match dragged.0.len() {
-            1 => name.clone().into(),
+            1 => host_name(entry).into(),
             count => trn!(count, "{count} host", "{count} hosts").into(),
         };
-        let group_id: SharedString = format!("{SERVER_ROW_GROUP}-{ix}").into();
-        let (fill, hover_fill) = if is_selected {
+        let (fill, hover_fill) = if self.selected.contains(&id) {
             (
                 Some(flint_theme::row_selected()),
                 flint_theme::row_selected_hover(),
             )
-        } else if is_menu_open {
+        } else if self.open_menu_for == Some(id) {
             (Some(flint_theme::row_hover()), flint_theme::row_hover())
         } else {
-            (None, flint_theme::row_hover())
+            (fill, flint_theme::row_hover())
         };
-        let open_entry = entry.clone();
-        let presence = self.row_presence(ix);
-        let is_sliding = presence < 1. && self.arrival.is_some_and(|a| !a.is_from_draft);
-
+        let entry = entry.clone();
         h_flex()
             .id(("srow", ix))
-            .group(group_id.clone())
+            .group(row_group(ix))
             .relative()
-            .when(is_sliding, |row| {
-                row.left(rems_from_px(ROW_SHIFT * (1. - presence)))
-                    .opacity(presence)
-            })
             .w_full()
-            .h(rems_from_px(flint_theme::row_height()))
-            .px(rems_from_px(ROW_INSET))
-            .gap(rems_from_px(12.))
             .items_center()
-            .rounded(rems_from_px(flint_theme::row_radius()))
             .cursor_pointer()
             .when_some(fill, |row, fill| row.bg(fill))
             .hover(move |s| s.bg(hover_fill))
@@ -1350,6 +1353,68 @@ impl ServersView {
                     .and_then(|index| flint_theme::host_color(*index))
                     .map(crate::ui::host_color::row_mark),
             )
+    }
+
+    /// The buttons that show at the end of a hovered host.
+    fn row_actions(&self, ix: usize, entry: &ServerEntrySummary, cx: &mut Context<Self>) -> Div {
+        let id = entry.id;
+        let open_entry = entry.clone();
+        h_flex()
+            .absolute()
+            .right(rems_from_px(-4.))
+            .gap(px(2.))
+            .items_center()
+            .when(self.open_menu_for != Some(id), |el| {
+                el.invisible().group_hover(row_group(ix), |s| s.visible())
+            })
+            .child(
+                row_action(("row-open", ix), "icons/terminal.svg", tr("Open terminal")).on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ServersViewEvent::OpenServer(open_entry.clone()));
+                    }),
+                ),
+            )
+            .child(
+                row_action(("row-files", ix), "icons/folder.svg", tr("Open files")).on_click(
+                    cx.listener(move |_, _, _, cx| {
+                        cx.stop_propagation();
+                        cx.emit(ServersViewEvent::OpenFiles(id));
+                    }),
+                ),
+            )
+            .child(self.row_more_menu(ix, id, false, cx))
+    }
+
+    /// One host: its system's mark with a dot while connected, the name, the
+    /// address, the tags and when it was last opened. The row's actions take
+    /// the place of the time while it is hovered.
+    fn server_row(
+        &self,
+        ix: usize,
+        entry: &ServerEntrySummary,
+        now: i64,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
+        let id = entry.id;
+        let is_menu_open = self.open_menu_for == Some(id);
+        let is_connected = self.is_connected(id);
+        let last_opened = entry
+            .last_opened_at
+            .map(|at| crate::ui::sidebar::relative_time(at, now))
+            .unwrap_or_default();
+        let presence = self.row_presence(ix);
+        let is_sliding = presence < 1. && self.arrival.is_some_and(|a| !a.is_from_draft);
+
+        self.host_frame(ix, entry, None, cx)
+            .when(is_sliding, |row| {
+                row.left(rems_from_px(ROW_SHIFT * (1. - presence)))
+                    .opacity(presence)
+            })
+            .h(rems_from_px(flint_theme::row_height()))
+            .px(rems_from_px(ROW_INSET))
+            .gap(rems_from_px(12.))
+            .rounded(rems_from_px(flint_theme::row_radius()))
             .child(
                 div()
                     .id(("srow-icon", ix))
@@ -1360,20 +1425,20 @@ impl ServersView {
                         el.tooltip(|window, cx| Tooltip::new(tr("Connected")).build(window, cx))
                     })
                     .child(if presence < 1. {
-                        arriving_host_icon(open_entry.os.as_deref(), ROW_TILE, presence)
+                        arriving_host_icon(entry.os.as_deref(), ROW_TILE, presence)
                             .into_any_element()
                     } else {
                         host_icon(
-                            open_entry.os.as_deref(),
+                            entry.os.as_deref(),
                             is_connected,
                             flint_theme::list_background(),
                             ROW_TILE,
                         )
                     }),
             )
-            .child(row_name(ix, &open_entry, is_selected, cx))
-            .child(row_address(&open_entry))
-            .child(row_tags(&open_entry.tag_names))
+            .child(row_name(ix, entry, self.selected.contains(&id), cx))
+            .child(row_address(entry))
+            .child(row_tags(&entry.tag_names))
             // The time and the actions share one slot, so nothing shifts.
             .child(
                 div()
@@ -1389,44 +1454,17 @@ impl ServersView {
                             .text_color(flint_theme::text_dim())
                             .whitespace_nowrap()
                             .when(is_menu_open, |el| el.invisible())
-                            .group_hover(group_id.clone(), |s| s.invisible())
+                            .group_hover(row_group(ix), |s| s.invisible())
                             .child(last_opened),
                     )
-                    .child(
-                        h_flex()
-                            .absolute()
-                            .right(rems_from_px(-4.))
-                            .gap(px(2.))
-                            .items_center()
-                            .when(!is_menu_open, |el| {
-                                el.invisible()
-                                    .group_hover(group_id.clone(), |s| s.visible())
-                            })
-                            .child(
-                                row_action(
-                                    ("row-open", ix),
-                                    "icons/terminal.svg",
-                                    tr("Open terminal"),
-                                )
-                                .on_click(cx.listener(
-                                    move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(ServersViewEvent::OpenServer(open_entry.clone()));
-                                    },
-                                )),
-                            )
-                            .child(
-                                row_action(("row-files", ix), "icons/folder.svg", tr("Open files"))
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.stop_propagation();
-                                        cx.emit(ServersViewEvent::OpenFiles(id));
-                                    })),
-                            )
-                            .child(self.row_more_menu(ix, id, false, cx)),
-                    ),
+                    .child(self.row_actions(ix, entry, cx)),
             )
             .into_any_element()
     }
+}
+
+fn row_group(ix: usize) -> SharedString {
+    format!("{SERVER_ROW_GROUP}-{ix}").into()
 }
 
 /// A pane's fill on the main column, with the hairline seam beside the sidebar.
@@ -1822,8 +1860,8 @@ impl ServersView {
                         .child(Input::new(&self.search_input).appearance(false).px_0()),
                 )
         });
-        let is_sidebar_shown = Preferences::is_sidebar_shown(cx);
-        let leading = (!is_sidebar_shown).then(|| {
+        let has_leading = window_chrome::has_leading(cx);
+        let leading = has_leading.then(|| {
             window_chrome::title_leading(
                 window,
                 cx,
@@ -1836,7 +1874,8 @@ impl ServersView {
         let update_mark = window_chrome::update_mark(
             cx,
             Box::new(cx.listener(|_, _, _, cx| cx.emit(ServersViewEvent::ShowUpdate))),
-        );
+        )
+        .filter(|_| !Preferences::is_tabs_on_top(cx));
         let has_pane = pane_width > 0.;
         // Without room for the pane the button would do nothing.
         let has_room = has_room_for_pane(flint_theme::inspector_width(), window, cx);
@@ -1848,14 +1887,15 @@ impl ServersView {
             )
             .on_click(|_, _, cx| Preferences::update(cx, |prefs| prefs.is_inspector_shown = true))
         });
-        #[cfg(not(target_os = "macos"))]
-        let window_controls = (!has_pane).then(|| window_chrome::window_controls(window));
-        #[cfg(target_os = "macos")]
-        let window_controls: Option<Div> = None;
+        let window_controls = window_chrome::row_controls(window, cx).filter(|_| !has_pane);
 
         let mut room = main_width(window, cx)
             - pane_width
-            - window_chrome::taken_width(!is_sidebar_shown, update_mark.is_some(), !has_pane);
+            - window_chrome::taken_width(
+                has_leading,
+                update_mark.is_some(),
+                window_controls.is_some(),
+            );
         if is_search_shown {
             room -= 80.;
         }
@@ -2225,6 +2265,90 @@ impl ServersView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::AnyElement {
+        let mut rows = match Preferences::is_host_cards(cx) {
+            true => self.card_rows(filtered, draft, cx),
+            false => self.grouped_rows(filtered, draft, cx),
+        };
+        rows.extend(outside.map(ListRow::Outside));
+        rows.push(ListRow::Space(16.));
+
+        let shown_row = self.host_to_show.and_then(|id| {
+            rows.iter().position(|row| match row {
+                ListRow::Host { entry, .. } => entry.id == id,
+                ListRow::HostCards { hosts, .. } => hosts.iter().any(|host| host.id == id),
+                _ => false,
+            })
+        });
+        if let Some(row) = shown_row {
+            self.list_scroll
+                .scroll_to_item(row, ScrollStrategy::Nearest);
+        }
+        let now = crate::ui::sidebar::unix_now();
+        let heights = rows
+            .iter()
+            .enumerate()
+            .map(|(ix, row)| {
+                let height = rems_from_px(list_row_height(row, rows.get(ix + 1)));
+                gpui::size(px(0.), height.to_pixels(window.rem_size()))
+            })
+            .collect();
+        v_virtual_list(
+            cx.entity(),
+            "servers-list",
+            Rc::new(heights),
+            move |this, range, _, cx| {
+                rows[range]
+                    .iter()
+                    .map(|row| this.list_row(row, now, cx))
+                    .collect()
+            },
+        )
+        .track_scroll(&self.list_scroll)
+        .flex_1()
+        .min_h_0()
+        .into_any_element()
+    }
+
+    /// The folders as cards of their own, unless a filter or a search picked
+    /// the hosts already.
+    fn card_rows(
+        &self,
+        filtered: Vec<ServerEntrySummary>,
+        draft: Option<ServerEntrySummary>,
+        cx: &App,
+    ) -> Vec<ListRow> {
+        let is_whole_list = self.scope == HostScope::All
+            && self.tag_filter.is_empty()
+            && self.search.trim().is_empty();
+        let mut groups: BTreeMap<&str, usize> = BTreeMap::new();
+        for path in filtered.iter().filter_map(|e| e.group_name.as_deref()) {
+            *groups.entry(path).or_default() += 1;
+        }
+        let ids = self.group_ids(cx);
+        let groups = groups
+            .into_iter()
+            .filter(|_| is_whole_list)
+            .map(|(path, count)| cards::GroupCard {
+                path: path.to_string(),
+                id: ids.get(path).copied(),
+                count,
+            })
+            .collect();
+        cards::card_rows(filtered, groups, draft, self.card_columns)
+    }
+
+    fn group_ids(&self, cx: &App) -> std::collections::HashMap<String, Uuid> {
+        let vault = self.vault_state.read(cx).manager();
+        let paths = vault.map(|vm| vm.list_group_paths()).unwrap_or_default();
+        paths.into_iter().map(|(id, path)| (path, id)).collect()
+    }
+
+    fn grouped_rows(
+        &self,
+        filtered: Vec<ServerEntrySummary>,
+        draft: Option<ServerEntrySummary>,
+        cx: &App,
+    ) -> Vec<ListRow> {
         let mut grouped: BTreeMap<String, Vec<ServerEntrySummary>> = BTreeMap::new();
         let mut ungrouped: Vec<ServerEntrySummary> = Vec::new();
         for e in filtered {
@@ -2246,18 +2370,7 @@ impl ServersView {
         }
         let is_draft_ungrouped = draft_group == Some(None);
         let has_groups = !grouped.is_empty();
-        let group_ids: std::collections::HashMap<String, Uuid> = self
-            .vault_state
-            .read(cx)
-            .manager()
-            .map(|vm| {
-                vm.list_group_paths()
-                    .into_iter()
-                    .map(|(id, path)| (path, id))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let now = crate::ui::sidebar::unix_now();
+        let group_ids = self.group_ids(cx);
         let mut rows: Vec<ListRow> = Vec::new();
         let mut host_count = 0;
         for (name, entries) in grouped {
@@ -2305,40 +2418,7 @@ impl ServersView {
                 host_count += 1;
             }
         }
-        rows.extend(outside.map(ListRow::Outside));
-        rows.push(ListRow::Space(16.));
-
-        let shown_row = self.host_to_show.and_then(|id| {
-            rows.iter()
-                .position(|row| matches!(row, ListRow::Host { entry, .. } if entry.id == id))
-        });
-        if let Some(row) = shown_row {
-            self.list_scroll
-                .scroll_to_item(row, ScrollStrategy::Nearest);
-        }
-        let heights = rows
-            .iter()
-            .enumerate()
-            .map(|(ix, row)| {
-                let height = rems_from_px(list_row_height(row, rows.get(ix + 1)));
-                gpui::size(px(0.), height.to_pixels(window.rem_size()))
-            })
-            .collect();
-        v_virtual_list(
-            cx.entity(),
-            "servers-list",
-            Rc::new(heights),
-            move |this, range, _, cx| {
-                rows[range]
-                    .iter()
-                    .map(|row| this.list_row(row, now, cx))
-                    .collect()
-            },
-        )
-        .track_scroll(&self.list_scroll)
-        .flex_1()
-        .min_h_0()
-        .into_any_element()
+        rows
     }
 
     /// What the group and tags in force leave out: "Berlin, #prod".
@@ -2518,6 +2598,10 @@ impl Render for ServersView {
             (Some(_), Some(_)) => flint_theme::form_width(),
             (Some(_), None) => flint_theme::inspector_width(),
         };
+        self.card_columns = match Preferences::is_host_cards(cx) {
+            true => cards::columns_in(main_width(window, cx) - pane_width),
+            false => 1,
+        };
         let toolbar = self.toolbar(
             host_count,
             visible.len(),
@@ -2567,12 +2651,16 @@ mod tests {
     fn arrow_keys_walk_the_list_and_stop_at_its_ends() {
         let [a, b, c] = [(); 3].map(|_| Uuid::new_v4());
         let order = [a, b, c];
-        assert_eq!(step_host(&order, None, true), Some(a));
-        assert_eq!(step_host(&order, Some(a), true), Some(b));
-        assert_eq!(step_host(&order, Some(c), true), Some(c));
-        assert_eq!(step_host(&order, Some(a), false), Some(a));
-        assert_eq!(step_host(&order, Some(Uuid::new_v4()), false), Some(a));
-        assert_eq!(step_host(&[], None, true), None);
+        assert_eq!(step_host(&order, None, 1), Some(a));
+        assert_eq!(step_host(&order, Some(a), 1), Some(b));
+        assert_eq!(step_host(&order, Some(c), 1), Some(c));
+        assert_eq!(step_host(&order, Some(a), -1), Some(a));
+        assert_eq!(step_host(&order, Some(Uuid::new_v4()), -1), Some(a));
+        // A row of cards down and up.
+        assert_eq!(step_host(&order, Some(a), 2), Some(c));
+        assert_eq!(step_host(&order, Some(b), 2), Some(c));
+        assert_eq!(step_host(&order, Some(b), -2), Some(a));
+        assert_eq!(step_host(&[], None, 1), None);
     }
 
     #[test]

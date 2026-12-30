@@ -6,14 +6,15 @@ use std::time::Duration;
 use gpui::prelude::*;
 use gpui::{
     actions, div, px, AnyElement, AnyWindowHandle, App, Context, DragMoveEvent, Entity, EntityId,
-    FocusHandle, Focusable, ModifiersChangedEvent, MouseMoveEvent, PlatformInput, StyleRefinement,
-    SystemNotification, Task, WeakEntity, Window,
+    FocusHandle, Focusable, ModifiersChangedEvent, MouseMoveEvent, PlatformInput, ScrollHandle,
+    StyleRefinement, SystemNotification, Task, WeakEntity, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
     dialog::DialogAction,
     h_flex,
     notification::{Notification, NotificationType},
+    tooltip::Tooltip,
     v_flex, ActiveTheme as _, Icon, IconName, Sizable as _, WindowExt as _,
 };
 use uuid::Uuid;
@@ -41,6 +42,7 @@ use crate::ui::command_palette::{
 use crate::ui::confirm_dialog::{self, Question, UnsavedAnswer};
 use crate::ui::controls;
 use crate::ui::feedback_view::{FeedbackEvent, FeedbackView};
+use crate::ui::files_view::{FilesView, FilesViewEvent, PaneId};
 use crate::ui::hidden_hosts;
 use crate::ui::host_labels::{self, LabelChange};
 use crate::ui::import_view::{ImportView, ImportViewEvent};
@@ -77,6 +79,11 @@ use crate::x11_forward::LocalDisplay;
 use crate::{key, trf, trn};
 use flint_core::route::{self, CredentialIssue};
 use flint_core::snippet_variables::Template;
+
+mod files_tab;
+mod tab_bar;
+
+use tab_bar::{session_status, TabMenu};
 
 actions!(
     app_view,
@@ -117,6 +124,7 @@ actions!(
         DecreaseUiScale,
         ResetUiScale,
         ReopenClosedTab,
+        ShowFiles,
     ]
 );
 
@@ -160,6 +168,8 @@ enum ConnectIntent {
     OpenTab,
     /// Show the host's files in the left pane of this session.
     AttachLeft(WeakEntity<ServerSession>),
+    /// Show them in this pane of the SFTP tab.
+    FilesPane(PaneId),
 }
 
 pub struct AppView {
@@ -223,6 +233,12 @@ pub struct AppView {
     /// active tile.
     grid: Entity<TerminalGrid>,
     is_grid_shown: bool,
+    files_view: Entity<FilesView>,
+    /// The SFTP tab is in front. `active_tab` is then past the last tab.
+    is_files_shown: bool,
+    /// Of the tabs along the top.
+    tab_scroll: ScrollHandle,
+    tab_menu: Option<TabMenu>,
     closed_tabs: ClosedTabs,
     had_overlay: bool,
 }
@@ -289,6 +305,7 @@ impl AppView {
                     view.pick_scope(HostScope::Group(path.clone()), cx)
                 });
             }
+            SidebarEvent::ShowFiles => this.show_files(window, cx),
             SidebarEvent::ShowGrid if this.is_grid_shown => {}
             SidebarEvent::ShowGrid => this.toggle_grid(window, cx),
             SidebarEvent::EditServerRequested(id) => this.show_edit_form(*id, window, cx),
@@ -376,6 +393,9 @@ impl AppView {
 
         let grid = cx.new(|cx| TerminalGrid::new(window, cx));
         cx.subscribe_in(&grid, window, Self::on_grid_event).detach();
+        let files_view = cx.new(|cx| FilesView::new(vault_state.clone(), cx));
+        cx.subscribe_in(&files_view, window, Self::on_files_event)
+            .detach();
 
         cx.observe_window_activation(window, |this, window, cx| {
             // The modifier may be let go in another app, out of our sight.
@@ -553,6 +573,10 @@ impl AppView {
             active_tab: 0,
             grid,
             is_grid_shown: false,
+            files_view,
+            is_files_shown: false,
+            tab_scroll: ScrollHandle::new(),
+            tab_menu: None,
             had_overlay: false,
             closed_tabs: ClosedTabs::default(),
         }
@@ -637,6 +661,7 @@ impl AppView {
         self.reconnected.clear();
         self.picker_owed_after_unlock = None;
         self.tabs_owed_after_unlock = None;
+        self.files_view.update(cx, |files, cx| files.reset(cx));
         self.change_active_tab(0, cx);
         tracing::info!(
             closed_sessions,
@@ -879,7 +904,7 @@ impl AppView {
     fn focus_main(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match &self.settings_view {
             Some(settings) => settings.focus_handle(cx).focus(window, cx),
-            None if self.is_grid_shown => self.focus_front_tab(window, cx),
+            None if self.is_grid_shown || self.is_files_shown => self.focus_front_tab(window, cx),
             None => self.focus_handle.focus(window, cx),
         }
     }
@@ -1034,6 +1059,7 @@ impl AppView {
                 }
             }
             PaletteCommand::ToggleGrid => self.toggle_grid(window, cx),
+            PaletteCommand::ShowFiles => self.show_files(window, cx),
             PaletteCommand::ReopenClosedTab => self.reopen_closed_tab(window, cx),
             PaletteCommand::NewTerminal => self.open_extra_terminal(cx),
             PaletteCommand::SplitTerminal => self.split_terminal(cx),
@@ -1108,7 +1134,7 @@ impl AppView {
         let palette = cx.new(|cx| {
             CommandPalette::new_left_source_picker(
                 vault_state,
-                session_server_id,
+                Some(session_server_id),
                 connected_ids,
                 window,
                 cx,
@@ -1827,7 +1853,10 @@ impl AppView {
 
     /// Give the keys back to what is on screen, the grid or a tab.
     fn refocus_front(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_grid_shown {
+        if self.is_files_shown {
+            self.focus_front_tab(window, cx);
+            self.open_files_conflict_dialog(cx);
+        } else if self.is_grid_shown {
             self.focus_front_tab(window, cx);
         } else {
             self.set_active_tab(self.active_tab, window, cx);
@@ -1843,6 +1872,11 @@ impl AppView {
         if self.is_grid_shown {
             self.focused_tab = Some(self.grid.entity_id());
             self.grid.focus_handle(cx).focus(window, cx);
+            return;
+        }
+        if self.is_files_shown {
+            self.focused_tab = Some(self.files_view.entity_id());
+            self.files_view.focus_handle(cx).focus(window, cx);
             return;
         }
         let front = self.tabs.get(self.active_tab).cloned();
@@ -1862,6 +1896,7 @@ impl AppView {
     fn focus_front_tab_if_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let front = match self.is_grid_shown {
             true => Some(self.grid.entity_id()),
+            false if self.is_files_shown => Some(self.files_view.entity_id()),
             false => self
                 .tabs
                 .get(self.active_tab)
@@ -2031,6 +2066,7 @@ impl AppView {
         if std::mem::take(&mut self.is_grid_shown) {
             self.grid.update(cx, |grid, cx| grid.hide(cx));
         }
+        self.is_files_shown = false;
         self.set_front_tab(idx, cx);
     }
 
@@ -2056,6 +2092,7 @@ impl AppView {
             .update(cx, |s, cx| s.set_active_server(active_id, cx));
         self.sync_session_states(cx);
         self.remember_open_tabs(cx);
+        self.scroll_to_front_tab(cx);
         cx.notify();
     }
 
@@ -2111,13 +2148,7 @@ impl AppView {
             if sess.unseen.has_unseen {
                 unseen.insert(id.clone(), sess.finished_status(cx));
             }
-            let status = if !sess.terminals.is_empty() || sess.is_local {
-                HostStatus::Connected
-            } else if sess.disconnected.is_some() || sess.has_connect_failure() {
-                HostStatus::Disconnected
-            } else {
-                HostStatus::Connecting
-            };
+            let status = session_status(sess);
             if status == HostStatus::Connected {
                 connected_ids.insert(id.clone());
             }
@@ -2126,6 +2157,7 @@ impl AppView {
         self.sidebar.update(cx, |s, cx| {
             s.set_sessions(sessions, cx);
             s.set_grid_row(grid_row, cx);
+            s.set_files_shown(self.is_files_shown, cx);
             s.set_unseen_sessions(unseen, cx);
         });
         self.servers_view
@@ -2380,32 +2412,43 @@ impl AppView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let session = match intent {
-            ConnectIntent::OpenTab => {
-                self.launch_session(entry, credential, window, cx);
-                return;
-            }
-            ConnectIntent::AttachLeft(session) => session,
-        };
-        // The tab may have been closed while the passphrase dialog was up.
-        let Some(session) = session.upgrade() else {
+        if matches!(intent, ConnectIntent::OpenTab) {
+            self.launch_session(entry, credential, window, cx);
             return;
-        };
+        }
         let route = match self.build_route(&entry, credential, cx) {
             Ok(route) => route,
             Err(message) => {
-                tracing::warn!(host = %entry.label, message, "cannot build the left server's route");
+                tracing::warn!(host = %entry.label, message, "cannot build the route of a file pane");
                 self.set_error(tr_error(message), cx);
                 return;
             }
         };
-        // Asked again: a transfer may have started while the dialog was up.
-        if let Some(refusal) = session.read(cx).left_switch_refusal(cx) {
-            self.set_error(refusal, cx);
-            return;
-        }
         let info = connection_info(&entry);
-        session.update(cx, |session, cx| session.connect_peer(info, route, cx));
+        // Whether it may switch is asked again: a transfer may have started,
+        // or the tab been closed, while the passphrase dialog was up.
+        match intent {
+            ConnectIntent::OpenTab => {}
+            ConnectIntent::AttachLeft(session) => {
+                let Some(session) = session.upgrade() else {
+                    return;
+                };
+                if let Some(refusal) = session.read(cx).left_switch_refusal(cx) {
+                    self.set_error(refusal, cx);
+                    return;
+                }
+                session.update(cx, |session, cx| session.connect_peer(info, route, cx));
+            }
+            ConnectIntent::FilesPane(pane) => {
+                if let Some(refusal) = self.files_view.read(cx).switch_refusal(pane) {
+                    self.set_error(refusal, cx);
+                    return;
+                }
+                self.record_open(entry.id, cx);
+                self.files_view
+                    .update(cx, |files, cx| files.connect(pane, info, route, cx));
+            }
+        }
     }
 
     /// Modal asking for an encrypted key's passphrase before connecting.
@@ -2614,6 +2657,9 @@ impl AppView {
             session.tmux.is_on = is_tmux;
             session.tmux.reopen = previous.tmux_sessions;
             session.old_screens = previous.screens;
+            if let Some(is_hidden) = previous.is_sftp_hidden {
+                session.is_sftp_hidden = is_hidden;
+            }
             session
         });
 
@@ -2725,19 +2771,7 @@ impl AppView {
                 } => {
                     // The key belongs to the hop that presented it, which on a
                     // jumped session is often a bastion, not the tab's host.
-                    if let Ok(id) = Uuid::parse_str(entry_id) {
-                        let fingerprint = fingerprint.clone();
-                        let result = this.vault_state.update(cx, |vs, cx| {
-                            let r = vs
-                                .manager_mut()
-                                .map(|vm| vm.set_entry_host_key(id, fingerprint));
-                            cx.notify();
-                            r
-                        });
-                        if let Some(Err(e)) = result {
-                            tracing::warn!(?e, "failed to persist trusted host key");
-                        }
-                    }
+                    this.save_host_key(entry_id, fingerprint, cx);
                 }
                 ServerSessionEvent::LeftSourcePickerRequested => {
                     this.show_left_source_picker(session_entity, window, cx);
@@ -2909,6 +2943,7 @@ impl AppView {
         let screens = session.update(cx, |session, cx| session.take_screens_for_new_tab(cx));
         let old = session.read(cx);
         let replaced = ReplacedSession {
+            is_sftp_hidden: Some(old.is_sftp_hidden),
             screens,
             forwards: old.forwards.clone(),
             tmux_sessions: old.tmux_numbers(cx).into_iter().flatten().collect(),
@@ -3110,11 +3145,15 @@ impl AppView {
             .tabs
             .get(self.active_tab)
             .map(|session| session.read(cx).server_id.clone());
+        let was_files_shown = self.is_files_shown;
         for session in failed {
             self.reconnect_session(&session, window, cx);
         }
         let Some(active_before) = active_before else {
-            self.show_all_servers(cx);
+            match was_files_shown {
+                true => self.show_files(window, cx),
+                false => self.show_all_servers(cx),
+            }
             return;
         };
         if let Some(idx) = self.tab_index_for_host(&active_before, cx) {
@@ -3128,6 +3167,8 @@ impl AppView {
         for session in self.tabs.clone() {
             session.update(cx, |session, cx| session.retry_after_wake(cx));
         }
+        self.files_view
+            .update(cx, |files, cx| files.retry_after_wake(cx));
     }
 
     /// Before the app quits. The answers come when the servers are done with the transfers.
@@ -3172,6 +3213,7 @@ impl AppView {
             lost_paused += paused.saturating_sub(kept_paused);
             kept += kept_running;
         }
+        lost += self.files_view.read(cx).running_transfers();
         losses.extend(running_work_note(lost, programs, None, Closing::App));
         losses.extend(paused_note(lost_paused));
         losses.extend(kept_note(kept));
@@ -3645,6 +3687,8 @@ impl AppView {
         for session in &self.tabs {
             session.update(cx, |session, cx| session.drop_peer_for(entry_id, cx));
         }
+        self.files_view
+            .update(cx, |files, cx| files.drop_host(entry_id, cx));
     }
 
     /// Delete the hosts, after a question when their open tabs would lose work.
@@ -3671,6 +3715,8 @@ impl AppView {
             let place = session.conn_info.display_name();
             losses.extend(running_work_note(transfers, 0, Some(place), closing));
         }
+        let transfers = self.files_view.read(cx).running_transfers_with(&hosts);
+        losses.extend(running_work_note(transfers, 0, Some("SFTP"), closing));
         if losses.is_empty() {
             self.hide_deleted_hosts(ids, window, cx);
             return;
@@ -4497,6 +4543,11 @@ impl AppView {
             self.grid.update(cx, |grid, cx| grid.close_active_tile(cx));
             return;
         }
+        if self.is_files_shown {
+            self.files_view
+                .update(cx, |files, cx| files.close_active_pane(cx));
+            return;
+        }
         let idx = self.active_tab;
         self.close_tab_asking(idx, window, cx);
     }
@@ -4656,8 +4707,9 @@ impl AppView {
         }
     }
 
-    /// The tabs as the sidebar lists them, top to bottom. The tab of a host
-    /// just deleted is not among them.
+    /// The tabs as the sidebar lists them, top to bottom, or in the order they
+    /// were opened when they are along the top. The tab of a host just deleted
+    /// is not among them.
     fn tab_order(&self, cx: &App) -> Vec<usize> {
         let ids: Vec<String> = self
             .tabs
@@ -4665,7 +4717,11 @@ impl AppView {
             .map(|tab| tab.read(cx).server_id.clone())
             .collect();
         let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let mut order = crate::ui::sidebar::tab_order(&ids, &Preferences::pinned_hosts(cx));
+        let pinned = match Preferences::is_tabs_on_top(cx) {
+            true => Vec::new(),
+            false => Preferences::pinned_hosts(cx),
+        };
+        let mut order = crate::ui::sidebar::tab_order(&ids, &pinned);
         order.retain(|ix| !is_host_hidden(ids[*ix], cx));
         order
     }
@@ -4700,7 +4756,9 @@ impl AppView {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let leading = (!is_sidebar_shown).then(|| {
+        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
+        let has_leading = !is_sidebar_shown && !is_tabs_on_top;
+        let leading = has_leading.then(|| {
             window_chrome::title_leading(
                 window,
                 cx,
@@ -4713,10 +4771,20 @@ impl AppView {
         let update_mark = window_chrome::update_mark(
             cx,
             Box::new(cx.listener(|this, _, window, cx| this.open_update_mark(window, cx))),
+        )
+        .filter(|_| !is_tabs_on_top);
+        let window_controls = window_chrome::row_controls(window, cx);
+        let taken = window_chrome::taken_width(
+            has_leading,
+            update_mark.is_some(),
+            window_controls.is_some(),
         );
-        let taken = window_chrome::taken_width(!is_sidebar_shown, update_mark.is_some(), true);
         let room = width - taken;
         let is_tab_shown = self.settings_view.is_none() && !self.is_grid_shown;
+        let files_header = (is_tab_shown && self.is_files_shown).then(|| {
+            self.files_view
+                .update(cx, |files, cx| files.render_header(cx))
+        });
         let header = self
             .tabs
             .get(self.active_tab)
@@ -4724,12 +4792,8 @@ impl AppView {
             .cloned()
             .map(|session| {
                 session.update(cx, |session, cx| session.render_session_header(room, cx))
-            });
-
-        #[cfg(not(target_os = "macos"))]
-        let window_controls = Some(window_chrome::window_controls(window));
-        #[cfg(target_os = "macos")]
-        let window_controls: Option<gpui::Div> = None;
+            })
+            .or(files_header);
         let has_end = update_mark.is_some() || window_controls.is_some();
 
         h_flex()
@@ -4892,6 +4956,7 @@ impl AppView {
         }
         match self.tabs.get(self.active_tab) {
             Some(session) => session.clone().into_any_element(),
+            None if self.is_files_shown => self.files_view.clone().into_any_element(),
             None => self
                 .servers_view
                 .clone()
@@ -4910,12 +4975,17 @@ impl Render for AppView {
         }
         // The keys came back here (a closed palette, a start with no tabs)
         // while the host list shows: they belong to the list.
-        let is_hosts_screen = self.active_tab >= self.tabs.len() && !self.is_grid_shown;
+        let is_hosts_screen =
+            self.active_tab >= self.tabs.len() && !self.is_grid_shown && !self.is_files_shown;
         if is_hosts_screen && self.focus_handle.is_focused(window) {
             self.servers_view.focus_handle(cx).focus(window, cx);
         }
         // Settings navigate from the sidebar, so it shows even if hidden.
-        let is_sidebar_shown = Preferences::is_sidebar_shown(cx) || self.settings_view.is_some();
+        // With the tabs on top it belongs to the host list alone.
+        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
+        let has_sidebar = is_hosts_screen || !is_tabs_on_top;
+        let is_sidebar_shown =
+            (Preferences::is_sidebar_shown(cx) && has_sidebar) || self.settings_view.is_some();
         let sidebar_width = rems_from_px(Preferences::sidebar_width(cx));
         // At a large UI scale the two minimums outgrow the smallest window; the
         // card gives way, or the row would cut off the terminal's right side.
@@ -4939,7 +5009,10 @@ impl Render for AppView {
                 .child(
                     v_flex()
                         .size_full()
-                        .child(self.render_sidebar_title_row(window, cx))
+                        .when(!is_tabs_on_top, |column| {
+                            column.child(self.render_sidebar_title_row(window, cx))
+                        })
+                        .when(is_tabs_on_top, |column| column.pt(rems_from_px(8.)))
                         // Settings has a search of its own here.
                         .when(self.settings_view.is_none(), |column| {
                             let trigger = window_chrome::palette_trigger(
@@ -4965,7 +5038,16 @@ impl Render for AppView {
                 .child(resize_edge(ResizeEdge::Sidebar))
         });
         let is_settings_screen = self.settings_view.is_some();
-        let title_row = (!is_hosts_screen || is_settings_screen).then(|| {
+        // Under the tab bar a row with nothing in it would only take room.
+        let has_title_row = match is_tabs_on_top {
+            true => {
+                let session = self.session_on_screen();
+                !is_settings_screen
+                    && (self.is_files_shown || session.is_some_and(|s| s.read(cx).has_header()))
+            }
+            false => !is_hosts_screen || is_settings_screen,
+        };
+        let title_row = has_title_row.then(|| {
             let sidebar = if is_sidebar_shown {
                 Preferences::sidebar_width(cx)
             } else {
@@ -5017,9 +5099,10 @@ impl Render for AppView {
                 .into_any_element()
         };
 
-        h_flex()
+        let tab_bar = is_tabs_on_top.then(|| self.render_tab_bar(window, cx));
+
+        v_flex()
             .size_full()
-            .items_stretch()
             .overflow_hidden()
             .track_focus(&self.focus_handle)
             .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
@@ -5056,6 +5139,9 @@ impl Render for AppView {
                 this.shortcut_new_terminal(window, cx)
             }))
             .on_action(cx.listener(|this, _: &ToggleGrid, window, cx| this.toggle_grid(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
+                this.leave_settings_for(window, cx, Self::show_files);
+            }))
             .on_action(cx.listener(|this, _: &ToggleSftpPane, window, cx| {
                 this.shortcut_toggle_sftp_pane(window, cx)
             }))
@@ -5158,8 +5244,16 @@ impl Render for AppView {
                 ResizeEdge::Sidebar.set_width(f32::from(width), cx);
                 cx.notify();
             }))
-            .children(sidebar_column)
-            .child(main_column)
+            .children(tab_bar)
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .items_stretch()
+                    .children(sidebar_column)
+                    .child(main_column),
+            )
             .child(self.auto_lock.mouse_watch())
             .child(self.agent_question.clone())
             .when_some(self.command_palette.as_ref(), |el, sl| el.child(sl.clone()))
@@ -5257,6 +5351,7 @@ fn quick_connect_entry(
 /// What a session that is connected again by hand takes over from the one it replaces.
 #[derive(Default)]
 struct ReplacedSession {
+    is_sftp_hidden: Option<bool>,
     forwards: Vec<ForwardRuntime>,
     tmux_sessions: Vec<usize>,
     screens: Vec<OldScreen>,

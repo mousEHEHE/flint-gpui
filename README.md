@@ -46,6 +46,8 @@ For Linux and Intel Mac you need to build it yourself for now.
 - A local terminal next to a server's, in the same tab: Shift+Cmd+D (Ctrl+Alt+Shift+D on Windows and Linux), or the laptop button by the terminal tabs.
 - Powerline and Nerd Font icons in prompts and status bars (starship, Zellij, tmux) show without installing a font.
 - Two-panel file manager, local and remote, or two servers. Drag and drop works.
+- SFTP tab with as many panes as you need, each with this computer or any server. Copy between any two of them.
+- Termius-like layout, with tabs along the top and hosts as cards. Off by default, in Settings, Appearance.
 - Pause and resume an upload or download, also after a lost connection or a restart of the app.
 - Files as root over `sudo`, when the host has `sftp-server`.
 - The file manager also works on servers without SFTP, such as OpenWrt routers, through their shell.
@@ -98,6 +100,7 @@ sudo apt install build-essential clang cmake pkg-config \
 
 ## What is missing
 
+- Files in the SFTP tab open as a preview only. To edit them, use the files of the server's own tab.
 - A paused file transfer does not survive closing its tab.
 - Linux build is almost not tested.
 - Nobody did a security audit of it.

@@ -242,6 +242,19 @@ impl OnboardingView {
             scale,
         )
         .into_any_element()];
+        let termius_layout = controls::switch(
+            "onboarding-termius-layout",
+            cx.global::<Preferences>().is_termius_layout(),
+            |is_on, _, cx| Preferences::update(cx, |prefs| prefs.set_termius_layout(is_on)),
+        );
+        rows.push(
+            row(
+                tr("Termius-like layout"),
+                Some(tr("Tabs along the top and hosts as cards").into()),
+                termius_layout,
+            )
+            .into_any_element(),
+        );
         if crate::theme::can_blur() {
             rows.push(
                 row(

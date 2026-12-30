@@ -143,6 +143,26 @@ const ENTRIES: &[SearchEntry] = &[
         key!("Light theme"),
         "colors glass paper catppuccin latte solarized github one цвета темы стекло",
     ),
+    entry(
+        Appearance,
+        key!("Termius-like layout"),
+        "termius tabs top cards switch migrate термиус вкладки сверху карточки раскладка",
+    ),
+    entry(
+        Appearance,
+        key!("Tabs"),
+        "tabs top sidebar placement termius вкладки сверху боковая панель",
+    ),
+    entry(
+        Appearance,
+        key!("Host list"),
+        "cards rows grid termius карточки строки список хостов",
+    ),
+    entry(
+        Files,
+        key!("Show files when a server opens"),
+        "sftp terminal only default open файлы терминал открытие сервера",
+    ),
     entry(Appearance, key!("App icon"), "dock icon значок док"),
     entry(
         Appearance,

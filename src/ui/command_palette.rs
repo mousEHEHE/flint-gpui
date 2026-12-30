@@ -84,6 +84,7 @@ pub enum PaletteCommand {
     LocalTerminalBeside,
     SwapPanes,
     ToggleGrid,
+    ShowFiles,
     SetUpCommandMarks,
     ShowTool(Tool),
 }
@@ -100,7 +101,7 @@ struct CommandSpec {
     needs_session: bool,
 }
 
-const COMMANDS: [CommandSpec; 29] = [
+const COMMANDS: [CommandSpec; 30] = [
     CommandSpec {
         command: PaletteCommand::OpenLocalTerminal,
         label: key!("Local terminal"),
@@ -203,6 +204,14 @@ const COMMANDS: [CommandSpec; 29] = [
         keywords: "tile broadcast several shells side by side wall",
         note: key!("terminals of all sessions at once"),
         shortcut: Some("tabs.grid"),
+        needs_session: false,
+    },
+    CommandSpec {
+        command: PaletteCommand::ShowFiles,
+        label: "SFTP",
+        keywords: "files transfer copy between servers panes ftp scp",
+        note: key!("files of several servers side by side"),
+        shortcut: Some("tabs.sftp"),
         needs_session: false,
     },
     // This and the next are only listed while the terminals are split; see `matching_commands`.
@@ -362,8 +371,8 @@ enum Mode {
         can_go_back: bool,
     },
     /// "Choose what the left file pane shows": this computer, then the hosts
-    /// other than the session's own.
-    PickLeftSource { session_server_id: Uuid },
+    /// other than the session's own. `None` for a pane of the SFTP tab.
+    PickLeftSource { session_server_id: Option<Uuid> },
     /// "Choose a host to export `key_name` to": only hosts listed.
     PickHostForKey { key_name: String },
 }
@@ -469,10 +478,10 @@ impl CommandPalette {
     }
 
     /// A palette that only picks what the left file pane of the session on
-    /// `session_server_id` shows.
+    /// `session_server_id` shows, or a pane of the SFTP tab (`None`).
     pub fn new_left_source_picker(
         vault_state: Entity<VaultState>,
-        session_server_id: Uuid,
+        session_server_id: Option<Uuid>,
         connected_server_ids: std::collections::HashSet<String>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -482,7 +491,7 @@ impl CommandPalette {
             Mode::PickLeftSource { session_server_id },
             tr("Search hosts\u{2026}"),
             true,
-            Some(session_server_id),
+            session_server_id,
             connected_server_ids,
             window,
             cx,
@@ -743,7 +752,11 @@ impl CommandPalette {
                 let sections = if items.is_empty() {
                     vec![]
                 } else {
-                    vec![(SharedString::from(tr("Left pane")), 0)]
+                    let title = match session_server_id {
+                        Some(_) => tr("Left pane"),
+                        None => tr("This pane"),
+                    };
+                    vec![(SharedString::from(title), 0)]
                 };
                 (items, sections)
             }
@@ -900,8 +913,12 @@ impl Render for CommandPalette {
                 ),
                 can_go_back.then(|| tr("esc to go back")),
             )),
-            Mode::PickLeftSource { .. } => {
-                Some((tr("Choose what the left file pane shows").to_string(), None))
+            Mode::PickLeftSource { session_server_id } => {
+                let text = match session_server_id {
+                    Some(_) => tr("Choose what the left file pane shows"),
+                    None => tr("Choose what this pane shows"),
+                };
+                Some((text.to_string(), None))
             }
             Mode::PickHostForKey { key_name } => Some((
                 trf!(
@@ -1199,7 +1216,7 @@ const THIS_COMPUTER_LABEL: &str = key!("This computer");
 /// already filtered by the lowercased `query`.
 fn left_source_items(
     hosts: Vec<HostRow>,
-    session_server_id: Uuid,
+    session_server_id: Option<Uuid>,
     query: &str,
 ) -> Vec<PaletteItem> {
     let hay = format!("this computer local {}", tr(THIS_COMPUTER_LABEL)).to_lowercase();
@@ -1210,7 +1227,7 @@ fn left_source_items(
         .chain(
             hosts
                 .into_iter()
-                .filter(|host| host.id != session_server_id)
+                .filter(|host| Some(host.id) != session_server_id)
                 .map(PaletteItem::Host),
         )
         .collect()
@@ -1241,6 +1258,7 @@ fn command_icon(command: PaletteCommand) -> Icon {
         }
         PaletteCommand::LockVault => return Icon::empty().path("icons/lock.svg"),
         PaletteCommand::ToggleGrid => return Icon::empty().path("icons/layout-grid.svg"),
+        PaletteCommand::ShowFiles => return Icon::empty().path("icons/arrow-left-right.svg"),
         PaletteCommand::CloseSession => IconName::Close,
         PaletteCommand::NewTerminal
         | PaletteCommand::OpenLocalTerminal
@@ -1663,9 +1681,9 @@ mod tests {
         );
         assert_eq!(
             command_labels("sftp", true),
-            ["Show or hide files", "Focus files"]
+            ["SFTP", "Show or hide files", "Focus files"]
         );
-        assert_eq!(command_labels("", false).len(), 10);
+        assert_eq!(command_labels("", false).len(), 11);
         // Not the grid, not the join and the swap, and none of the host's tools.
         assert_eq!(command_labels("", true).len(), COMMANDS.len() - 8);
     }
@@ -1831,14 +1849,14 @@ mod tests {
     #[test]
     fn left_source_picker_lists_this_computer_first_and_not_the_own_host() {
         let own = host_row("web-01");
-        let own_id = own.id;
+        let own_id = Some(own.id);
         let items = left_source_items(vec![own, host_row("web-02"), host_row("db")], own_id, "");
         assert_eq!(item_labels(&items), ["This computer", "web-02", "db"]);
     }
 
     #[test]
     fn left_source_picker_filters_this_computer_by_the_query() {
-        let own_id = Uuid::new_v4();
+        let own_id = Some(Uuid::new_v4());
         // `hosts` arrives already filtered by the query.
         let items = left_source_items(vec![host_row("web-02")], own_id, "web");
         assert_eq!(item_labels(&items), ["web-02"]);

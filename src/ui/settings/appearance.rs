@@ -9,8 +9,8 @@ use gpui_component::{
 use crate::core_errors::tr_error;
 use crate::i18n::{self, tr, Language, TRANSLATIONS};
 use crate::preferences::{
-    AppIcon, Pane, Preferences, TerminalScheme, ThemePreference, DEFAULT_UI_FONT_SIZE,
-    MAX_PANE_TRANSPARENCY,
+    AppIcon, HostListStyle, Pane, Preferences, TabsPlacement, TerminalScheme, ThemePreference,
+    DEFAULT_UI_FONT_SIZE, MAX_PANE_TRANSPARENCY,
 };
 use crate::theme::ThemeLibrary;
 use crate::ui::confirm_dialog::{self, Question};
@@ -41,6 +41,7 @@ impl SettingsView {
     ) -> impl IntoElement {
         v_flex()
             .child(group(tr("Theme"), self.render_theme_rows(cx)))
+            .child(group(tr("Layout"), render_layout_rows(cx)))
             .child(group(
                 tr("Interface"),
                 self.render_interface_rows(window, cx),
@@ -441,6 +442,42 @@ impl SettingsView {
     }
 }
 
+/// The first row sets the two under it at once.
+fn render_layout_rows(cx: &App) -> Vec<gpui::AnyElement> {
+    let prefs = cx.global::<Preferences>();
+    let termius = controls::switch(
+        "termius-layout",
+        prefs.is_termius_layout(),
+        |is_on, _, cx| Preferences::update(cx, |prefs| prefs.set_termius_layout(is_on)),
+    );
+    let tabs = controls::segmented(
+        "tabs-placement",
+        TabsPlacement::ALL
+            .map(|place| (place, place.label().into()))
+            .to_vec(),
+        Some(prefs.tabs_placement),
+        |place, _, cx| Preferences::update(cx, |prefs| prefs.tabs_placement = place),
+    );
+    let hosts = controls::segmented(
+        "host-list-style",
+        HostListStyle::ALL
+            .map(|style| (style, style.label().into()))
+            .to_vec(),
+        Some(prefs.host_list_style),
+        |style, _, cx| Preferences::update(cx, |prefs| prefs.host_list_style = style),
+    );
+    vec![
+        row(
+            tr("Termius-like layout"),
+            Some(tr("Tabs along the top and hosts as cards").into()),
+            termius,
+        )
+        .into_any_element(),
+        row(tr("Tabs"), None, tabs).into_any_element(),
+        row(tr("Host list"), None, hosts).into_any_element(),
+    ]
+}
+
 /// Offered before the other built-in themes, the dark ones and the light ones.
 const FIRST_THEMES: [&str; 8] = [
     "glass-dark",
@@ -624,6 +661,8 @@ fn reset_appearance(window: &mut Window, cx: &mut App) {
         p.ui_font_family = default.ui_font_family;
         p.ui_font_size = default.ui_font_size;
         p.mono_font_family = default.mono_font_family;
+        p.tabs_placement = default.tabs_placement;
+        p.host_list_style = default.host_list_style;
     });
     apply_appearance(window, cx);
 }

@@ -61,7 +61,7 @@ impl ServersView {
             tr("New host")
         };
         // Covering the list, the pane also holds what the list's title row did.
-        let leading = (is_covering && !Preferences::is_sidebar_shown(cx)).then(|| {
+        let leading = (is_covering && window_chrome::has_leading(cx)).then(|| {
             window_chrome::title_leading(
                 window,
                 cx,
@@ -71,10 +71,7 @@ impl ServersView {
                 }))),
             )
         });
-        #[cfg(not(target_os = "macos"))]
-        let window_controls = Some(window_chrome::window_controls(window));
-        #[cfg(target_os = "macos")]
-        let window_controls: Option<Div> = None;
+        let window_controls = window_chrome::row_controls(window, cx);
         let close_form = form.clone();
         let header = h_flex()
             .flex_none()
@@ -162,13 +159,7 @@ impl ServersView {
                 )
                 .child(self.row_more_menu(0, id, true, cx))
         });
-        #[cfg(not(target_os = "macos"))]
-        let window_controls = Some(window_chrome::window_controls(window));
-        #[cfg(target_os = "macos")]
-        let window_controls: Option<Div> = {
-            let _ = window;
-            None
-        };
+        let window_controls = window_chrome::row_controls(window, cx);
 
         h_flex()
             .relative()

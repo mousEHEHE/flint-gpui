@@ -116,6 +116,19 @@ pub fn window_controls(window: &Window) -> Div {
         .child(close)
 }
 
+/// The buttons for the end of a title row. macOS has its own, and with the
+/// tabs on top the tab bar has them.
+pub fn row_controls(window: &Window, cx: &App) -> Option<Div> {
+    #[cfg(not(target_os = "macos"))]
+    let controls = (!Preferences::is_tabs_on_top(cx)).then(|| window_controls(window));
+    #[cfg(target_os = "macos")]
+    let controls = {
+        let _ = (window, cx);
+        None
+    };
+    controls
+}
+
 /// The title bar of the lock screens: nothing to show, but the window still
 /// has to move, and on Windows/Linux it still needs its buttons.
 pub fn bare_title_bar(window: &Window) -> Div {
@@ -135,14 +148,8 @@ pub fn bare_title_bar(window: &Window) -> Div {
     bar
 }
 
-/// The start of the leftmost title row: room for the traffic lights, then the
-/// sidebar button. `on_palette` adds the palette's button, for a hidden sidebar.
-pub fn title_leading(
-    window: &Window,
-    cx: &App,
-    on_toggle_sidebar: ClickHandler,
-    on_palette: Option<ClickHandler>,
-) -> Div {
+/// Room for the traffic lights, where there are any.
+pub fn left_margin(window: &Window) -> gpui::Pixels {
     #[cfg(target_os = "macos")]
     let left_pad = if window.is_fullscreen() {
         px(8.)
@@ -155,23 +162,47 @@ pub fn title_leading(
         // As far from the side as from the top.
         px(10.)
     };
+    left_pad
+}
+
+/// The start of the leftmost title row: room for the traffic lights, then the
+/// sidebar button. `on_palette` adds the palette's button, for a hidden sidebar.
+pub fn title_leading(
+    window: &Window,
+    cx: &App,
+    on_toggle_sidebar: ClickHandler,
+    on_palette: Option<ClickHandler>,
+) -> Div {
     h_flex()
         .flex_none()
         .h_full()
-        .pl(left_pad)
+        .pl(match Preferences::is_tabs_on_top(cx) {
+            true => px(10.),
+            false => left_margin(window),
+        })
         .gap(rems_from_px(8.))
         .items_center()
         .child(sidebar_toggle(cx, on_toggle_sidebar))
-        .children(on_palette.map(|on_click| {
-            leading_button(
-                "titlebar-palette-button",
-                Icon::new(IconName::Search),
-                palette_tooltip(cx),
-                "app.command_palette",
-                cx,
-                on_click,
-            )
-        }))
+        .children(
+            on_palette
+                .filter(|_| !Preferences::is_tabs_on_top(cx))
+                .map(|on_click| {
+                    leading_button(
+                        "titlebar-palette-button",
+                        Icon::new(IconName::Search),
+                        palette_tooltip(cx),
+                        "app.command_palette",
+                        cx,
+                        on_click,
+                    )
+                }),
+        )
+}
+
+/// Whether the host list's title row starts with the sidebar button: while the
+/// sidebar is hidden, and with the tabs on top, where the sidebar has no title row.
+pub fn has_leading(cx: &App) -> bool {
+    !Preferences::is_sidebar_shown(cx) || Preferences::is_tabs_on_top(cx)
 }
 
 /// The left end of the main column's title row, up to its first text. The
@@ -216,7 +247,7 @@ fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
     )
 }
 
-fn palette_tooltip(cx: &App) -> SharedString {
+pub(crate) fn palette_tooltip(cx: &App) -> SharedString {
     keymap::with_label(
         tr("Search hosts, snippets and commands"),
         "app.command_palette",
@@ -225,7 +256,7 @@ fn palette_tooltip(cx: &App) -> SharedString {
     .into()
 }
 
-fn leading_button(
+pub(crate) fn leading_button(
     id: &'static str,
     icon: Icon,
     tooltip: SharedString,

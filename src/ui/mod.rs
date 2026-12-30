@@ -18,6 +18,7 @@ pub mod file_pane_keys;
 pub mod file_preview;
 pub mod file_selection;
 pub mod file_text;
+pub mod files_view;
 pub mod folder_history;
 pub mod forwards_popover;
 pub(crate) mod grid_layout;

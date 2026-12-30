@@ -2,7 +2,7 @@
 //! rules behind the answers, and the dialog that asks.
 
 use gpui::prelude::*;
-use gpui::{div, px, App, WeakEntity};
+use gpui::{div, px, App, Context, WeakEntity};
 use gpui_component::{
     button::Button, checkbox::Checkbox, dialog::Dialog, h_flex, v_flex, WindowExt as _,
 };
@@ -10,7 +10,7 @@ use gpui_component::{
 use crate::i18n::tr;
 use crate::ui::confirm_dialog::is_enter_for_button;
 use crate::ui::file_pane::{fmt_mtime, fmt_size};
-use crate::ui::sftp_browser::{SftpBrowser, Side};
+use crate::ui::sftp_browser::Side;
 use crate::ui::{controls, dialog_chrome};
 use crate::ui::{rems_from_px, scaled_px};
 use crate::{trf, trn};
@@ -39,13 +39,13 @@ pub enum Endpoint {
 }
 
 #[derive(Clone, Debug)]
-pub struct TransferConflict {
+pub struct TransferConflict<E = Endpoint> {
     /// Tells this conflict apart from the next one in the queue, so a late
     /// answer from a closed dialog cannot resolve the wrong one.
     pub id: u64,
     pub name: String,
-    pub from: Endpoint,
-    pub to: Endpoint,
+    pub from: E,
+    pub to: E,
     /// How the dialog names the place the transfer lands in: "this computer"
     /// or the server's name.
     pub target_label: String,
@@ -57,19 +57,34 @@ pub struct TransferConflict {
     pub existing: FileFacts,
 }
 
-impl TransferConflict {
+/// A view that holds transfers back until the user says what to do with a
+/// name that is taken.
+pub trait AnswersConflicts: Sized + 'static {
+    fn conflict_count(&self) -> usize;
+    fn is_choice_for_all(&self) -> bool;
+    fn set_choice_for_all(&mut self, is_for_all: bool);
+
+    /// Apply the answer to conflict `id`, and to every other waiting one when
+    /// the "for all" box is ticked. Does nothing when `id` is no longer the
+    /// one being asked about.
+    fn resolve_conflict(&mut self, id: u64, choice: ConflictChoice, cx: &mut Context<Self>);
+}
+
+impl<E> TransferConflict<E> {
     /// A file cannot replace a folder, nor a folder a file.
     pub fn can_overwrite(&self) -> bool {
         self.source.is_folder == self.existing.is_folder
     }
 
+    fn is_folder_merge(&self) -> bool {
+        self.source.is_folder && self.existing.is_folder
+    }
+}
+
+impl TransferConflict {
     /// True when the server on `side` is one end of the transfer.
     pub fn involves(&self, side: Side) -> bool {
         [self.from, self.to].contains(&Endpoint::Server(side))
-    }
-
-    fn is_folder_merge(&self) -> bool {
-        self.source.is_folder && self.existing.is_folder
     }
 }
 
@@ -125,7 +140,7 @@ fn for_all_label(other_count: usize) -> String {
     )
 }
 
-fn explanation(conflict: &TransferConflict) -> Option<&'static str> {
+fn explanation<E>(conflict: &TransferConflict<E>) -> Option<&'static str> {
     if !conflict.can_overwrite() {
         return Some(tr("A file cannot replace a folder, or a folder a file. \
              Skip it or keep both under a new name."));
@@ -139,7 +154,7 @@ fn explanation(conflict: &TransferConflict) -> Option<&'static str> {
     None
 }
 
-fn place_line(conflict: &TransferConflict) -> String {
+fn place_line<E>(conflict: &TransferConflict<E>) -> String {
     trf!(
         "In {folder} on {host}.",
         folder = conflict.target_dir,
@@ -147,41 +162,40 @@ fn place_line(conflict: &TransferConflict) -> String {
     )
 }
 
-fn resolve(browser: &WeakEntity<SftpBrowser>, id: u64, choice: ConflictChoice, cx: &mut App) {
-    browser
-        .update(cx, |browser, cx| {
-            browser.resolve_transfer_conflict(id, choice, cx)
-        })
+fn resolve<V: AnswersConflicts>(
+    view: &WeakEntity<V>,
+    id: u64,
+    choice: ConflictChoice,
+    cx: &mut App,
+) {
+    view.update(cx, |view, cx| view.resolve_conflict(id, choice, cx))
         .ok();
 }
 
-fn choice_button(
+fn choice_button<V: AnswersConflicts>(
     button: Button,
-    browser: &WeakEntity<SftpBrowser>,
+    view: &WeakEntity<V>,
     id: u64,
     choice: ConflictChoice,
 ) -> Button {
-    let browser = browser.clone();
+    let view = view.clone();
     button.on_click(move |_, window, cx| {
         window.close_dialog(cx);
-        resolve(&browser, id, choice, cx);
+        resolve(&view, id, choice, cx);
     })
 }
 
 /// Build the dialog for `conflict`. Called on every repaint of the dialog, so
-/// the count and the checkbox are read from the browser each time.
-pub fn transfer_conflict_dialog(
+/// the count and the checkbox are read from the view each time.
+pub fn transfer_conflict_dialog<V: AnswersConflicts, E>(
     dialog: Dialog,
-    conflict: &TransferConflict,
-    browser: &WeakEntity<SftpBrowser>,
+    conflict: &TransferConflict<E>,
+    view: &WeakEntity<V>,
     cx: &mut App,
 ) -> Dialog {
-    let (pending_count, is_for_all) = browser
-        .read_with(cx, |browser, _| {
-            (
-                browser.transfer_conflict_count(),
-                browser.is_conflict_choice_for_all,
-            )
+    let (pending_count, is_for_all) = view
+        .read_with(cx, |view, _| {
+            (view.conflict_count(), view.is_choice_for_all())
         })
         .unwrap_or((1, false));
     let other_count = pending_count.saturating_sub(1);
@@ -194,9 +208,9 @@ pub fn transfer_conflict_dialog(
         tr("Overwrite")
     };
 
-    let toggle_browser = browser.clone();
-    let close_browser = browser.clone();
-    let enter_browser = browser.clone();
+    let toggle_view = view.clone();
+    let close_view = view.clone();
+    let enter_view = view.clone();
 
     dialog_chrome(dialog)
         .w(scaled_px(px(480.), cx))
@@ -204,7 +218,7 @@ pub fn transfer_conflict_dialog(
         .on_ok(move |_, window, cx| {
             if !is_enter_for_button(window, cx) {
                 window.close_dialog(cx);
-                resolve(&enter_browser, id, ConflictChoice::KeepBoth, cx);
+                resolve(&enter_view, id, ConflictChoice::KeepBoth, cx);
             }
             // Closed by hand above: the next conflict may have its dialog up already.
             false
@@ -212,8 +226,12 @@ pub fn transfer_conflict_dialog(
         // Escape, the close button or a click outside: this one item is not
         // transferred.
         .on_close(move |_, _, cx| {
-            close_browser
-                .update(cx, |browser, cx| browser.dismiss_transfer_conflict(id, cx))
+            close_view
+                .update(cx, |view, cx| {
+                    // Only this one, whatever the "for all" box says.
+                    view.set_choice_for_all(false);
+                    view.resolve_conflict(id, ConflictChoice::Skip, cx)
+                })
                 .ok();
         })
         .child(
@@ -249,10 +267,8 @@ pub fn transfer_conflict_dialog(
                             .checked(is_for_all)
                             .label(for_all_label(other_count))
                             .on_click(move |checked: &bool, window, cx| {
-                                toggle_browser
-                                    .update(cx, |browser, _| {
-                                        browser.is_conflict_choice_for_all = *checked;
-                                    })
+                                toggle_view
+                                    .update(cx, |view, _| view.set_choice_for_all(*checked))
                                     .ok();
                                 window.refresh();
                             }),
@@ -264,7 +280,7 @@ pub fn transfer_conflict_dialog(
                     div().mt(rems_from_px(4.)).child(controls::dialog_footer(
                         choice_button(
                             controls::quiet_button("transfer-conflict-skip", tr("Skip")),
-                            browser,
+                            view,
                             id,
                             ConflictChoice::Skip,
                         ),
@@ -276,7 +292,7 @@ pub fn transfer_conflict_dialog(
                                         "transfer-conflict-overwrite",
                                         overwrite_label,
                                     ),
-                                    browser,
+                                    view,
                                     id,
                                     ConflictChoice::Overwrite,
                                 ))
@@ -286,7 +302,7 @@ pub fn transfer_conflict_dialog(
                                     "transfer-conflict-keep-both",
                                     tr("Keep both"),
                                 ),
-                                browser,
+                                view,
                                 id,
                                 ConflictChoice::KeepBoth,
                             )),

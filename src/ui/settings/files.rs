@@ -15,6 +15,7 @@ impl SettingsView {
     pub(super) fn render_files(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let reset = render_reset_all(self.editor_command.clone(), cx);
         v_flex()
+            .child(group(tr("Server tabs"), vec![render_shown_on_open(cx)]))
             .child(group(
                 tr("Editing remote files"),
                 self.render_editor_rows(cx),
@@ -94,13 +95,38 @@ impl SettingsView {
     }
 }
 
+fn render_shown_on_open(cx: &App) -> gpui::AnyElement {
+    row(
+        tr("Show files when a server opens"),
+        Some(tr("Off: only the terminal opens, and the Files button shows them").into()),
+        with_reset(
+            "files-on-open-reset",
+            is_modified(cx, |p| p.is_files_shown_on_open),
+            |_, cx| {
+                reset_to_default(cx, |p, d| {
+                    p.is_files_shown_on_open = d.is_files_shown_on_open
+                })
+            },
+            controls::switch(
+                "files-on-open",
+                Preferences::is_files_shown_on_open(cx),
+                |is_shown, _, cx| {
+                    Preferences::update(cx, |prefs| prefs.is_files_shown_on_open = is_shown)
+                },
+            ),
+            cx,
+        ),
+    )
+    .into_any_element()
+}
+
 fn render_reset_all(editor_input: Entity<InputState>, cx: &App) -> gpui::Div {
     let button = controls::danger_button("files-reset-all", tr("Reset all"), true, cx).on_click(
         move |_, window, cx| {
             let editor_input = editor_input.clone();
             let question = Question {
                 title: tr("Reset all file settings?").into(),
-                message: tr("The editor settings go back to their defaults.").into(),
+                message: tr("The settings on this page go back to their defaults.").into(),
                 preview: None,
                 confirm_label: tr("Reset").into(),
                 is_danger: true,
@@ -117,6 +143,7 @@ fn reset_files(editor_input: &Entity<InputState>, window: &mut Window, cx: &mut 
     reset_to_default(cx, |p, d| {
         p.editor_command = d.editor_command;
         p.is_editor_default_open = d.is_editor_default_open;
+        p.is_files_shown_on_open = d.is_files_shown_on_open;
     });
     let command = Preferences::editor_command(cx);
     editor_input.update(cx, |input, cx| input.set_value(command, window, cx));

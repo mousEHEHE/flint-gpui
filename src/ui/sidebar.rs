@@ -65,6 +65,8 @@ pub enum SidebarEvent {
     /// The host list with the hosts of one folder, by its full path.
     ShowGroup(String),
     ShowGrid,
+    /// The SFTP tab.
+    ShowFiles,
     EditServerRequested(Uuid),
     DeleteServerRequested(Uuid),
     SettingsRequested,
@@ -127,6 +129,7 @@ pub struct Sidebar {
     hovered_row: Option<usize>,
     /// `None` while there is nothing to tile.
     grid_row: Option<GridRow>,
+    is_files_shown: bool,
     /// Of the hosts that have one, as of the last draw.
     host_colors: HashMap<Uuid, u8>,
     settings_search: Entity<InputState>,
@@ -189,6 +192,7 @@ impl Sidebar {
             account_menu_dismissed_at: None,
             hovered_row: None,
             grid_row: None,
+            is_files_shown: false,
             host_colors: HashMap::new(),
             settings_search,
         }
@@ -236,6 +240,13 @@ impl Sidebar {
     pub fn set_grid_row(&mut self, grid_row: Option<GridRow>, cx: &mut Context<Self>) {
         if self.grid_row != grid_row {
             self.grid_row = grid_row;
+            cx.notify();
+        }
+    }
+
+    pub fn set_files_shown(&mut self, is_shown: bool, cx: &mut Context<Self>) {
+        if self.is_files_shown != is_shown {
+            self.is_files_shown = is_shown;
             cx.notify();
         }
     }
@@ -914,7 +925,7 @@ pub(crate) fn unseen_dot() -> gpui::Div {
 }
 
 /// The dot of an open session, in the color of the command that ended there.
-fn session_dot(status: Option<CommandStatus>, cx: &gpui::App) -> gpui::Div {
+pub(crate) fn session_dot(status: Option<CommandStatus>, cx: &gpui::App) -> gpui::Div {
     match status {
         Some(CommandStatus::Failed) => unseen_dot().bg(cx.theme().danger),
         Some(CommandStatus::Done) => unseen_dot().bg(flint_theme::status_online()),
@@ -923,7 +934,7 @@ fn session_dot(status: Option<CommandStatus>, cx: &gpui::App) -> gpui::Div {
 }
 
 /// Only a host that is connecting or has dropped gets a dot.
-fn status_dot(status: HostStatus, cx: &gpui::App) -> Option<gpui::Div> {
+pub(crate) fn status_dot(status: HostStatus, cx: &gpui::App) -> Option<gpui::Div> {
     let color = match status {
         HostStatus::Connecting => cx.theme().warning,
         HostStatus::Disconnected => cx.theme().danger,
@@ -1089,7 +1100,7 @@ impl Sidebar {
         id: impl Into<gpui::ElementId>,
         icon: AnyElement,
         label: SharedString,
-        count: usize,
+        count: Option<usize>,
         is_active: bool,
         folder: Option<(Uuid, bool)>,
         on_click: impl Fn(&mut Self, &mut Context<Self>) + 'static,
@@ -1127,7 +1138,7 @@ impl Sidebar {
             )
             .child(div().flex_1().min_w_0().truncate().child(label))
             // On the selected fill the dim colour falls below AA contrast.
-            .child(
+            .children(count.map(|count| {
                 div()
                     .text_size(rems_from_px(12.))
                     .text_color(if is_active {
@@ -1135,8 +1146,8 @@ impl Sidebar {
                     } else {
                         flint_theme::text_dim()
                     })
-                    .child(count.to_string()),
-            )
+                    .child(count.to_string())
+            }))
             .children(folder.map(|(folder, is_open)| {
                 div()
                     .id("folder-arrow")
@@ -1178,7 +1189,8 @@ impl Sidebar {
     ) -> Vec<AnyElement> {
         let icon_color = flint_theme::muted_gray();
         let is_grid_in_front = self.grid_row.is_some_and(|grid| grid.is_shown);
-        let is_list_in_front = self.active_server_id.is_none() && !is_grid_in_front;
+        let is_list_in_front =
+            self.active_server_id.is_none() && !is_grid_in_front && !self.is_files_shown;
         let mut rows = vec![self.nav_row(
             "sidebar-all-hosts",
             Icon::empty()
@@ -1187,13 +1199,56 @@ impl Sidebar {
                 .text_color(icon_color)
                 .into_any_element(),
             tr("All hosts").into(),
-            entries.len(),
+            Some(entries.len()),
             is_list_in_front && self.scope == HostScope::All,
             None,
             |_, cx| cx.emit(SidebarEvent::ShowAllHosts),
             cx,
         )];
-        if let Some(grid) = self.grid_row {
+        // With the tabs on top these two are tabs, and the sidebar leads to
+        // what Termius has in its own: keys and snippets.
+        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
+        let icon = |path: &'static str| {
+            Icon::empty()
+                .path(path)
+                .size(rems_from_px(15.))
+                .text_color(icon_color)
+                .into_any_element()
+        };
+        if is_tabs_on_top {
+            let sections = [
+                (
+                    "sidebar-keys",
+                    "icons/key-round.svg",
+                    tr("SSH keys"),
+                    SettingsSection::Keys,
+                ),
+                (
+                    "sidebar-snippets",
+                    "icons/terminal.svg",
+                    tr("Snippets"),
+                    SettingsSection::Snippets,
+                ),
+            ];
+            for (id, path, label, section) in sections {
+                let show = move |_: &mut Self, cx: &mut Context<Self>| {
+                    cx.emit(SidebarEvent::ShowSettingsSection(section))
+                };
+                rows.push(self.nav_row(id, icon(path), label.into(), None, false, None, show, cx));
+            }
+        } else {
+            rows.push(self.nav_row(
+                "sidebar-sftp",
+                icon("icons/arrow-left-right.svg"),
+                "SFTP".into(),
+                None,
+                self.is_files_shown,
+                None,
+                |_, cx| cx.emit(SidebarEvent::ShowFiles),
+                cx,
+            ));
+        }
+        if let Some(grid) = self.grid_row.filter(|_| !is_tabs_on_top) {
             rows.push(
                 self.nav_row(
                     "sidebar-grid",
@@ -1203,7 +1258,7 @@ impl Sidebar {
                         .text_color(icon_color)
                         .into_any_element(),
                     tr("Terminal grid").into(),
-                    grid.terminal_count,
+                    Some(grid.terminal_count),
                     is_grid_in_front,
                     None,
                     |_, cx| cx.emit(SidebarEvent::ShowGrid),
@@ -1240,7 +1295,7 @@ impl Sidebar {
                         .text_color(icon_color)
                         .into_any_element(),
                     group.to_string().into(),
-                    hosts.len(),
+                    Some(hosts.len()),
                     is_list_in_front && is_shown_in_list,
                     Some((id, is_open)),
                     move |_, cx| cx.emit(SidebarEvent::ShowGroup(path.clone())),
@@ -1682,7 +1737,11 @@ impl Sidebar {
         // Cmd+1 to Cmd+9 count the open rows from the top, as tab switching does.
         let session_ids: Vec<&str> = self.sessions.iter().map(|(id, _)| id.as_str()).collect();
         let shown_pins: Vec<Uuid> = rows.pinned.iter().map(|(e, _)| e.id).collect();
-        let order = tab_order(&session_ids, &shown_pins);
+        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
+        let order = match is_tabs_on_top {
+            true => tab_order(&session_ids, &[]),
+            false => tab_order(&session_ids, &shown_pins),
+        };
         let tab_key = |tab_index: usize, cx: &gpui::App| {
             let position = order.iter().position(|ix| *ix == tab_index)?;
             shortcut_hints::tab_key(position, cx)
@@ -1730,10 +1789,15 @@ impl Sidebar {
             ui_idx += 1;
         }
 
-        if !rows.open.is_empty() {
+        // Those are the tabs, when they are on top.
+        let open = match is_tabs_on_top {
+            true => &[],
+            false => rows.open.as_slice(),
+        };
+        if !open.is_empty() {
             content.push(section_label(tr_in("hosts", "Open")));
         }
-        for (tab_index, id, status) in &rows.open {
+        for (tab_index, id, status) in open {
             let shortcut = tab_key(*tab_index, cx);
             if id.starts_with(LOCAL_SESSION_PREFIX) {
                 content.push(self.local_row(ui_idx, id.to_string(), shortcut, cx));

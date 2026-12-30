@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -38,9 +39,9 @@ use crate::{key, trf, trn};
 use flint_core::term_emulator::CommandExit;
 use gpui::prelude::*;
 use gpui::{
-    div, px, AnyElement, App, AsyncApp, BackgroundExecutor, ClipboardItem, Context, Div,
-    DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable as _, KeyDownEvent, MouseButton,
-    Pixels, Stateful, StyleRefinement, Task, WeakEntity, Window,
+    div, px, AnyElement, App, AsyncApp, BackgroundExecutor, ClickEvent, ClipboardItem, Context,
+    Div, DragMoveEvent, Entity, EventEmitter, FocusHandle, Focusable as _, KeyDownEvent,
+    MouseButton, Pixels, Stateful, StyleRefinement, Task, WeakEntity, Window,
 };
 use gpui_component::{
     button::{Button, ButtonVariants as _},
@@ -270,7 +271,7 @@ pub(crate) struct HopIdentity {
 
 impl HopIdentity {
     /// The name the user gave it, and the address with the port.
-    fn name_and_address(&self) -> String {
+    pub(crate) fn name_and_address(&self) -> String {
         let address = format!("{}:{}", bracket_ipv6(&self.host), self.port);
         if self.is_jump {
             trf!(
@@ -303,6 +304,20 @@ pub struct HostKeyPromptState {
 }
 
 impl HostKeyPromptState {
+    pub(crate) fn answer(self, is_accepted: bool) {
+        // The connection may be gone by now.
+        let _ = self.reply.send(is_accepted);
+    }
+
+    /// Give the keys to the card, once.
+    pub(crate) fn focus_card(&mut self, window: &mut Window, cx: &mut App) {
+        if self.card_focus.is_none() {
+            let card = cx.focus_handle();
+            card.focus(window, cx);
+            self.card_focus = Some(card);
+        }
+    }
+
     pub(crate) fn new(prompt: crate::ssh::HostKeyPrompt) -> Self {
         Self {
             entry_id: prompt.entry_id,
@@ -331,6 +346,38 @@ pub struct AuthPromptState {
 }
 
 impl AuthPromptState {
+    /// The prompt arrives on a connection event pump, which has no `Window`,
+    /// so the first render that shows it makes its inputs. Returns them once.
+    pub(crate) fn make_inputs(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<Entity<InputState>> {
+        if !self.inputs.is_empty() {
+            return Vec::new();
+        }
+        self.inputs = self
+            .fields
+            .iter()
+            .map(|field| cx.new(|cx| InputState::new(window, cx).masked(!field.echo)))
+            .collect();
+        if let Some(first) = self.inputs.first() {
+            first.update(cx, |state, cx| state.focus(window, cx));
+        }
+        self.inputs.clone()
+    }
+
+    pub(crate) fn answer(self, is_submitted: bool, cx: &App) {
+        let answers = is_submitted.then(|| {
+            self.inputs
+                .iter()
+                .map(|input| Zeroizing::new(input.read(cx).value().to_string()))
+                .collect()
+        });
+        // The connection may be gone by now.
+        let _ = self.reply.send(answers);
+    }
+
     pub(crate) fn new(prompt: crate::ssh::AuthPrompt) -> Self {
         Self {
             entry_id: prompt.entry_id,
@@ -1351,7 +1398,7 @@ impl ServerSession {
             tab_menu: None,
             is_terminal_focus_pending: false,
             is_terminal_focus_offered: false,
-            is_sftp_hidden: false,
+            is_sftp_hidden: !Preferences::is_files_shown_on_open(cx),
             shell_history: Vec::new(),
             initial_restore,
             disconnected: None,
@@ -2469,44 +2516,20 @@ impl ServerSession {
         }
     }
 
-    /// Look up a hop on a link's route by its vault entry id. An id that is
-    /// not on the route falls back to the target, the only hop a direct
-    /// connection has.
     pub(crate) fn hop_identity(&self, link: Link, entry_id: &str) -> HopIdentity {
         let (route, target) = self.link_target(link);
-        let route = route.lock().expect("route mutex");
-        let Some(hop) = route.hops().find(|hop| hop.entry_id == entry_id) else {
-            tracing::warn!(entry_id, "event from a hop that is not on the route");
-            return HopIdentity {
-                name: target.display_name().to_string(),
-                host: target.host.clone(),
-                port: target.port,
-                username: target.username.clone(),
-                is_jump: false,
-            };
-        };
-        HopIdentity {
-            name: hop.display_name().to_string(),
-            host: hop.host.clone(),
-            port: hop.port,
-            username: hop.username.clone(),
-            is_jump: entry_id != target.id,
-        }
+        hop_identity(&route.lock().expect("route mutex"), target, entry_id)
     }
 
     /// Trust a fingerprint for one hop so a later connect over the same
     /// route verifies it silently instead of prompting again.
     pub(crate) fn trust_host_key(&mut self, link: Link, entry_id: &str, fingerprint: &str) {
         let (route, _) = self.link_target(link);
-        let mut route = route.lock().expect("route mutex");
-        let Some(hop) = route.hops_mut().find(|hop| hop.entry_id == entry_id) else {
-            tracing::warn!(
-                entry_id,
-                "trusted a host key for a hop that is not on the route"
-            );
-            return;
-        };
-        hop.expected_host_key = Some(fingerprint.to_string());
+        trust_host_key(
+            &mut route.lock().expect("route mutex"),
+            entry_id,
+            fingerprint,
+        );
     }
 
     fn host_key_prompt_mut(&mut self, link: Link) -> Option<&mut HostKeyPromptState> {
@@ -2580,16 +2603,10 @@ impl ServerSession {
         let Some(prompt) = self.take_auth_prompt(link) else {
             return;
         };
+        prompt.answer(submit, cx);
         if submit {
-            let answers: Vec<Zeroizing<String>> = prompt
-                .inputs
-                .iter()
-                .map(|input| Zeroizing::new(input.read(cx).value().to_string()))
-                .collect();
-            let _ = prompt.reply.send(Some(answers));
             self.connecting_since = Instant::now();
         } else {
-            let _ = prompt.reply.send(None);
             self.abandon_link(link, cx);
         }
         cx.notify();
@@ -2652,29 +2669,16 @@ impl ServerSession {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let field_echos: Vec<bool> = match self.auth_prompt(link) {
-            Some(p) if p.inputs.is_empty() && !p.fields.is_empty() => {
-                p.fields.iter().map(|f| f.echo).collect()
-            }
-            _ => return,
+        let Some(prompt) = self.auth_prompt_mut(link) else {
+            return;
         };
-        let inputs: Vec<Entity<InputState>> = field_echos
-            .iter()
-            .map(|&echo| cx.new(|cx| InputState::new(window, cx).masked(!echo)))
-            .collect();
-        for input in &inputs {
-            cx.subscribe(input, move |this, _input, event: &InputEvent, cx| {
+        for input in prompt.make_inputs(window, cx) {
+            cx.subscribe(&input, move |this, _input, event: &InputEvent, cx| {
                 if let InputEvent::PressEnter { .. } = event {
                     this.respond_auth_prompt(link, true, cx);
                 }
             })
             .detach();
-        }
-        if let Some(first) = inputs.first() {
-            first.update(cx, |state, cx| state.focus(window, cx));
-        }
-        if let Some(prompt) = self.auth_prompt_mut(link) {
-            prompt.inputs = inputs;
         }
     }
 
@@ -3200,248 +3204,277 @@ impl ServerSession {
             .into_any_element()
     }
 
-    /// Modal overlay for a pending host-key decision. First contact gets a
-    /// neutral "verify this fingerprint" prompt; a changed key gets a loud
-    /// warning since it can mean a man-in-the-middle.
     fn render_host_key_prompt(&self, link: Link, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.host_key_prompt(link)?;
-        let theme = cx.theme();
-        // Name the machine that presented the key. On a jumped session that is
-        // often a bastion, and blaming the target would send the user looking
-        // at the wrong server.
         let host = self.hop_identity(link, &prompt.entry_id).name_and_address();
-        let mismatch = prompt.stored_fingerprint.is_some();
-        let command = fingerprint_command(&prompt.key_type);
-
-        let copy_button = |id: &'static str, tooltip: &'static str, value: String| {
-            controls::icon_button(id, Icon::new(IconName::Copy), false, cx)
-                .size(rems_from_px(18.))
-                .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
-                .on_click(move |_, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
-                })
-        };
-        let fingerprint_row =
-            |label: &str, value: String, color: gpui::Hsla, copy: Stateful<Div>| {
-                v_flex()
-                    .gap_1()
-                    .child(
-                        div()
-                            .text_size(rems_from_px(11.))
-                            .text_color(flint_theme::muted_gray())
-                            .child(label.to_string()),
-                    )
-                    .child(
-                        h_flex()
-                            .px_3()
-                            .py_2()
-                            .gap_2()
-                            .items_start()
-                            .rounded_md()
-                            .bg(theme.muted)
-                            .font_family(crate::theme::mono_font())
-                            .text_size(rems_from_px(12.))
-                            .text_color(color)
-                            .child(div().flex_1().min_w_0().child(value))
-                            .child(copy),
-                    )
-            };
-
-        let mut card = state_card().when(mismatch, |card| card.border_color(theme.danger));
-
-        if mismatch {
-            card = card
-                .child(
-                    div()
-                        .text_color(theme.danger)
-                        .text_size(rems_from_px(15.))
-                        .font_semibold()
-                        .child(trf!("Host key for {host} changed", host = host)),
-                )
-                .child(
-                    div()
-                        .text_size(rems_from_px(13.))
-                        .text_color(theme.foreground)
-                        .child(tr(
-                            "The host presented a different key than the one you trusted \
-                             before. It may have been reinstalled, or someone may be \
-                             intercepting the connection. Do not trust the new key unless \
-                             you know why it changed.",
-                        )),
-                )
-                .child(fingerprint_row(
-                    tr("Previously trusted"),
-                    prompt.stored_fingerprint.clone().unwrap_or_default(),
-                    flint_theme::muted_gray(),
-                    copy_button(
-                        "hostkey-copy-old",
-                        tr("Copy fingerprint"),
-                        prompt.stored_fingerprint.clone().unwrap_or_default(),
-                    ),
-                ))
-                .child(fingerprint_row(
-                    &trf!("Presented now ({key_type})", key_type = prompt.key_type),
-                    prompt.fingerprint.clone(),
-                    theme.danger,
-                    copy_button(
-                        "hostkey-copy",
-                        tr("Copy fingerprint"),
-                        prompt.fingerprint.clone(),
-                    ),
-                ))
-                .child(controls::dialog_footer(
-                    controls::quiet_button("hostkey-reject", tr("Cancel connection")).on_click(
-                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, false, cx)),
-                    ),
-                    controls::danger_action("hostkey-accept", tr("Trust new key")).on_click(
-                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, true, cx)),
-                    ),
-                ));
-        } else {
-            card = card
-                .child(
-                    div()
-                        .text_size(rems_from_px(15.))
-                        .font_semibold()
-                        .text_color(theme.foreground)
-                        .child(trf!("Verify host key for {host}", host = host)),
-                )
-                .child(
-                    div()
-                        .text_size(rems_from_px(13.))
-                        .text_color(theme.foreground)
-                        .child(tr(
-                            "First connection to this host. Compare this fingerprint \
-                             with the one the host reports before you trust it.",
-                        )),
-                )
-                .child(fingerprint_row(
-                    &trf!("Fingerprint ({key_type})", key_type = prompt.key_type),
-                    prompt.fingerprint.clone(),
-                    theme.foreground,
-                    copy_button(
-                        "hostkey-copy",
-                        tr("Copy fingerprint"),
-                        prompt.fingerprint.clone(),
-                    ),
-                ))
-                .child(fingerprint_row(
-                    tr("To see the host\u{2019}s own fingerprint, run this on it"),
-                    command.clone(),
-                    flint_theme::muted_gray(),
-                    copy_button("hostkey-copy-command", tr("Copy command"), command),
-                ))
-                .child(controls::dialog_footer(
-                    controls::quiet_button("hostkey-reject", tr("Cancel")).on_click(
-                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, false, cx)),
-                    ),
-                    controls::primary_button("hostkey-accept", tr("Trust and connect")).on_click(
-                        cx.listener(move |this, _, _, cx| this.respond_host_key(link, true, cx)),
-                    ),
-                ));
-        }
-
-        let card = card.on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-            if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
-                cx.stop_propagation();
-                this.respond_host_key(link, false, cx);
-            }
-        }));
-        let card = match &prompt.card_focus {
-            Some(focus) => card.focus_trap("hostkey-card", focus).into_any_element(),
-            None => card.into_any_element(),
-        };
+        let this = cx.weak_entity();
+        let on_answer: AnswerHandler = Rc::new(move |is_accepted, _, cx| {
+            this.update(cx, |this, cx| this.respond_host_key(link, is_accepted, cx))
+                .ok();
+        });
+        let card = host_key_card(prompt, host, on_answer, cx);
         Some(self.prompt_overlay(cx).child(card).into_any_element())
     }
 
-    /// Modal overlay for a keyboard-interactive challenge (2FA codes, PAM
-    /// prompts). Field labels and instructions come from the server.
     fn render_auth_prompt(&self, link: Link, cx: &mut Context<Self>) -> Option<AnyElement> {
         let prompt = self.auth_prompt(link)?;
-        let theme = cx.theme();
-        // Same reason as the host-key card: the challenge may come from a
-        // bastion, so the title has to name the hop that asked.
         let hop = self.hop_identity(link, &prompt.entry_id);
         let (_, target) = self.link_target(link);
-        let host = hop.host.clone();
-        let username = hop.username.clone();
+        let this = cx.weak_entity();
+        let on_answer: AnswerHandler = Rc::new(move |is_submitted, _, cx| {
+            this.update(cx, |this, cx| {
+                this.respond_auth_prompt(link, is_submitted, cx)
+            })
+            .ok();
+        });
+        let card = auth_prompt_card(prompt, &hop, target.display_name(), on_answer, cx);
+        Some(self.prompt_overlay(cx).child(card).into_any_element())
+    }
+}
 
-        let title = if prompt.name.trim().is_empty() {
-            trf!("Authentication for {host}", host = host)
-        } else {
-            prompt.name.trim().to_string()
-        };
-        let subtitle = if prompt.instructions.trim().is_empty() {
-            trf!(
-                "{user}@{host} asks for another sign-in step.",
-                user = username,
-                host = host
-            )
-        } else {
-            prompt.instructions.trim().to_string()
-        };
+/// Told whether the user went on (`true`) or turned the question down.
+pub(crate) type AnswerHandler = Rc<dyn Fn(bool, &mut Window, &mut App)>;
 
-        let mut card = state_card()
+/// The question about a host key. First contact gets a neutral "verify this
+/// fingerprint"; a changed key gets a loud warning since it can mean a
+/// man-in-the-middle. `host` names the machine that presented the key: on a
+/// jumped session that is often a bastion, not the target.
+pub(crate) fn host_key_card(
+    prompt: &HostKeyPromptState,
+    host: String,
+    on_answer: AnswerHandler,
+    cx: &App,
+) -> AnyElement {
+    let answer = |is_accepted: bool| {
+        let on_answer = on_answer.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_answer(is_accepted, window, cx)
+    };
+    let theme = cx.theme();
+    let mismatch = prompt.stored_fingerprint.is_some();
+    let command = fingerprint_command(&prompt.key_type);
+
+    let copy_button = |id: &'static str, tooltip: &'static str, value: String| {
+        controls::icon_button(id, Icon::new(IconName::Copy), false, cx)
+            .size(rems_from_px(18.))
+            .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+            .on_click(move |_, _, cx| {
+                cx.write_to_clipboard(ClipboardItem::new_string(value.clone()));
+            })
+    };
+    let fingerprint_row = |label: &str, value: String, color: gpui::Hsla, copy: Stateful<Div>| {
+        v_flex()
+            .gap_1()
             .child(
                 div()
+                    .text_size(rems_from_px(11.))
+                    .text_color(flint_theme::muted_gray())
+                    .child(label.to_string()),
+            )
+            .child(
+                h_flex()
+                    .px_3()
+                    .py_2()
+                    .gap_2()
+                    .items_start()
+                    .rounded_md()
+                    .bg(theme.muted)
+                    .font_family(crate::theme::mono_font())
+                    .text_size(rems_from_px(12.))
+                    .text_color(color)
+                    .child(div().flex_1().min_w_0().child(value))
+                    .child(copy),
+            )
+    };
+
+    let mut card = state_card().when(mismatch, |card| card.border_color(theme.danger));
+
+    if mismatch {
+        card = card
+            .child(
+                div()
+                    .text_color(theme.danger)
                     .text_size(rems_from_px(15.))
                     .font_semibold()
-                    .text_color(theme.foreground)
-                    .child(title),
+                    .child(trf!("Host key for {host} changed", host = host)),
             )
             .child(
                 div()
                     .text_size(rems_from_px(13.))
                     .text_color(theme.foreground)
-                    .child(subtitle),
-            );
+                    .child(tr(
+                        "The host presented a different key than the one you trusted \
+                             before. It may have been reinstalled, or someone may be \
+                             intercepting the connection. Do not trust the new key unless \
+                             you know why it changed.",
+                    )),
+            )
+            .child(fingerprint_row(
+                tr("Previously trusted"),
+                prompt.stored_fingerprint.clone().unwrap_or_default(),
+                flint_theme::muted_gray(),
+                copy_button(
+                    "hostkey-copy-old",
+                    tr("Copy fingerprint"),
+                    prompt.stored_fingerprint.clone().unwrap_or_default(),
+                ),
+            ))
+            .child(fingerprint_row(
+                &trf!("Presented now ({key_type})", key_type = prompt.key_type),
+                prompt.fingerprint.clone(),
+                theme.danger,
+                copy_button(
+                    "hostkey-copy",
+                    tr("Copy fingerprint"),
+                    prompt.fingerprint.clone(),
+                ),
+            ))
+            .child(controls::dialog_footer(
+                controls::quiet_button("hostkey-reject", tr("Cancel connection"))
+                    .on_click(answer(false)),
+                controls::danger_action("hostkey-accept", tr("Trust new key"))
+                    .on_click(answer(true)),
+            ));
+    } else {
+        card = card
+            .child(
+                div()
+                    .text_size(rems_from_px(15.))
+                    .font_semibold()
+                    .text_color(theme.foreground)
+                    .child(trf!("Verify host key for {host}", host = host)),
+            )
+            .child(
+                div()
+                    .text_size(rems_from_px(13.))
+                    .text_color(theme.foreground)
+                    .child(tr(
+                        "First connection to this host. Compare this fingerprint \
+                             with the one the host reports before you trust it.",
+                    )),
+            )
+            .child(fingerprint_row(
+                &trf!("Fingerprint ({key_type})", key_type = prompt.key_type),
+                prompt.fingerprint.clone(),
+                theme.foreground,
+                copy_button(
+                    "hostkey-copy",
+                    tr("Copy fingerprint"),
+                    prompt.fingerprint.clone(),
+                ),
+            ))
+            .child(fingerprint_row(
+                tr("To see the host\u{2019}s own fingerprint, run this on it"),
+                command.clone(),
+                flint_theme::muted_gray(),
+                copy_button("hostkey-copy-command", tr("Copy command"), command),
+            ))
+            .child(controls::dialog_footer(
+                controls::quiet_button("hostkey-reject", tr("Cancel")).on_click(answer(false)),
+                controls::primary_button("hostkey-accept", tr("Trust and connect"))
+                    .on_click(answer(true)),
+            ));
+    }
 
-        // Title and instructions come from the server, and a bastion's
-        // challenge reads exactly like the target's. Say which machine is
-        // asking before the user types a one-time code into it.
-        if hop.is_jump {
-            card = card.child(
+    let card = card.on_key_down(move |event: &KeyDownEvent, window, cx| {
+        if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
+            cx.stop_propagation();
+            on_answer(false, window, cx);
+        }
+    });
+    match &prompt.card_focus {
+        Some(focus) => card.focus_trap("hostkey-card", focus).into_any_element(),
+        None => card.into_any_element(),
+    }
+}
+
+/// A keyboard-interactive challenge (2FA codes, PAM prompts). Field labels
+/// and instructions come from the server. `hop` is the machine that asks.
+pub(crate) fn auth_prompt_card(
+    prompt: &AuthPromptState,
+    hop: &HopIdentity,
+    target: &str,
+    on_answer: AnswerHandler,
+    cx: &App,
+) -> AnyElement {
+    let answer = |is_submitted: bool| {
+        let on_answer = on_answer.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| on_answer(is_submitted, window, cx)
+    };
+    let theme = cx.theme();
+    let host = hop.host.clone();
+    let username = hop.username.clone();
+
+    let title = if prompt.name.trim().is_empty() {
+        trf!("Authentication for {host}", host = host)
+    } else {
+        prompt.name.trim().to_string()
+    };
+    let subtitle = if prompt.instructions.trim().is_empty() {
+        trf!(
+            "{user}@{host} asks for another sign-in step.",
+            user = username,
+            host = host
+        )
+    } else {
+        prompt.instructions.trim().to_string()
+    };
+
+    let mut card = state_card()
+        .child(
+            div()
+                .text_size(rems_from_px(15.))
+                .font_semibold()
+                .text_color(theme.foreground)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_size(rems_from_px(13.))
+                .text_color(theme.foreground)
+                .child(subtitle),
+        );
+
+    // Title and instructions come from the server, and a bastion's
+    // challenge reads exactly like the target's. Say which machine is
+    // asking before the user types a one-time code into it.
+    if hop.is_jump {
+        card = card.child(
+            div()
+                .text_size(rems_from_px(11.))
+                .text_color(theme.warning)
+                .child(trf!(
+                    "Asked by jump host {name} ({user}@{host}) on the way to {target}.",
+                    name = hop.name,
+                    user = username,
+                    host = host,
+                    target = target,
+                )),
+        );
+    }
+
+    for (ix, field) in prompt.fields.iter().enumerate() {
+        let label = field.text.trim().trim_end_matches(':').to_string();
+        let mut row = v_flex().gap_1();
+        if !label.is_empty() {
+            row = row.child(
                 div()
                     .text_size(rems_from_px(11.))
-                    .text_color(theme.warning)
-                    .child(trf!(
-                        "Asked by jump host {name} ({user}@{host}) on the way to {target}.",
-                        name = hop.name,
-                        user = username,
-                        host = host,
-                        target = target.display_name(),
-                    )),
+                    .text_color(flint_theme::muted_gray())
+                    .child(label),
             );
         }
-
-        for (ix, field) in prompt.fields.iter().enumerate() {
-            let label = field.text.trim().trim_end_matches(':').to_string();
-            let mut row = v_flex().gap_1();
-            if !label.is_empty() {
-                row = row.child(
-                    div()
-                        .text_size(rems_from_px(11.))
-                        .text_color(flint_theme::muted_gray())
-                        .child(label),
-                );
-            }
-            if let Some(input) = prompt.inputs.get(ix) {
-                row = row.child(controls::text_field(input));
-            }
-            card = card.child(row);
+        if let Some(input) = prompt.inputs.get(ix) {
+            row = row.child(controls::text_field(input));
         }
-
-        card = card.child(controls::dialog_footer(
-            controls::quiet_button("auth-prompt-cancel", tr("Cancel")).on_click(
-                cx.listener(move |this, _, _, cx| this.respond_auth_prompt(link, false, cx)),
-            ),
-            controls::primary_button("auth-prompt-submit", tr("Continue")).on_click(
-                cx.listener(move |this, _, _, cx| this.respond_auth_prompt(link, true, cx)),
-            ),
-        ));
-
-        Some(self.prompt_overlay(cx).child(card).into_any_element())
+        card = card.child(row);
     }
+
+    card = card.child(controls::dialog_footer(
+        controls::quiet_button("auth-prompt-cancel", tr("Cancel")).on_click(answer(false)),
+        controls::primary_button("auth-prompt-submit", tr("Continue")).on_click(answer(true)),
+    ));
+
+    card.into_any_element()
 }
 
 /// A dimmed layer over the working area that centres a dialog card and
@@ -3455,7 +3488,7 @@ fn on_list_fill(bar: AnyElement, is_beside_sidebar: bool) -> Div {
         .child(bar)
 }
 
-fn modal_overlay(color: gpui::Hsla) -> Div {
+pub(crate) fn modal_overlay(color: gpui::Hsla) -> Div {
     div()
         .absolute()
         .inset_0()
@@ -3480,6 +3513,39 @@ fn state_card() -> Div {
         .border(rems_from_px(flint_theme::border_width()))
         .border_color(flint_theme::float_border())
         .gap(rems_from_px(10.))
+}
+
+/// Look up a hop on a route by its vault entry id. An id that is not on the
+/// route falls back to the target, the only hop a direct connection has.
+pub(crate) fn hop_identity(route: &SshRoute, target: &Connection, entry_id: &str) -> HopIdentity {
+    let Some(hop) = route.hops().find(|hop| hop.entry_id == entry_id) else {
+        tracing::warn!(entry_id, "event from a hop that is not on the route");
+        return HopIdentity {
+            name: target.display_name().to_string(),
+            host: target.host.clone(),
+            port: target.port,
+            username: target.username.clone(),
+            is_jump: false,
+        };
+    };
+    HopIdentity {
+        name: hop.display_name().to_string(),
+        host: hop.host.clone(),
+        port: hop.port,
+        username: hop.username.clone(),
+        is_jump: entry_id != target.id,
+    }
+}
+
+pub(crate) fn trust_host_key(route: &mut SshRoute, entry_id: &str, fingerprint: &str) {
+    let Some(hop) = route.hops_mut().find(|hop| hop.entry_id == entry_id) else {
+        tracing::warn!(
+            entry_id,
+            "trusted a host key for a hop that is not on the route"
+        );
+        return;
+    };
+    hop.expected_host_key = Some(fingerprint.to_string());
 }
 
 /// Put a new password on one hop of the route. Returns false when the hop is
@@ -3684,7 +3750,7 @@ impl Render for ServerSession {
         self.follow_host_key_focus(window, cx);
         let failure_card = self.render_connect_failure(cx);
         let server_panel = self.render_server_panel(cx);
-        let is_beside_sidebar = Preferences::is_sidebar_shown(cx);
+        let is_beside_sidebar = Preferences::is_sidebar_beside_tabs(cx);
         // A connected session paints each of its panes; the other states sit on the list's fill.
         let has_own_panes = self.active_terminal().is_some();
         let theme = cx.theme();
