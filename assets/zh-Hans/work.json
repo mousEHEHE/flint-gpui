@@ -97,6 +97,7 @@
   "Connecting to {name}…": "正在连接到 {name}…",
   "Connecting…": "正在连接…",
   "Connection reset by peer (os error 54)": "连接被对方重置 (os error 54)",
+  "Connection restored": "连接已恢复",
   "Connection to {name} lost": "与 {name} 的连接已丢失",
   "Containers": "容器",
   "Continue": "继续",

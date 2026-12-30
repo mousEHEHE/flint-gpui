@@ -97,6 +97,7 @@
   "Connecting to {name}…": "{name}に接続中…",
   "Connecting…": "接続中…",
   "Connection reset by peer (os error 54)": "接続が相手側によりリセットされました（os error 54）",
+  "Connection restored": "接続が復旧しました",
   "Connection to {name} lost": "{name}との接続が失われました",
   "Containers": "コンテナ",
   "Continue": "続行",

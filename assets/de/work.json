@@ -97,6 +97,7 @@
   "Connecting to {name}…": "Verbindung zu {name} wird hergestellt…",
   "Connecting…": "Verbinden…",
   "Connection reset by peer (os error 54)": "Verbindung vom Gegenüber zurückgesetzt (os error 54)",
+  "Connection restored": "Verbindung wiederhergestellt",
   "Connection to {name} lost": "Verbindung zu {name} verloren",
   "Containers": "Container",
   "Continue": "Weiter",

@@ -97,6 +97,7 @@
   "Connecting to {name}…": "{name}에 연결 중…",
   "Connecting…": "연결 중…",
   "Connection reset by peer (os error 54)": "상대방이 연결을 재설정함(os error 54)",
+  "Connection restored": "연결이 복구되었습니다",
   "Connection to {name} lost": "{name}와의 연결이 끊어짐",
   "Containers": "컨테이너",
   "Continue": "계속",

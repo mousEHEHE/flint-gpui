@@ -29,7 +29,7 @@ use crate::ui::sftp_browser::{
 };
 use crate::ui::tasks_popover::TransferBatch;
 use crate::ui::terminal_view::TerminalView;
-use crate::ui::tmux_tabs::{self, TmuxSessions, TmuxTab};
+use crate::ui::tmux_tabs::{self, OldScreen, TmuxSessions, TmuxTab};
 use crate::ui::transfer_rate::TransferRate;
 use crate::ui::VaultState;
 use crate::ui::{bracket_ipv6, float_chrome, resize_edge, ResizeEdge};
@@ -447,13 +447,14 @@ async fn open_session_sftp(conn: &SshConnection) -> SessionSftp {
 async fn open_extra_shells(
     conn: &SshConnection,
     wanted: &[Option<usize>],
+    mut screens: impl Iterator<Item = OldScreen>,
     session: &WeakEntity<ServerSession>,
     cx: &mut AsyncApp,
 ) -> Vec<(ShellHandle, Option<TmuxTab>)> {
     let mut shells = Vec::with_capacity(wanted.len());
     for number in wanted {
         let log = session_recording::start(session, cx);
-        match tmux_tabs::open_shell(conn, 24, 80, *number, log).await {
+        match tmux_tabs::open_shell_after(conn, screens.next(), *number, log).await {
             Ok(opened) => shells.push(opened),
             Err(error) => {
                 tracing::warn!(
@@ -808,23 +809,29 @@ async fn drive_connection(
                 };
                 // A reconnect brings back as many server terminals as the session had:
                 // each a fresh shell, or the tmux session it was in.
-                let Ok(wanted) = this.update(cx, |session, cx| {
+                let Ok((wanted, screens)) = this.update(cx, |session, cx| {
                     let open = session.tmux_numbers(cx);
-                    session.tmux.on_connect(open)
+                    let screens = match open.is_empty() {
+                        true => std::mem::take(&mut session.old_screens),
+                        false => session.server_screens(cx),
+                    };
+                    (session.tmux.on_connect(open), screens)
                 }) else {
                     return SessionOutcome::Gone;
                 };
                 let first = wanted.first().copied().flatten();
+                let mut screens = screens.into_iter();
                 let log = session_recording::start(this, cx);
-                let shell_result = match tmux_tabs::open_shell(&conn, 24, 80, first, log).await {
-                    Ok(opened) => {
-                        let mut shells = vec![opened];
-                        let extra = wanted.get(1..).unwrap_or_default();
-                        shells.extend(open_extra_shells(&conn, extra, this, cx).await);
-                        Ok(shells)
-                    }
-                    Err(e) => Err(format!("Could not open a shell: {e}")),
-                };
+                let shell_result =
+                    match tmux_tabs::open_shell_after(&conn, screens.next(), first, log).await {
+                        Ok(opened) => {
+                            let mut shells = vec![opened];
+                            let extra = wanted.get(1..).unwrap_or_default();
+                            shells.extend(open_extra_shells(&conn, extra, screens, this, cx).await);
+                            Ok(shells)
+                        }
+                        Err(e) => Err(format!("Could not open a shell: {e}")),
+                    };
 
                 match shell_result {
                     Ok(shells) => {
@@ -1021,6 +1028,8 @@ pub struct ServerSession {
     /// Why programs on the host cannot open windows here, as last told.
     told_x11_failure: Option<String>,
     pub(crate) tmux: TmuxSessions,
+    /// From the tab this one replaces, for the first connect.
+    pub(crate) old_screens: Vec<OldScreen>,
     /// The start of the attempt, or the last answer the user gave during it.
     connecting_since: Instant,
     /// The keys go to the files once they are there.
@@ -1319,6 +1328,7 @@ impl ServerSession {
             color: None,
             told_x11_failure: None,
             tmux: TmuxSessions::default(),
+            old_screens: Vec::new(),
             connecting_since: Instant::now(),
             is_files_focus_pending: false,
             files_before_reconnect: None,
@@ -1423,6 +1433,7 @@ impl ServerSession {
             color: None,
             told_x11_failure: None,
             tmux: TmuxSessions::default(),
+            old_screens: Vec::new(),
             connecting_since: Instant::now(),
             is_files_focus_pending: false,
             files_before_reconnect: None,
