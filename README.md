@@ -38,7 +38,8 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Color words or regular expressions in the terminal, such as "error" in red. Off until you add some in Settings > Terminal.
 - Save the output of a terminal to a text file, from its right-click menu.
 - Record what servers print in the terminal to text files. Off by default, the files are not encrypted.
-- Jump to the previous or next command with Cmd+Up and Cmd+Down (Ctrl+Up and Ctrl+Down on Windows and Linux), copy the output of one command, and see which one failed, when the shell marks its commands (OSC 133). Settings > Terminal has the line for bash and zsh.
+- Jump to the previous or next command with Cmd+Up and Cmd+Down (Ctrl+Up and Ctrl+Down on Windows and Linux), copy the output of one command, and see which one failed, when the shell marks its commands (OSC 133). Right-click a terminal on a server to set this up for bash or zsh, or take the line from Settings > Terminal.
+- With these marks the tab shows a running, finished or failed command, and a notification tells when a long one ends while flint is in the background.
 - Several terminals in one tab: Cmd+D splits the active one, Cmd+J shows one again (Ctrl+Shift+D and Ctrl+Shift+J on Windows and Linux).
 - A grid of terminals from all open hosts: Cmd+G (Ctrl+Shift+G on Windows and Linux). Switch tiles on to type into several of them at once.
 - A terminal on your own computer too: Option+Cmd+T (Ctrl+Alt+Shift+T on Windows and Linux), or "Local terminal" in the command palette. On Windows it is PowerShell.

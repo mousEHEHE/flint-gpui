@@ -35,6 +35,7 @@ use crate::ui::VaultState;
 use crate::ui::{bracket_ipv6, float_chrome, resize_edge, ResizeEdge};
 use crate::x11_forward::LocalDisplay;
 use crate::{key, trf, trn};
+use flint_core::term_emulator::CommandExit;
 use gpui::prelude::*;
 use gpui::{
     div, px, AnyElement, App, AsyncApp, BackgroundExecutor, ClipboardItem, Context, Div,
@@ -194,8 +195,15 @@ pub enum ServerSessionEvent {
     /// The session gave up connecting, or started trying again. AppView
     /// refreshes the host indicators from the session's state.
     ConnectionStateChanged,
-    /// The session printed something while another one was in front.
+    /// The session printed something while another one was in front, or the result of a
+    /// command there is news no more.
     UnseenOutput,
+    LongCommandEnded {
+        terminal: Entity<TerminalView>,
+        exit: CommandExit,
+        duration: Duration,
+    },
+    MarksSetupRequested,
     /// User asked to edit a host from the "could not connect" card. On a
     /// jumped session that can be the bastion that failed, not the tab's host.
     EditRequested {

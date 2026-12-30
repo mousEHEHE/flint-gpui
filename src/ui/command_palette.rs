@@ -84,6 +84,7 @@ pub enum PaletteCommand {
     LocalTerminalBeside,
     SwapPanes,
     ToggleGrid,
+    SetUpCommandMarks,
     ShowTool(Tool),
 }
 
@@ -99,7 +100,7 @@ struct CommandSpec {
     needs_session: bool,
 }
 
-const COMMANDS: [CommandSpec; 28] = [
+const COMMANDS: [CommandSpec; 29] = [
     CommandSpec {
         command: PaletteCommand::OpenLocalTerminal,
         label: key!("Local terminal"),
@@ -282,6 +283,14 @@ const COMMANDS: [CommandSpec; 28] = [
         label: key!("Reconnect session"),
         keywords: "tab restart",
         note: key!("closes the tab and connects again"),
+        shortcut: None,
+        needs_session: true,
+    },
+    CommandSpec {
+        command: PaletteCommand::SetUpCommandMarks,
+        label: key!("Set up command marks"),
+        keywords: "shell integration notify finished status bash zsh prompt",
+        note: key!("shows when a command finishes"),
         shortcut: None,
         needs_session: true,
     },
@@ -1246,6 +1255,7 @@ fn command_icon(command: PaletteCommand) -> Icon {
         PaletteCommand::ReconnectSession | PaletteCommand::ReopenClosedTab => {
             return Icon::empty().path("icons/rotate-cw.svg")
         }
+        PaletteCommand::SetUpCommandMarks => return Icon::empty().path("icons/circle-check.svg"),
         PaletteCommand::ImportHosts => return Icon::empty().path("icons/download.svg"),
     };
     Icon::new(name)

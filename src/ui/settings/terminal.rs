@@ -191,6 +191,7 @@ impl SettingsView {
             )
             .into_any_element(),
             render_command_marks_row(cx).into_any_element(),
+            render_command_notice_row(cx).into_any_element(),
             render_recording_row(cx).into_any_element(),
         ];
         if Preferences::is_session_recording(cx) {
@@ -448,7 +449,7 @@ fn render_terminal_typing(cx: &App) -> Vec<gpui::AnyElement> {
     ]
 }
 
-/// flint installs nothing on a server, so the user adds the line.
+/// The buttons are for a shell on this computer, or a host flint should not change.
 fn render_command_marks_row(cx: &App) -> gpui::Div {
     let keys = ["terminal.previous_command", "terminal.next_command"]
         .into_iter()
@@ -461,8 +462,9 @@ fn render_command_marks_row(cx: &App) -> gpui::Div {
     let content = wide_row(
         controls::label_with_keys(label, keys),
         tr(
-            "Add this line to the end of .bashrc (bash 4.4 or newer) or .zshrc on the host. \
-             fish 4 does it by itself.",
+            "Needs command marks. To set them up on a host, right-click its terminal. Or add this \
+             line to the end of .bashrc (bash 4.4 or newer) or .zshrc yourself. fish 4 does it by \
+             itself.",
         ),
         h_flex()
             .gap(rems_from_px(8.))
@@ -470,6 +472,30 @@ fn render_command_marks_row(cx: &App) -> gpui::Div {
             .child(copy("marks-zsh", tr("Copy for zsh"), ZSH_COMMAND_MARKS)),
     );
     findable(label, content)
+}
+
+fn render_command_notice_row(cx: &App) -> gpui::Div {
+    row(
+        tr("Notify when a command finishes"),
+        Some(
+            tr(
+                "When flint is in the background and the command ran for at least 10 seconds. \
+                 Needs command marks.",
+            )
+            .into(),
+        ),
+        with_reset(
+            "terminal-command-notice-reset",
+            is_modified(cx, |p| p.is_command_notice_on),
+            |_, cx| reset_to_default(cx, |p, d| p.is_command_notice_on = d.is_command_notice_on),
+            controls::switch(
+                "terminal-command-notice",
+                Preferences::is_command_notice_on(cx),
+                |is_on, _, cx| Preferences::update(cx, |prefs| prefs.is_command_notice_on = is_on),
+            ),
+            cx,
+        ),
+    )
 }
 
 fn render_recording_row(cx: &App) -> gpui::Div {
@@ -573,6 +599,7 @@ fn reset_terminal(_: &mut Window, cx: &mut App) {
         p.terminal_cursor_shape = d.terminal_cursor_shape;
         p.is_terminal_cursor_blinking = d.is_terminal_cursor_blinking;
         p.terminal_bell = d.terminal_bell;
+        p.is_command_notice_on = d.is_command_notice_on;
         p.terminal_scrollback_lines = d.terminal_scrollback_lines;
         p.terminal_keepalive_secs = d.terminal_keepalive_secs;
         p.is_suggestions_enabled = d.is_suggestions_enabled;

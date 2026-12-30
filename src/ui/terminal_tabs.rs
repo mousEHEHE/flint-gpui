@@ -25,6 +25,7 @@ use crate::shell::ShellHandle;
 use crate::ssh::AuthCredential;
 use crate::theme;
 use crate::tmux::TmuxStart;
+use crate::ui::command_marks::CommandStatus;
 use crate::ui::confirm_dialog::{self, Question};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::controls::{self, TabStop as _};
@@ -277,6 +278,20 @@ impl ServerSession {
                     }
                 }
                 TerminalEvent::TabChanged => cx.notify(),
+                TerminalEvent::CommandStatusChanged => {
+                    cx.emit(ServerSessionEvent::UnseenOutput);
+                    cx.notify();
+                }
+                TerminalEvent::LongCommandEnded { exit, duration } => {
+                    cx.emit(ServerSessionEvent::LongCommandEnded {
+                        terminal: terminal.clone(),
+                        exit: *exit,
+                        duration: *duration,
+                    });
+                }
+                TerminalEvent::MarksSetupRequested => {
+                    cx.emit(ServerSessionEvent::MarksSetupRequested)
+                }
                 TerminalEvent::FillPasswordRequested => this.fill_password(&terminal, cx),
                 // For the terminal grid.
                 TerminalEvent::Typed(_) => {}
@@ -1580,6 +1595,20 @@ impl ServerSession {
             theme::status_online()
         } else {
             theme::text_dim()
+        };
+        let (icon, color) = match terminal.shown_command_status() {
+            None => (icon, color),
+            Some(CommandStatus::Running) => (
+                Icon::empty().path("icons/circle-dashed.svg"),
+                theme::accent(),
+            ),
+            Some(CommandStatus::Done) => (
+                Icon::empty().path("icons/circle-check.svg"),
+                theme::status_online(),
+            ),
+            Some(CommandStatus::Failed) => {
+                (Icon::empty().path("icons/circle-x.svg"), cx.theme().danger)
+            }
         };
         icon.size(rems_from_px(13.)).text_color(color)
     }

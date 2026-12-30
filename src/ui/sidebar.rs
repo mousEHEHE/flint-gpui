@@ -19,6 +19,7 @@ use crate::core_errors::tr_error;
 use crate::i18n::{tr, tr_in};
 use crate::preferences::{HostSubtitle, Preferences};
 use crate::theme as flint_theme;
+use crate::ui::command_marks::CommandStatus;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
 use crate::ui::controls::{self, TabStop as _, TrPlaceholder as _};
 use crate::ui::host_icon::{host_glyph, sidebar_glyph_color};
@@ -116,7 +117,8 @@ pub struct Sidebar {
     /// While Settings is open the sidebar lists its sections, this one marked.
     settings_section: Option<SettingsSection>,
     /// Open sessions that printed something while another one was in front.
-    unseen_sessions: HashSet<String>,
+    /// With how a command there ended, if one did.
+    unseen_sessions: HashMap<String, Option<CommandStatus>>,
     is_account_menu_open: bool,
     /// Same toggle guard as `menu_dismissed_at`, for the account menu.
     account_menu_dismissed_at: Option<Instant>,
@@ -182,7 +184,7 @@ impl Sidebar {
             settings_scroll: gpui::ScrollHandle::new(),
             menu_dismissed_at: None,
             settings_section: None,
-            unseen_sessions: HashSet::new(),
+            unseen_sessions: HashMap::new(),
             is_account_menu_open: false,
             account_menu_dismissed_at: None,
             hovered_row: None,
@@ -192,9 +194,13 @@ impl Sidebar {
         }
     }
 
-    pub fn set_unseen_sessions(&mut self, ids: HashSet<String>, cx: &mut Context<Self>) {
-        if self.unseen_sessions != ids {
-            self.unseen_sessions = ids;
+    pub(crate) fn set_unseen_sessions(
+        &mut self,
+        sessions: HashMap<String, Option<CommandStatus>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.unseen_sessions != sessions {
+            self.unseen_sessions = sessions;
             cx.notify();
         }
     }
@@ -292,7 +298,8 @@ impl Sidebar {
         let team_name = entry.team_name.clone();
         let entry_id_str = entry_id.to_string();
         let is_active = self.active_server_id.as_deref() == Some(entry_id_str.as_str());
-        let has_unseen = show_close && self.unseen_sessions.contains(&entry_id_str);
+        let unseen = self.unseen_sessions.get(&entry_id_str).copied();
+        let unseen = unseen.filter(|_| show_close);
         let group_id: SharedString = format!("{SIDEBAR_GROUP}-{ui_idx}").into();
 
         let label_color = if is_dimmed { text_muted } else { text };
@@ -392,8 +399,8 @@ impl Sidebar {
                     .when(is_active || hint.is_some(), |el| el.invisible())
                     .when(are_controls_shown, |el| el.hidden())
                     .map(|el| {
-                        if has_unseen {
-                            el.child(unseen_dot())
+                        if let Some(status) = unseen {
+                            el.child(session_dot(status, cx))
                         } else {
                             el.child(subtitle)
                         }
@@ -483,7 +490,7 @@ impl Sidebar {
             (theme.list_hover, theme.list_active, theme.foreground);
         let text_dim = flint_theme::text_dim();
         let is_active = self.active_server_id.as_deref() == Some(session_id.as_str());
-        let has_unseen = self.unseen_sessions.contains(&session_id);
+        let unseen = self.unseen_sessions.get(&session_id).copied();
         let group_id: SharedString = format!("{SIDEBAR_GROUP}-{ui_idx}").into();
         let (show_id, close_id, middle_close_id) =
             (session_id.clone(), session_id.clone(), session_id);
@@ -529,9 +536,13 @@ impl Sidebar {
                     .when(is_close_shown, |el| el.mr(rems_from_px(22.)))
                     .child(tr("Local terminal")),
             )
-            .when(has_unseen && !is_close_shown && hint.is_none(), |el| {
-                el.child(unseen_dot().group_hover(group_id.clone(), |s| s.invisible()))
-            })
+            .when_some(
+                unseen.filter(|_| !is_close_shown && hint.is_none()),
+                |el, status| {
+                    let dot = session_dot(status, cx);
+                    el.child(dot.group_hover(group_id.clone(), |s| s.invisible()))
+                },
+            )
             .child(
                 h_flex()
                     .absolute()
@@ -900,6 +911,15 @@ pub(crate) fn unseen_dot() -> gpui::Div {
         .size(rems_from_px(6.))
         .rounded_full()
         .bg(flint_theme::accent())
+}
+
+/// The dot of an open session, in the color of the command that ended there.
+fn session_dot(status: Option<CommandStatus>, cx: &gpui::App) -> gpui::Div {
+    match status {
+        Some(CommandStatus::Failed) => unseen_dot().bg(cx.theme().danger),
+        Some(CommandStatus::Done) => unseen_dot().bg(flint_theme::status_online()),
+        Some(CommandStatus::Running) | None => unseen_dot(),
+    }
 }
 
 /// Only a host that is connecting or has dropped gets a dot.

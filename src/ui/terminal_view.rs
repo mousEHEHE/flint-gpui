@@ -16,6 +16,7 @@ use crate::shell::{
     ShellEvent, ShellHandle, TermSnapshot,
 };
 use crate::theme as flint_theme;
+use crate::ui::command_marks::CommandStatus;
 use crate::ui::confirm_dialog;
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::grid_layout::TileId;
@@ -37,7 +38,7 @@ use crate::ui::terminal_suggestions::{
 };
 use crate::ui::tmux_tabs::{OldScreen, TmuxTab};
 use crate::{trf, trn};
-use flint_core::term_emulator::{CommandExit, CommandInfo};
+use flint_core::term_emulator::{CommandEvent, CommandExit, CommandInfo};
 
 actions!(
     terminal_view,
@@ -120,6 +121,7 @@ pub(crate) struct ScrollbarGeom {
 
 pub struct TerminalView {
     _event_task: Task<()>,
+    _command_task: Task<()>,
     pub(crate) shell: ShellHandle,
     /// The remote file this tab was opened to edit.
     pub(crate) edited_file: Option<String>,
@@ -208,6 +210,9 @@ pub struct TerminalView {
     seen_bell_count: u64,
     /// The bell rang while this terminal was out of sight; its tab shows a dot.
     pub(crate) has_unseen_bell: bool,
+    pub(crate) command_status: Option<CommandStatus>,
+    /// Shows the command as running once it has run for a while.
+    pub(crate) running_task: Option<Task<()>>,
     /// Set on a server's terminal whose login password is saved.
     pub(crate) sudo_offer: Option<SudoOffer>,
     pub(crate) unseen: UnseenOutput,
@@ -249,6 +254,12 @@ pub enum TerminalEvent {
     HiddenOutput,
     /// The label or the mark on this terminal's tab changed.
     TabChanged,
+    CommandStatusChanged,
+    LongCommandEnded {
+        exit: CommandExit,
+        duration: Duration,
+    },
+    MarksSetupRequested,
     /// The user asked to answer the `sudo` prompt with the saved password.
     FillPasswordRequested,
     /// The user typed this while typing goes to several terminals. A paste is not in this
@@ -327,6 +338,16 @@ impl TerminalView {
             }
         });
 
+        let command_events = shell.command_events();
+        let command_task = cx.spawn(async move |this, cx| {
+            while let Ok(event) = command_events.recv().await {
+                let followed = this.update(cx, |view, cx| view.follow_command(event, cx));
+                if followed.is_err() {
+                    break;
+                }
+            }
+        });
+
         let preferences_subscription = cx.observe_global::<Preferences>(|view, cx| {
             view.cached_grid = None;
             cx.notify();
@@ -334,6 +355,7 @@ impl TerminalView {
 
         Self {
             _event_task: event_task,
+            _command_task: command_task,
             shell,
             edited_file: None,
             startup_label: None,
@@ -377,6 +399,8 @@ impl TerminalView {
             bell_flash_task: None,
             seen_bell_count: 0,
             has_unseen_bell: false,
+            command_status: None,
+            running_task: None,
             unseen: UnseenOutput::default(),
             tile_id: TileId::next(),
             is_in_grid: false,
@@ -747,6 +771,17 @@ impl TerminalView {
                 this.on_clear_screen(&ClearScreen, window, cx);
             }),
         ));
+        if self.can_set_up_marks() {
+            items.push(ContextMenuItem::new(
+                "term-command-marks",
+                tr("Set Up Command Marks\u{2026}"),
+                cx.listener(|this, _, _, cx| {
+                    this.context_menu = None;
+                    cx.emit(TerminalEvent::MarksSetupRequested);
+                    cx.notify();
+                }),
+            ));
+        }
         items
     }
 
@@ -772,6 +807,9 @@ impl TerminalView {
     /// Only the shown tab copies its screen while output streams in.
     pub fn set_visible(&mut self, is_visible: bool) {
         self.unseen.set_shown(is_visible);
+        if is_visible && self.command_status != Some(CommandStatus::Running) {
+            self.command_status = None;
+        }
         self.shell.set_visible(is_visible);
     }
 
@@ -1044,10 +1082,12 @@ impl TerminalView {
             ShellEvent::Exited => {
                 tracing::debug!("remote shell exited");
                 self.has_exited = true;
+                self.follow_command(CommandEvent::Lost, cx);
                 cx.emit(TerminalEvent::Exited);
             }
             ShellEvent::Disconnected => {
                 tracing::debug!("terminal disconnected");
+                self.follow_command(CommandEvent::Lost, cx);
             }
             ShellEvent::Error(e) => {
                 tracing::warn!(%e, "terminal error");

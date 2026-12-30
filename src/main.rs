@@ -205,12 +205,6 @@ fn main() {
             // Windows sets the icon on the window, which did not exist at the first apply.
             crate::app_icon::apply(cx);
 
-            // Clicking a transfer notification should bring flint forward, not
-            // just dismiss the banner.
-            cx.on_system_notification_response(|_response, cx| {
-                cx.activate(true);
-            });
-
             cx.activate(true);
         });
 }
