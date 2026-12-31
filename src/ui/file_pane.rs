@@ -702,6 +702,8 @@ pub struct FilePane {
     /// A folder that could not be listed. Shown in place of the list with a
     /// Retry button; `path` and `entries` still describe the last good folder.
     list_error: Option<ListError>,
+    /// The last listing of `path` itself failed, so going back to it is no way out.
+    is_path_unreadable: bool,
 }
 
 struct ListError {
@@ -774,6 +776,7 @@ impl FilePane {
             scroll_handle: UniformListScrollHandle::new(),
             staged_dragout: HashMap::new(),
             list_error: None,
+            is_path_unreadable: false,
         }
     }
 
@@ -1467,6 +1470,7 @@ impl FilePane {
         self.is_listed = true;
         self.is_loading = false;
         self.list_error = None;
+        self.is_path_unreadable = false;
         // Keep the user's chosen sort across navigation and refresh.
         self.sort_entries();
         // A reload of the same folder keeps the selection; a new folder drops it.
@@ -1511,6 +1515,7 @@ impl FilePane {
     /// it matches what is shown, and never touches the loading state, so it is
     /// safe while the user is waiting on another folder.
     pub fn refresh_entries(&mut self, mut entries: Vec<FileEntry>, cx: &mut Context<Self>) {
+        self.is_path_unreadable = false;
         let (key, dir) = (self.sort_key, self.sort_dir);
         entries.sort_by(|a, b| cmp_entries(a, b, key, dir));
         let is_error_here = self
@@ -1537,6 +1542,9 @@ impl FilePane {
         self.is_animating = false;
         self.animation_start = None;
         self.animation_gen = self.animation_gen.wrapping_add(1);
+        if path == self.path {
+            self.is_path_unreadable = true;
+        }
         self.list_error = Some(ListError { path, message });
         cx.notify();
     }
@@ -1544,11 +1552,22 @@ impl FilePane {
     /// A folder other than the one the pane is still in could not be listed.
     fn is_other_folder_failed(&self) -> bool {
         let error = self.list_error.as_ref();
-        self.is_listed && error.is_some_and(|error| error.path != self.path)
+        self.is_listed
+            && !self.is_path_unreadable
+            && error.is_some_and(|error| error.path != self.path)
+    }
+
+    /// The folder Up starts from. After an error it is the one that failed, or
+    /// Up would stop at the first parent that cannot be listed either.
+    fn up_start(&self) -> &str {
+        let error = self.list_error.as_ref();
+        error.map_or(&self.path, |error| &error.path)
     }
 
     fn can_go_back(&self) -> bool {
-        self.is_other_folder_failed() || self.history.can_go_back()
+        self.is_other_folder_failed()
+            || self.history.can_go_back()
+            || (self.list_error.is_some() && !is_at_root(self.up_start()))
     }
 
     fn no_rows(&self) -> Option<NoRows> {
@@ -1613,6 +1632,9 @@ impl FilePane {
         if let Some(path) = self.history.go_back(&self.path) {
             self.begin_load(cx);
             cx.emit(FilePaneEvent::NavigateTo(path));
+        } else if self.list_error.is_some() {
+            // An error always has a way out, even in the first folder.
+            self.go_up(cx);
         }
     }
 
@@ -1624,7 +1646,7 @@ impl FilePane {
     }
 
     fn go_up(&mut self, cx: &mut Context<Self>) {
-        let parent = up_folder(&self.path);
+        let parent = up_folder(self.up_start());
         self.begin_load(cx);
         cx.emit(FilePaneEvent::NavigateTo(parent));
     }
@@ -3161,7 +3183,7 @@ impl Render for FilePane {
                         tool_button(
                             "go-up",
                             Icon::empty().path("icons/arrow-up.svg"),
-                            show_parent,
+                            !is_at_root(self.up_start()),
                         )
                         .tooltip(tr("Parent folder"))
                         .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
