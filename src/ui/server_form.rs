@@ -2589,7 +2589,7 @@ impl ServerFormView {
 }
 
 impl ServerFormView {
-    fn enter_add_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn enter_add_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editing_forward = None;
         self.forward_kind = ForwardKind::Local;
         self.forward_bind_public = false;

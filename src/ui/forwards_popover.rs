@@ -371,7 +371,7 @@ impl ForwardRuntime {
 }
 
 /// What the forward is doing, in one short line.
-fn state_label(state: &ForwardState, bind_port: u16) -> String {
+pub(crate) fn state_label(state: &ForwardState, bind_port: u16) -> String {
     match state {
         // A remote forward on port 0 gets its port from the server, so the
         // route line does not show it.
@@ -397,7 +397,7 @@ fn activity_label(active: u32) -> String {
     }
 }
 
-fn state_color(state: &ForwardState) -> Hsla {
+pub(crate) fn state_color(state: &ForwardState) -> Hsla {
     match state {
         ForwardState::Bound { .. } => theme::status_online(),
         ForwardState::Stopped { reason: None } => theme::text_dim(),
@@ -406,7 +406,7 @@ fn state_color(state: &ForwardState) -> Hsla {
 }
 
 /// Small neutral pill showing a forward's kind (Local / Remote / SOCKS5).
-fn forward_kind_pill(kind: ForwardKind) -> impl IntoElement {
+pub(crate) fn forward_kind_pill(kind: ForwardKind) -> impl IntoElement {
     div()
         .flex_none()
         .h(rems_from_px(18.))

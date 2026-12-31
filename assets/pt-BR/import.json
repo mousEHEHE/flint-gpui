@@ -1,6 +1,5 @@
 {
   "\"{name}\"": "\"{name}\"",
-  "A few basics": "O básico",
   "All your computers": "Todos os seus computadores",
   "Already use flint? Continue with GitHub and your hosts come back.": "Já usa o flint? Continue com GitHub e seus hosts voltam.",
   "Backup password": "Senha do backup",
@@ -12,18 +11,15 @@
   "Could not read the Termius database: {error}": "Não foi possível ler o banco de dados do Termius: {error}",
   "Could not read the Termius encryption key: {error}": "Não foi possível ler a chave de criptografia do Termius: {error}",
   "Encrypted here, so our server can't read them": "Criptografados aqui, então nosso servidor não consegue lê-los",
-  "Every feature except sync and teams": "Todos os recursos, exceto sincronização e equipes",
   "Found the Termius database but could not read any hosts or snippets from it. This Termius version may store its data in a way flint cannot read yet.": "O banco de dados do Termius foi encontrado, mas não foi possível ler nenhum host ou snippet dele. Esta versão do Termius pode armazenar os dados de uma forma que o flint ainda não consegue ler.",
   "Found {count} hosts. Hosts already in the vault are unchecked.": [
     "{count} host encontrado. Hosts que já estão no cofre estão desmarcados.",
     "{count} hosts encontrados. Hosts que já estão no cofre estão desmarcados."
   ],
   "Found {hosts} and {snippets}. The ones already in the vault are unchecked.": "Encontrados: {hosts} e {snippets}. Os que já estão no cofre estão desmarcados.",
-  "Free, and lets you join teams": "Grátis, e permite entrar em equipes",
   "From a file: flint backup, termius-export JSON, MobaXterm, Xshell, SecureCRT or CSV. From a folder: Xshell, SecureCRT or MobaXterm.": "De um arquivo: backup do flint, JSON termius-export, MobaXterm, Xshell, SecureCRT ou CSV. De uma pasta: Xshell, SecureCRT ou MobaXterm.",
   "From a file…": "De um arquivo…",
   "From a folder…": "De uma pasta…",
-  "How much of the desktop shows through.": "Quanto da área de trabalho aparece através da janela.",
   "Import": "Importar",
   "Import from Termius on this computer": "Importar do Termius neste computador",
   "Import {count}": "Importar {count}",
@@ -43,7 +39,6 @@
   "One encrypted file on your disk": "Um arquivo criptografado no seu disco",
   "Only this computer": "Só este computador",
   "Other keys and proxies": "Outras chaves e proxies",
-  "Pick a look. You can change it any time in Settings. No account needed.": "Escolha um visual. Você pode mudá-lo quando quiser em Configurações. Não precisa de conta.",
   "RDP, not SSH": "RDP, não SSH",
   "Read the Termius installed here directly. Needs access to its data and the system keychain.": "Lê diretamente o Termius instalado aqui. Precisa de acesso aos dados dele e às chaves do sistema.",
   "SOCKS on the server": "SOCKS no servidor",
@@ -53,7 +48,6 @@
   ],
   "Same hosts, keys and snippets": "Os mesmos hosts, chaves e snippets",
   "Saved passwords are not imported.": "As senhas salvas não são importadas.",
-  "Set up your terminal": "Configure seu terminal",
   "Skipped {count} records: {names}.": [
     "{count} registro ignorado: {names}.",
     "{count} registros ignorados: {names}."
@@ -68,7 +62,6 @@
   "The backup holds nothing that is not here yet.": "O backup não contém nada que já não esteja aqui.",
   "The folder is too big, so only a part of it was read.": "A pasta é grande demais, por isso só parte dela foi lida.",
   "The password column is not imported.": "A coluna de senha não é importada.",
-  "The rest stays out of your way. You can change this any time in Settings.": "O resto não vai atrapalhar. Você pode mudar isso quando quiser em Configurações.",
   "The vault is locked. Unlock it and try again.": "O cofre está bloqueado. Desbloqueie-o e tente novamente.",
   "There are no hosts or snippets in it that can be imported.": "Não há hosts nem snippets nele que possam ser importados.",
   "There are no hosts or snippets in it.": "Não há hosts nem snippets nele.",
@@ -77,16 +70,13 @@
     "Há {count} hosts. Apenas os primeiros {limit} são listados."
   ],
   "Unix socket": "socket Unix",
-  "Use defaults": "Usar padrões",
   "VNC, not SSH": "VNC, não SSH",
   "Welcome to flint": "Boas-vindas ao flint",
-  "What do you use?": "O que você usa?",
   "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": [
     "As janelas do host agora estão desativadas em {count} host. Ative-as nas configurações de um host em que você confia.",
     "As janelas do host agora estão desativadas em {count} hosts. Ative-as nas configurações de um host em que você confia."
   ],
   "Where should your hosts live?": "Onde seus hosts devem ficar?",
-  "You can change these any time in Settings.": "Você pode mudar isso quando quiser em Configurações.",
   "You can turn sync on or off later in Settings.": "Você pode ativar ou desativar a sincronização depois em Configurações.",
   "address not understood": "endereço não compreendido",
   "agent|import": "agente",

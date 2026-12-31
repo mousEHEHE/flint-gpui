@@ -58,6 +58,8 @@ pub enum CommandPaletteEvent {
     LeftSourcePicked(Option<Uuid>),
     /// The host the key of a `new_host_picker_for_key` palette goes to.
     HostPickedForKey(Uuid),
+    /// The host of a `new_host_picker_for_forward` palette.
+    HostPickedForForward(Uuid),
 }
 
 /// An app action the palette can run.
@@ -375,6 +377,8 @@ enum Mode {
     PickLeftSource { session_server_id: Option<Uuid> },
     /// "Choose a host to export `key_name` to": only hosts listed.
     PickHostForKey { key_name: String },
+    /// "Choose the host to forward ports of": only hosts listed.
+    PickHostForForward,
 }
 
 /// One render-ready item in the palette list.
@@ -387,15 +391,15 @@ enum PaletteItem {
     ThisComputer,
 }
 
-struct ConnectRow {
-    target: SshTarget,
+pub(crate) struct ConnectRow {
+    pub target: SshTarget,
     /// A host with this login, address and port is already in the vault, so
     /// Enter opens it instead of saving a new one.
     is_saved: bool,
     /// No user was typed and no saved host has this name, so the local user
     /// name was filled in. Such a row is a guess and must not take Enter away
     /// from a real match (`ssh re` while looking for a snippet "ssh restart").
-    is_user_guessed: bool,
+    pub is_user_guessed: bool,
 }
 
 struct HostRow {
@@ -534,6 +538,25 @@ impl CommandPalette {
         Self::with_mode(
             vault_state,
             Mode::PickHostForKey { key_name },
+            tr("Search hosts\u{2026}"),
+            false,
+            None,
+            connected_server_ids,
+            window,
+            cx,
+        )
+    }
+
+    /// A palette that only picks the host a new forward is of.
+    pub fn new_host_picker_for_forward(
+        vault_state: Entity<VaultState>,
+        connected_server_ids: std::collections::HashSet<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_mode(
+            vault_state,
+            Mode::PickHostForForward,
             tr("Search hosts\u{2026}"),
             false,
             None,
@@ -736,7 +759,9 @@ impl CommandPalette {
                     commands: matching_commands(&self.query(cx), self.front),
                 })
             }
-            Mode::PickServerForSnippet { .. } | Mode::PickHostForKey { .. } => {
+            Mode::PickServerForSnippet { .. }
+            | Mode::PickHostForKey { .. }
+            | Mode::PickHostForForward => {
                 let hosts = self.host_rows(cx);
                 let sections = if hosts.is_empty() {
                     vec![]
@@ -775,7 +800,8 @@ impl CommandPalette {
             Mode::Main
             | Mode::PickServerForSnippet { .. }
             | Mode::PickLeftSource { .. }
-            | Mode::PickHostForKey { .. } => cx.emit(CommandPaletteEvent::Close),
+            | Mode::PickHostForKey { .. }
+            | Mode::PickHostForForward => cx.emit(CommandPaletteEvent::Close),
         }
     }
 
@@ -856,6 +882,9 @@ impl CommandPalette {
             (Mode::PickHostForKey { .. }, PaletteItem::Host(h)) => {
                 cx.emit(CommandPaletteEvent::HostPickedForKey(h.id));
             }
+            (Mode::PickHostForForward, PaletteItem::Host(h)) => {
+                cx.emit(CommandPaletteEvent::HostPickedForForward(h.id));
+            }
             // Not listed in these modes; nothing to do if one gets here.
             (
                 Mode::PickServerForSnippet { .. },
@@ -869,7 +898,7 @@ impl CommandPalette {
                 PaletteItem::Snippet(_) | PaletteItem::Connect(_) | PaletteItem::Command(_),
             )
             | (
-                Mode::PickHostForKey { .. },
+                Mode::PickHostForKey { .. } | Mode::PickHostForForward,
                 PaletteItem::Snippet(_)
                 | PaletteItem::Connect(_)
                 | PaletteItem::Command(_)
@@ -927,6 +956,9 @@ impl Render for CommandPalette {
                 ),
                 None,
             )),
+            Mode::PickHostForForward => {
+                Some((tr("Choose the host to forward ports of").to_string(), None))
+            }
             Mode::Main => None,
         };
         let (enter_hint, escape_hint) = match self.mode {
@@ -943,7 +975,8 @@ impl Render for CommandPalette {
             } => (tr("choose"), tr("back")),
             Mode::PickServerForSnippet { .. }
             | Mode::PickLeftSource { .. }
-            | Mode::PickHostForKey { .. } => (tr("choose"), tr("close")),
+            | Mode::PickHostForKey { .. }
+            | Mode::PickHostForForward => (tr("choose"), tr("close")),
         };
         let banner: Option<AnyElement> = banner_text.map(|(text, escape_hint)| {
             h_flex()
@@ -1082,7 +1115,7 @@ impl Render for CommandPalette {
     }
 }
 
-fn local_user_name() -> Option<String> {
+pub(crate) fn local_user_name() -> Option<String> {
     std::env::var("USERNAME")
         .or_else(|_| std::env::var("USER"))
         .ok()
@@ -1091,7 +1124,7 @@ fn local_user_name() -> Option<String> {
 
 /// Fill in the user of a typed address. `ssh name` with no user means the
 /// saved host of that name if there is one, else the local user, like ssh.
-fn connect_row_for(
+pub(crate) fn connect_row_for(
     mut target: SshTarget,
     entries: &[ServerEntrySummary],
     local_user: Option<String>,

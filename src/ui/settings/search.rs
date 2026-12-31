@@ -542,6 +542,11 @@ const ENTRIES: &[SearchEntry] = &[
         "1password secretive bitwarden socket ssh_auth_sock forwarding сокет проброс",
     ),
     entry(
+        Forwards,
+        key!("Port forwarding"),
+        "tunnel socks local remote dynamic туннель проброс порт",
+    ),
+    entry(
         Snippets,
         key!("Snippets"),
         "commands scripts команды скрипты",

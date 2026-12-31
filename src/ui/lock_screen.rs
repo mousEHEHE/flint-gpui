@@ -25,9 +25,9 @@ const FOOTER_LINE: f32 = 16.;
 const FOOTER_MIN_WINDOW_HEIGHT: f32 = 480.;
 
 /// The way to the first vault: the onboarding screens, the password, the phrase.
-pub const SETUP_STEPS: usize = 7;
-pub const PASSWORD_STEP: usize = 5;
-pub const PHRASE_STEP: usize = 6;
+pub const SETUP_STEPS: usize = 4;
+pub const PASSWORD_STEP: usize = 2;
+pub const PHRASE_STEP: usize = 3;
 
 /// How long the way from one step to the next is on screen.
 const TURN: Duration = Duration::from_millis(300);

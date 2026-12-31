@@ -154,6 +154,11 @@ impl UpdateService {
         is_due
     }
 
+    /// Leaves the question for the next start.
+    pub fn postpone_question(&mut self) {
+        self.is_question_asked = true;
+    }
+
     /// The timer's check. Only in automatic mode: with no answer yet, or
     /// with manual checks, the app makes no request on its own.
     fn check_if_due(&mut self, cx: &mut Context<Self>) {

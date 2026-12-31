@@ -4,6 +4,7 @@ mod appearance;
 mod backup_form;
 mod common;
 mod files;
+mod forwards;
 mod highlight_words;
 mod keys;
 mod proxy;
@@ -19,17 +20,10 @@ mod trash_pane;
 mod vault_pane;
 pub mod view;
 
-pub(crate) use appearance::{
-    apply_appearance, render_translucency, set_theme_preference, ui_scale_choices,
-};
+pub(crate) use appearance::{apply_appearance, set_theme_preference};
 pub(crate) use common::back_button;
 pub(crate) use proxy::rule_proxy;
-pub(crate) use terminal::{
-    cursor_shape_choices, render_copy_on_select, render_terminal_font_select,
-    render_terminal_font_size, render_terminal_preview,
-};
 pub(crate) use trash_pane::KEPT_NOTE;
-pub(crate) use view::{terminal_font_select_state, InstalledTerminalFonts};
 pub use view::{SettingsView, SettingsViewEvent};
 
 use crate::i18n::tr;
@@ -62,6 +56,7 @@ pub enum SettingsSection {
     Sync,
     Teams,
     Keys,
+    Forwards,
     Snippets,
     Network,
     Agents,
@@ -85,6 +80,7 @@ pub(crate) const SECTION_GROUPS: [&[SettingsSection]; 4] = [
     ],
     &[
         SettingsSection::Keys,
+        SettingsSection::Forwards,
         SettingsSection::Snippets,
         SettingsSection::Network,
         SettingsSection::Agents,
@@ -93,7 +89,19 @@ pub(crate) const SECTION_GROUPS: [&[SettingsSection]; 4] = [
     &[SettingsSection::About],
 ];
 
+/// What the user keeps in the vault rather than sets. With the tabs on top these
+/// pages are in the main sidebar, where Termius has them, not among the settings.
+pub(crate) const VAULT_SECTIONS: [SettingsSection; 3] = [
+    SettingsSection::Keys,
+    SettingsSection::Forwards,
+    SettingsSection::Snippets,
+];
+
 impl SettingsSection {
+    pub fn is_in_main_sidebar(self, cx: &gpui::App) -> bool {
+        crate::preferences::Preferences::is_tabs_on_top(cx) && VAULT_SECTIONS.contains(&self)
+    }
+
     pub fn label(self) -> &'static str {
         tr(self.name())
     }
@@ -110,6 +118,7 @@ impl SettingsSection {
             SettingsSection::Files => key!("Files"),
             SettingsSection::Shortcuts => key!("Shortcuts"),
             SettingsSection::Keys => key!("SSH keys"),
+            SettingsSection::Forwards => key!("Port forwarding"),
             SettingsSection::Snippets => key!("Snippets"),
             SettingsSection::Network => key!("Proxies"),
             SettingsSection::Agents => key!("AI agents"),
@@ -129,6 +138,7 @@ impl SettingsSection {
             SettingsSection::Files => IconName::Folder,
             SettingsSection::Shortcuts => return Icon::empty().path("icons/keyboard.svg"),
             SettingsSection::Keys => return Icon::empty().path("icons/key-round.svg"),
+            SettingsSection::Forwards => return Icon::empty().path("icons/route.svg"),
             SettingsSection::Snippets => IconName::SquareTerminal,
             SettingsSection::Network => IconName::Network,
             SettingsSection::Agents => return Icon::empty().path("icons/terminal.svg"),

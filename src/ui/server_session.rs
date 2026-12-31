@@ -2431,6 +2431,13 @@ impl ServerSession {
         self.told_x11_failure = Some(reason);
     }
 
+    /// Starts it with the next connection.
+    pub(crate) fn want_forward(&mut self, id: &str) {
+        for forward in self.forwards.iter_mut().filter(|f| f.spec.id == id) {
+            forward.is_wanted = true;
+        }
+    }
+
     /// The forwards to start on a new connection.
     fn arm_forwards(&mut self) -> Vec<ForwardSpec> {
         let wanted = self.forwards.iter_mut().filter(|f| f.is_wanted);

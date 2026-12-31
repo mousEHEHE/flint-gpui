@@ -917,5 +917,14 @@
   "{work} still running.": "{work}仍在运行。",
   "… {count} more lines": "… 还有 {count} 行",
   "→ accept  ·  ↓ browse  ·  esc hide": "→ 接受  ·  ↓ 浏览  ·  esc 隐藏",
-  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ 运行  ·  → 保留  ·  ↑↓ 浏览  ·  esc 隐藏"
+  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ 运行  ·  → 保留  ·  ↑↓ 浏览  ·  esc 隐藏",
+  "Choose the host to forward ports of": "选择要转发端口的主机",
+  "Find a host or type user@host…": "查找主机或输入 user@host…",
+  "New forward": "新建端口转发",
+  "No port forwards yet": "还没有端口转发",
+  "Open a port of a server on this computer, or the other way round.": "在这台电脑上打开服务器的端口，或反过来。",
+  "Tabs on the side": "标签页在侧边",
+  "Tabs on top, like Termius": "标签页在顶部，类似 Termius",
+  "Pick a look. You can change it any time in Settings.": "挑选一个外观，之后随时可在设置中更改。",
+  "Port forwarding|search": "隧道 socks 本地 远程 动态"
 }

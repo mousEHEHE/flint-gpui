@@ -1077,5 +1077,13 @@
     "… ещё {count} строк"
   ],
   "→ accept  ·  ↓ browse  ·  esc hide": "→ принять  ·  ↓ выбрать  ·  esc скрыть",
-  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ запустить  ·  → принять  ·  ↑↓ выбрать  ·  esc скрыть"
+  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ запустить  ·  → принять  ·  ↑↓ выбрать  ·  esc скрыть",
+  "Choose the host to forward ports of": "Выберите хост для проброса портов",
+  "Find a host or type user@host…": "Найдите хост или введите user@host…",
+  "New forward": "Новый проброс",
+  "No port forwards yet": "Пробросов пока нет",
+  "Open a port of a server on this computer, or the other way round.": "Откройте порт сервера на этом компьютере или наоборот.",
+  "Tabs on the side": "Вкладки сбоку",
+  "Tabs on top, like Termius": "Вкладки сверху, как в Termius",
+  "Pick a look. You can change it any time in Settings.": "Выберите оформление. Его всегда можно сменить в настройках."
 }

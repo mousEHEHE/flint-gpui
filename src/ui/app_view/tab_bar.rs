@@ -50,10 +50,12 @@ impl AppView {
     pub(super) fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // Under Settings no tab is on screen.
         let is_page = self.settings_view.is_none();
-        let is_hosts = is_page
-            && self.active_tab >= self.tabs.len()
-            && !self.is_grid_shown
-            && !self.is_files_shown;
+        // Keys, forwards and snippets are beside the hosts, under the same tab.
+        let is_hosts = self.is_vault_page_open(cx)
+            || is_page
+                && self.active_tab >= self.tabs.len()
+                && !self.is_grid_shown
+                && !self.is_files_shown;
         let hosts = tab("tab-hosts", is_hosts)
             .flex_none()
             .child(tab_icon("icons/servers.svg"))
@@ -223,7 +225,7 @@ impl AppView {
             .relative()
             .overflow_hidden()
             .flex_shrink(1.)
-            .min_w(rems_from_px(110.))
+            .min_w(rems_from_px(130.))
             .max_w(rems_from_px(220.))
             .children(color)
             .child(icon)

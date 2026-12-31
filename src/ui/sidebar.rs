@@ -29,7 +29,9 @@ use crate::ui::import_view::{is_termius_offer_shown, TermiusOnDisk};
 use crate::ui::keymap;
 use crate::ui::rems_from_px;
 use crate::ui::servers_view::{copy_ssh_command, natural_key, HostScope};
-use crate::ui::settings::{self, search::SearchEntry, SettingsSection, SECTION_GROUPS};
+use crate::ui::settings::{
+    self, search::SearchEntry, SettingsSection, SECTION_GROUPS, VAULT_SECTIONS,
+};
 use crate::ui::shortcut_hints;
 use crate::ui::sync_service::SyncService;
 use crate::ui::VaultState;
@@ -55,6 +57,7 @@ pub enum HostStatus {
 /// The start of a local terminal session's id; see `ServerSession::start_local`.
 pub const LOCAL_SESSION_PREFIX: &str = "local-";
 
+#[derive(Clone)]
 pub enum SidebarEvent {
     OpenServer(Uuid),
     CloseServer(Uuid),
@@ -1189,8 +1192,17 @@ impl Sidebar {
     ) -> Vec<AnyElement> {
         let icon_color = flint_theme::muted_gray();
         let is_grid_in_front = self.grid_row.is_some_and(|grid| grid.is_shown);
-        let is_list_in_front =
-            self.active_server_id.is_none() && !is_grid_in_front && !self.is_files_shown;
+        let is_list_in_front = self.settings_section.is_none()
+            && self.active_server_id.is_none()
+            && !is_grid_in_front
+            && !self.is_files_shown;
+        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
+        // The folders are cards of the list then, not rows here.
+        let has_group_cards = is_tabs_on_top && Preferences::is_host_cards(cx);
+        let all_hosts = match is_tabs_on_top {
+            true => tr("Hosts"),
+            false => tr("All hosts"),
+        };
         let mut rows = vec![self.nav_row(
             "sidebar-all-hosts",
             Icon::empty()
@@ -1198,16 +1210,15 @@ impl Sidebar {
                 .size(rems_from_px(15.))
                 .text_color(icon_color)
                 .into_any_element(),
-            tr("All hosts").into(),
+            all_hosts.into(),
             Some(entries.len()),
-            is_list_in_front && self.scope == HostScope::All,
+            is_list_in_front && (has_group_cards || self.scope == HostScope::All),
             None,
             |_, cx| cx.emit(SidebarEvent::ShowAllHosts),
             cx,
         )];
-        // With the tabs on top these two are tabs, and the sidebar leads to
-        // what Termius has in its own: keys and snippets.
-        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
+        // With the tabs on top SFTP and the grid are tabs, and the sidebar
+        // leads to what Termius has in its own, in the same order.
         let icon = |path: &'static str| {
             Icon::empty()
                 .path(path)
@@ -1216,25 +1227,22 @@ impl Sidebar {
                 .into_any_element()
         };
         if is_tabs_on_top {
-            let sections = [
-                (
-                    "sidebar-keys",
-                    "icons/key-round.svg",
-                    tr("SSH keys"),
-                    SettingsSection::Keys,
-                ),
-                (
-                    "sidebar-snippets",
-                    "icons/terminal.svg",
-                    tr("Snippets"),
-                    SettingsSection::Snippets,
-                ),
-            ];
-            for (id, path, label, section) in sections {
-                let show = move |_: &mut Self, cx: &mut Context<Self>| {
-                    cx.emit(SidebarEvent::ShowSettingsSection(section))
-                };
-                rows.push(self.nav_row(id, icon(path), label.into(), None, false, None, show, cx));
+            for section in VAULT_SECTIONS {
+                let icon = section
+                    .icon()
+                    .size(rems_from_px(15.))
+                    .text_color(icon_color)
+                    .into_any_element();
+                rows.push(self.nav_row(
+                    ("sidebar-section", section as usize),
+                    icon,
+                    section.label().into(),
+                    None,
+                    self.settings_section == Some(section),
+                    None,
+                    move |_, cx| cx.emit(SidebarEvent::ShowSettingsSection(section)),
+                    cx,
+                ));
             }
         } else {
             rows.push(self.nav_row(
@@ -1266,7 +1274,7 @@ impl Sidebar {
                 ),
             );
         }
-        if !Preferences::is_sidebar_groups_shown(cx) {
+        if has_group_cards || !Preferences::is_sidebar_groups_shown(cx) {
             return rows;
         }
 
@@ -1723,7 +1731,9 @@ fn avatar_initial(login: &str) -> String {
 impl Sidebar {
     /// The nav rows, then the Pinned, Open and Recent sections.
     fn host_list(&self, entries: &[ServerEntrySummary], cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let recent_limit = if Preferences::is_recent_hosts_shown(cx) {
+        // With the tabs on top "+" lists them.
+        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
+        let recent_limit = if Preferences::is_recent_hosts_shown(cx) && !is_tabs_on_top {
             Preferences::recent_hosts_limit(cx)
         } else {
             0
@@ -1737,7 +1747,6 @@ impl Sidebar {
         // Cmd+1 to Cmd+9 count the open rows from the top, as tab switching does.
         let session_ids: Vec<&str> = self.sessions.iter().map(|(id, _)| id.as_str()).collect();
         let shown_pins: Vec<Uuid> = rows.pinned.iter().map(|(e, _)| e.id).collect();
-        let is_tabs_on_top = Preferences::is_tabs_on_top(cx);
         let order = match is_tabs_on_top {
             true => tab_order(&session_ids, &[]),
             false => tab_order(&session_ids, &shown_pins),
@@ -1831,7 +1840,7 @@ impl Sidebar {
 
         // Nothing to list: a quiet hint, never the full catalog.
         let is_empty = rows.pinned.is_empty() && rows.open.is_empty() && rows.recent.is_empty();
-        if is_empty && !entries.is_empty() {
+        if is_empty && !entries.is_empty() && !is_tabs_on_top {
             let hint = if recent_limit > 0 {
                 tr("No recent hosts")
             } else {
@@ -1996,7 +2005,8 @@ fn settings_nav(
         let listed = sections
             .iter()
             .copied()
-            .filter(|section| is_agents_listed || *section != SettingsSection::Agents);
+            .filter(|section| is_agents_listed || *section != SettingsSection::Agents)
+            .filter(|section| !section.is_in_main_sidebar(cx));
         rows.extend(listed.map(section_row));
     }
     rows
@@ -2140,7 +2150,10 @@ impl Render for Sidebar {
             .unwrap_or_default();
         entries.retain(|e| !crate::ui::hidden_hosts::is_hidden(e.id, cx));
         self.host_colors = crate::ui::host_color::all(&self.vault_state, cx);
-        let content = match self.settings_section {
+        let nav_section = self
+            .settings_section
+            .filter(|section| !section.is_in_main_sidebar(cx));
+        let content = match nav_section {
             Some(section) => {
                 let vault = self.vault_state.read(cx).manager();
                 let is_agents_listed = Preferences::is_agents_shown(cx)
@@ -2150,11 +2163,9 @@ impl Render for Sidebar {
             None => self.host_list(&entries, cx),
         };
 
-        let settings_head = self
-            .settings_section
-            .map(|_| settings_head(&self.settings_search, window, cx));
+        let settings_head = nav_section.map(|_| settings_head(&self.settings_search, window, cx));
 
-        let scroll = match self.settings_section {
+        let scroll = match nav_section {
             Some(_) => &self.settings_scroll,
             None => &self.list_scroll,
         };
@@ -2208,12 +2219,7 @@ impl Render for Sidebar {
                 ))
             })
             // It would push the last settings out of a small window.
-            .children(
-                self.settings_section
-                    .is_none()
-                    .then(|| termius_card(cx))
-                    .flatten(),
-            )
+            .children(nav_section.is_none().then(|| termius_card(cx)).flatten())
             .child(self.account_row(cx))
     }
 }

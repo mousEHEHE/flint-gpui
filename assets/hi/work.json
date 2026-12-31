@@ -1037,5 +1037,14 @@
     "… {count} और लाइनें"
   ],
   "→ accept  ·  ↓ browse  ·  esc hide": "→ स्वीकारें  ·  ↓ ब्राउज़ करें  ·  esc छिपाएँ",
-  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ चलाएँ  ·  → रखें  ·  ↑↓ ब्राउज़ करें  ·  esc छिपाएँ"
+  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ चलाएँ  ·  → रखें  ·  ↑↓ ब्राउज़ करें  ·  esc छिपाएँ",
+  "Choose the host to forward ports of": "पोर्ट फ़ॉरवर्ड के लिए होस्ट चुनें",
+  "Find a host or type user@host…": "होस्ट खोजें या user@host लिखें…",
+  "New forward": "नया पोर्ट फ़ॉरवर्ड",
+  "No port forwards yet": "अभी कोई पोर्ट फ़ॉरवर्ड नहीं है",
+  "Open a port of a server on this computer, or the other way round.": "सर्वर का पोर्ट इस कंप्यूटर पर खोलें, या इसका उल्टा।",
+  "Tabs on the side": "टैब किनारे पर",
+  "Tabs on top, like Termius": "टैब ऊपर, Termius की तरह",
+  "Pick a look. You can change it any time in Settings.": "एक लुक चुनें। इसे सेटिंग्स में कभी भी बदल सकते हैं।",
+  "Port forwarding|search": "टनल socks लोकल रिमोट"
 }

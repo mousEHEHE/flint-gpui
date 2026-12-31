@@ -358,7 +358,7 @@ fn advanced_changes(prefs: &Preferences) -> usize {
     ])
 }
 
-pub(crate) fn render_terminal_font_select(
+fn render_terminal_font_select(
     select: &mut ListSelect,
     window: &mut Window,
     cx: &mut App,
@@ -382,7 +382,7 @@ pub(crate) fn render_terminal_font_select(
     controls::font_dropdown(select, "terminal-font-select", window, cx)
 }
 
-pub(crate) fn render_terminal_font_size(cx: &App) -> gpui::Div {
+fn render_terminal_font_size(cx: &App) -> gpui::Div {
     let size = Preferences::terminal_font_size(cx);
     controls::stepper(
         "terminal-font-size",
@@ -393,7 +393,7 @@ pub(crate) fn render_terminal_font_size(cx: &App) -> gpui::Div {
     )
 }
 
-pub(crate) fn cursor_shape_choices(cx: &App) -> Vec<Choice> {
+fn cursor_shape_choices(cx: &App) -> Vec<Choice> {
     choices(
         &TerminalCursorShape::ALL,
         Preferences::terminal_cursor_shape(cx),
@@ -402,7 +402,7 @@ pub(crate) fn cursor_shape_choices(cx: &App) -> Vec<Choice> {
     )
 }
 
-pub(crate) fn render_copy_on_select(cx: &App) -> gpui_component::switch::Switch {
+fn render_copy_on_select(cx: &App) -> gpui_component::switch::Switch {
     controls::switch(
         "terminal-copy-on-select",
         Preferences::is_copy_on_select(cx),
@@ -612,7 +612,7 @@ fn reset_terminal(_: &mut Window, cx: &mut App) {
 
 /// A few made-up lines in the terminal's colours, font and size, so a change
 /// shows here at once.
-pub(crate) fn render_terminal_preview(cx: &App) -> gpui::Div {
+fn render_terminal_preview(cx: &App) -> gpui::Div {
     let colors = TerminalColors::current(cx);
     let font = crate::ui::terminal_element::terminal_font_family(cx);
     let size = Preferences::terminal_font_size(cx);

@@ -82,7 +82,7 @@ impl RootView {
 
         let has_vault = is_vault_on_disk();
 
-        let onboarding_view = cx.new(|cx| OnboardingView::new(window, cx));
+        let onboarding_view = cx.new(OnboardingView::new);
         let create_view = cx.new(|cx| CreateVaultView::new(vault_state.clone(), window, cx));
         let unlock_view = cx.new(|cx| UnlockView::new(vault_state.clone(), window, cx));
         let phrase_view = cx.new(|cx| PhraseView::new(vault_state.clone(), window, cx));

@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 use crate::core_errors::tr_error;
 use crate::i18n::tr;
 use crate::preferences::Preferences;
+use crate::ssh_target::{parse_ssh_target, SshTarget};
 use crate::theme as flint_theme;
+use crate::ui::command_palette::{connect_row_for, local_user_name, ConnectRow};
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem, PopoverMenu};
-use crate::ui::controls::{self, TabStop as _, TrPlaceholder as _};
+use crate::ui::controls::{self, TabStop as _};
 use crate::ui::{motion, rems_from_px, scaled_px};
-use crate::{key, trf, trn};
+use crate::{trf, trn};
 use gpui::prelude::*;
 use gpui::{
     actions, canvas, div, px, Anchor, App, ClickEvent, ClipboardItem, Context, Div, ElementId,
@@ -38,6 +40,7 @@ use crate::ui::window_chrome;
 use crate::ui::VaultState;
 use crate::vault::ServerEntrySummary;
 
+mod card_toolbar;
 mod cards;
 mod inspector;
 
@@ -56,6 +59,14 @@ pub(crate) fn copy_ssh_command(vault_state: &Entity<VaultState>, id: Uuid, cx: &
     match command {
         Ok(command) => cx.write_to_clipboard(ClipboardItem::new_string(command)),
         Err(e) => tracing::warn!(error = %e, "could not build the ssh command to copy"),
+    }
+}
+
+/// The field over the cards also connects to an address.
+fn search_hint(cx: &App) -> &'static str {
+    match Preferences::is_host_cards(cx) {
+        true => tr("Find a host or type user@host\u{2026}"),
+        false => tr("Search hosts\u{2026}"),
     }
 }
 
@@ -142,6 +153,9 @@ pub enum ServersViewEvent {
     ShowUpdate,
     OpenServer(ServerEntrySummary),
     AddServerRequested,
+    /// Connect to an address typed into the search field.
+    QuickConnect(SshTarget),
+    OpenLocalTerminal,
     ImportRequested,
     TermiusImportRequested,
     EditServerRequested(Uuid),
@@ -322,6 +336,10 @@ pub struct ServersView {
     /// The group whose heading was right-clicked, and where.
     group_menu_at: Option<(Uuid, Point<Pixels>)>,
     search_input: Entity<InputState>,
+    /// The menu beside "New host" of the cards.
+    is_add_menu_open: bool,
+    /// See `menu_dismissed_at`.
+    add_menu_dismissed_at: Option<Instant>,
     search: String,
     /// The toolbar shows the search field instead of its button.
     is_search_open: bool,
@@ -369,7 +387,18 @@ impl ServersView {
         cx: &mut Context<Self>,
     ) -> Self {
         let search_input = cx.new(|cx| {
-            InputState::new(window, cx).tr_placeholder(key!("Search hosts…"), window, cx)
+            let mut shown = search_hint(cx);
+            cx.observe_global_in::<Preferences>(
+                window,
+                move |input: &mut InputState, window, cx| {
+                    if shown != search_hint(cx) {
+                        shown = search_hint(cx);
+                        input.set_placeholder(shown, window, cx);
+                    }
+                },
+            )
+            .detach();
+            InputState::new(window, cx).placeholder(shown)
         });
 
         cx.subscribe(
@@ -380,9 +409,7 @@ impl ServersView {
                         this.search = input_entity.read(cx).value().to_string();
                         cx.notify();
                     }
-                    gpui_component::input::InputEvent::PressEnter { .. } => {
-                        this.open_first_match(cx)
-                    }
+                    gpui_component::input::InputEvent::PressEnter { .. } => this.open_typed(cx),
                     // An empty field folds back into its button.
                     gpui_component::input::InputEvent::Blur if this.search.is_empty() => {
                         this.is_search_open = false;
@@ -436,6 +463,8 @@ impl ServersView {
             open_selection_menu: None,
             group_menu_at: None,
             search_input,
+            is_add_menu_open: false,
+            add_menu_dismissed_at: None,
             search: String::new(),
             is_search_open: false,
             form: None,
@@ -483,6 +512,10 @@ impl ServersView {
         }
     }
 
+    pub fn form(&self) -> Option<Entity<ServerFormView>> {
+        self.form.clone()
+    }
+
     pub fn is_form_open(&self) -> bool {
         self.form.is_some()
     }
@@ -515,7 +548,25 @@ impl ServersView {
         cx.notify();
     }
 
-    /// Enter in the search field.
+    /// The address in the search field, if it reads as one.
+    fn typed_address(&self, cx: &App) -> Option<ConnectRow> {
+        let target = parse_ssh_target(&self.search)?;
+        connect_row_for(target, &self.all_entries(cx), local_user_name())
+    }
+
+    /// Enter in the search field. An address typed in full goes before a host that
+    /// only looks like it; a bare name is an address only when no host has it.
+    fn open_typed(&mut self, cx: &mut Context<Self>) {
+        let has_matches = !self.visible_entries(self.all_entries(cx)).is_empty();
+        let typed = self.typed_address(cx);
+        match typed.filter(|row| !row.is_user_guessed || !has_matches) {
+            Some(row) if Preferences::is_host_cards(cx) => {
+                cx.emit(ServersViewEvent::QuickConnect(row.target))
+            }
+            _ => self.open_first_match(cx),
+        }
+    }
+
     fn open_first_match(&mut self, cx: &mut Context<Self>) {
         if self.search.trim().is_empty() {
             return;
@@ -2602,16 +2653,19 @@ impl Render for ServersView {
             true => cards::columns_in(main_width(window, cx) - pane_width),
             false => 1,
         };
-        let toolbar = self.toolbar(
-            host_count,
-            visible.len(),
-            group,
-            &all_groups,
-            &all_tags,
-            pane_width,
-            window,
-            cx,
-        );
+        let toolbar = match Preferences::is_host_cards(cx) {
+            true => self.card_toolbar(host_count, group, &all_tags, pane_width, window, cx),
+            false => self.toolbar(
+                host_count,
+                visible.len(),
+                group,
+                &all_groups,
+                &all_tags,
+                pane_width,
+                window,
+                cx,
+            ),
+        };
         let selection_bar = self.selection_bar(cx);
         let body = self.list_body(filtered, has_filters, window, cx);
         self.host_to_show = None;

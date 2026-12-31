@@ -1,6 +1,5 @@
 {
   "\"{name}\"": "\"{name}\"",
-  "A few basics": "कुछ बुनियादी बातें",
   "All your computers": "आपके सभी कंप्यूटर",
   "Already use flint? Continue with GitHub and your hosts come back.": "पहले से flint इस्तेमाल करते हैं? GitHub से आगे बढ़ें और आपके होस्ट वापस आ जाएँगे।",
   "Backup password": "बैकअप पासवर्ड",
@@ -12,18 +11,15 @@
   "Could not read the Termius database: {error}": "Termius डेटाबेस पढ़ा नहीं जा सका: {error}",
   "Could not read the Termius encryption key: {error}": "Termius की एन्क्रिप्शन की पढ़ी नहीं जा सकी: {error}",
   "Encrypted here, so our server can't read them": "यहीं एन्क्रिप्ट होते हैं, इसलिए हमारा सर्वर उन्हें नहीं पढ़ सकता",
-  "Every feature except sync and teams": "सिंक और टीम को छोड़कर हर फ़ीचर",
   "Found the Termius database but could not read any hosts or snippets from it. This Termius version may store its data in a way flint cannot read yet.": "Termius डेटाबेस मिला, लेकिन उससे कोई होस्ट या स्निपेट पढ़ा नहीं जा सका। हो सकता है Termius का यह वर्शन अपना डेटा ऐसे तरीके से रखता हो जिसे flint अभी नहीं पढ़ सकता।",
   "Found {count} hosts. Hosts already in the vault are unchecked.": [
     "{count} होस्ट मिला। वॉल्ट में पहले से मौजूद होस्ट अनचेक हैं।",
     "{count} होस्ट मिले। वॉल्ट में पहले से मौजूद होस्ट अनचेक हैं।"
   ],
   "Found {hosts} and {snippets}. The ones already in the vault are unchecked.": "{hosts} और {snippets} मिले। वॉल्ट में पहले से मौजूद आइटम अनचेक हैं।",
-  "Free, and lets you join teams": "मुफ़्त, और आप टीम में शामिल हो सकते हैं",
   "From a file: flint backup, termius-export JSON, MobaXterm, Xshell, SecureCRT or CSV. From a folder: Xshell, SecureCRT or MobaXterm.": "फ़ाइल से: flint बैकअप, termius-export JSON, MobaXterm, Xshell, SecureCRT या CSV। फ़ोल्डर से: Xshell, SecureCRT या MobaXterm।",
   "From a file…": "फ़ाइल से…",
   "From a folder…": "फ़ोल्डर से…",
-  "How much of the desktop shows through.": "डेस्कटॉप कितना आर-पार दिखे।",
   "Import": "इंपोर्ट",
   "Import from Termius on this computer": "इस कंप्यूटर के Termius से इंपोर्ट करें",
   "Import {count}": "{count} इंपोर्ट करें",
@@ -43,7 +39,6 @@
   "One encrypted file on your disk": "आपकी डिस्क पर एक एन्क्रिप्टेड फ़ाइल",
   "Only this computer": "सिर्फ़ यह कंप्यूटर",
   "Other keys and proxies": "बाकी कीज़ और प्रॉक्सी",
-  "Pick a look. You can change it any time in Settings. No account needed.": "एक लुक चुनें। इसे सेटिंग्स में कभी भी बदल सकते हैं। अकाउंट की ज़रूरत नहीं।",
   "RDP, not SSH": "RDP, SSH नहीं",
   "Read the Termius installed here directly. Needs access to its data and the system keychain.": "यहाँ इंस्टॉल Termius को सीधे पढ़ें। इसके डेटा और सिस्टम कीचेन तक पहुँच चाहिए।",
   "SOCKS on the server": "सर्वर पर SOCKS",
@@ -53,7 +48,6 @@
   ],
   "Same hosts, keys and snippets": "वही होस्ट, कीज़ और स्निपेट",
   "Saved passwords are not imported.": "सहेजे गए पासवर्ड इंपोर्ट नहीं होते।",
-  "Set up your terminal": "अपना टर्मिनल सेट अप करें",
   "Skipped {count} records: {names}.": [
     "{count} रिकॉर्ड छोड़ा गया: {names}।",
     "{count} रिकॉर्ड छोड़े गए: {names}।"
@@ -68,7 +62,6 @@
   "The backup holds nothing that is not here yet.": "बैकअप में ऐसा कुछ नहीं है जो यहाँ पहले से न हो।",
   "The folder is too big, so only a part of it was read.": "फ़ोल्डर बहुत बड़ा है, इसलिए उसका सिर्फ़ एक हिस्सा पढ़ा गया।",
   "The password column is not imported.": "पासवर्ड कॉलम इंपोर्ट नहीं होता।",
-  "The rest stays out of your way. You can change this any time in Settings.": "बाकी चीज़ें बीच में नहीं आएँगी। आप इसे सेटिंग्स में कभी भी बदल सकते हैं।",
   "The vault is locked. Unlock it and try again.": "वॉल्ट लॉक है। इसे अनलॉक करके फिर कोशिश करें।",
   "There are no hosts or snippets in it that can be imported.": "इसमें कोई होस्ट या स्निपेट नहीं है जिसे इंपोर्ट किया जा सके।",
   "There are no hosts or snippets in it.": "इसमें कोई होस्ट या स्निपेट नहीं है।",
@@ -77,16 +70,13 @@
     "{count} होस्ट हैं। सिर्फ़ पहले {limit} दिखाए गए हैं।"
   ],
   "Unix socket": "Unix सॉकेट",
-  "Use defaults": "डिफ़ॉल्ट रखें",
   "VNC, not SSH": "VNC, SSH नहीं",
   "Welcome to flint": "flint में आपका स्वागत है",
-  "What do you use?": "आप क्या इस्तेमाल करते हैं?",
   "Windows from the host are now off for {count} hosts. Turn them on in the settings of a host you trust.": [
     "{count} होस्ट के लिए होस्ट की विंडो अब बंद हैं। जिस होस्ट पर आप भरोसा करते हैं, उसकी सेटिंग्स में इन्हें चालू करें।",
     "{count} होस्ट के लिए होस्ट की विंडो अब बंद हैं। जिस होस्ट पर आप भरोसा करते हैं, उसकी सेटिंग्स में इन्हें चालू करें।"
   ],
   "Where should your hosts live?": "आपके होस्ट कहाँ रहें?",
-  "You can change these any time in Settings.": "आप इन्हें सेटिंग्स में कभी भी बदल सकते हैं।",
   "You can turn sync on or off later in Settings.": "आप सिंक को बाद में सेटिंग्स में चालू या बंद कर सकते हैं।",
   "address not understood": "पता समझ नहीं आया",
   "agent|import": "एजेंट",

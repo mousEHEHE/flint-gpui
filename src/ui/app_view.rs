@@ -196,6 +196,8 @@ pub struct AppView {
     pending_files_for_server: Option<Uuid>,
     /// (server id, key id): add the key to the host's authorized_keys once it is connected.
     pending_key_for_server: Option<(String, Uuid)>,
+    /// A forward to start once this host connects: the host and the forward's id.
+    pending_forward: Option<(Uuid, String)>,
     /// Sessions that connected while the vault was locked. Their startup
     /// snippet lives in the vault, so it runs once the vault is open again.
     sessions_owed_startup_snippet: Vec<WeakEntity<ServerSession>>,
@@ -290,61 +292,24 @@ impl AppView {
         cx.observe(&UpdateService::global(cx), |_, _, cx| cx.notify())
             .detach();
 
-        cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| match event {
-            SidebarEvent::OpenServer(id) => this.open_server_by_id(*id, window, cx),
-            SidebarEvent::CloseServer(id) => this.close_server_by_id(*id, window, cx),
-            SidebarEvent::DuplicateServerRequested(id) => this.duplicate_server(*id, cx),
-            SidebarEvent::ReconnectServer(id) => this.reconnect_server_by_id(*id, window, cx),
-            SidebarEvent::ShowAllHosts => {
-                this.show_all_servers(cx);
-                this.servers_view.update(cx, |view, cx| view.show_all(cx));
+        cx.subscribe_in(&sidebar, window, |this, _, event, window, cx| {
+            let stays = matches!(
+                event,
+                SidebarEvent::ShowSettingsSection(_)
+                    | SidebarEvent::SettingsRequested
+                    | SidebarEvent::CloseSettings
+                    | SidebarEvent::FeedbackRequested
+                    | SidebarEvent::LockRequested
+            );
+            if stays || !this.is_vault_page_open(cx) {
+                this.on_sidebar_event(event, window, cx);
+                return;
             }
-            SidebarEvent::ShowGroup(path) => {
-                this.show_all_servers(cx);
-                this.servers_view.update(cx, |view, cx| {
-                    view.pick_scope(HostScope::Group(path.clone()), cx)
-                });
-            }
-            SidebarEvent::ShowFiles => this.show_files(window, cx),
-            SidebarEvent::ShowGrid if this.is_grid_shown => {}
-            SidebarEvent::ShowGrid => this.toggle_grid(window, cx),
-            SidebarEvent::EditServerRequested(id) => this.show_edit_form(*id, window, cx),
-            SidebarEvent::DeleteServerRequested(id) => this.delete_hosts(vec![*id], window, cx),
-            SidebarEvent::ConnectInNewTab(id) => this.connect_in_new_tab(*id, window, cx),
-            SidebarEvent::OpenInSplit(id) => this.open_in_split(*id, window, cx),
-            SidebarEvent::ChangeLabels { host, change } => {
-                this.change_labels(&[*host], change, window, cx)
-            }
-            SidebarEvent::SettingsRequested => this.toggle_settings(window, cx),
-            SidebarEvent::CloseSettings => this.close_settings_asking(window, cx),
-            SidebarEvent::ShowSettingsSection(section) => {
-                // The account menu asks for a section while Settings is closed.
-                this.open_settings(window, cx);
-                if let Some(settings) = this.settings_view.clone() {
-                    // A clicked row took the focus; Esc works from the page.
-                    // Before the page opens: it may ask a question first.
-                    settings.focus_handle(cx).focus(window, cx);
-                    settings.update(cx, |settings, cx| {
-                        settings.show_section(*section, window, cx)
-                    });
-                }
-            }
-            SidebarEvent::TermiusImportRequested => this.show_termius_import(window, cx),
-            SidebarEvent::FeedbackRequested => this.show_feedback_dialog(window, cx),
-            SidebarEvent::LockRequested => this.lock_vault(window, cx),
-            SidebarEvent::ExportKeyRequested { host, key } => {
-                this.add_key_to_host(*host, *key, window, cx)
-            }
-            SidebarEvent::ShowTab(session_id) => {
-                if let Some(idx) = this.tab_index_for_host(session_id, cx) {
-                    this.change_active_tab(idx, cx);
-                }
-            }
-            SidebarEvent::CloseTab(session_id) => {
-                if let Some(idx) = this.tab_index_for_host(session_id, cx) {
-                    this.close_tab_asking(idx, window, cx);
-                }
-            }
+            // The hosts are listed beside the keys and snippets too.
+            let event = event.clone();
+            this.leave_settings_for(window, cx, move |this, window, cx| {
+                this.on_sidebar_event(&event, window, cx)
+            });
         })
         .detach();
 
@@ -355,6 +320,8 @@ impl AppView {
                 ServersViewEvent::OpenServer(summary) => {
                     this.open_server_by_id(summary.id, window, cx)
                 }
+                ServersViewEvent::QuickConnect(target) => this.quick_connect(target, window, cx),
+                ServersViewEvent::OpenLocalTerminal => this.open_local_terminal(window, cx),
                 ServersViewEvent::AddServerRequested => {
                     this.show_server_form(FormMode::Add, window, cx)
                 }
@@ -551,6 +518,7 @@ impl AppView {
             pending_snippet_for_server: None,
             pending_files_for_server: None,
             pending_key_for_server: None,
+            pending_forward: None,
             sessions_owed_startup_snippet: Vec::new(),
             sessions_owed_reconnect: Vec::new(),
             reconnected: HashMap::new(),
@@ -656,6 +624,7 @@ impl AppView {
         self.pending_snippet_for_server = None;
         self.pending_files_for_server = None;
         self.pending_key_for_server = None;
+        self.pending_forward = None;
         self.sessions_owed_startup_snippet.clear();
         self.sessions_owed_reconnect.clear();
         self.reconnected.clear();
@@ -770,8 +739,81 @@ impl AppView {
         cx.notify();
     }
 
+    fn on_sidebar_event(
+        &mut self,
+        event: &SidebarEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SidebarEvent::OpenServer(id) => self.open_server_by_id(*id, window, cx),
+            SidebarEvent::CloseServer(id) => self.close_server_by_id(*id, window, cx),
+            SidebarEvent::DuplicateServerRequested(id) => self.duplicate_server(*id, cx),
+            SidebarEvent::ReconnectServer(id) => self.reconnect_server_by_id(*id, window, cx),
+            SidebarEvent::ShowAllHosts => {
+                self.show_all_servers(cx);
+                self.servers_view.update(cx, |view, cx| view.show_all(cx));
+            }
+            SidebarEvent::ShowGroup(path) => {
+                self.show_all_servers(cx);
+                self.servers_view.update(cx, |view, cx| {
+                    view.pick_scope(HostScope::Group(path.clone()), cx)
+                });
+            }
+            SidebarEvent::ShowFiles => self.show_files(window, cx),
+            SidebarEvent::ShowGrid if self.is_grid_shown => {}
+            SidebarEvent::ShowGrid => self.toggle_grid(window, cx),
+            SidebarEvent::EditServerRequested(id) => self.show_edit_form(*id, window, cx),
+            SidebarEvent::DeleteServerRequested(id) => self.delete_hosts(vec![*id], window, cx),
+            SidebarEvent::ConnectInNewTab(id) => self.connect_in_new_tab(*id, window, cx),
+            SidebarEvent::OpenInSplit(id) => self.open_in_split(*id, window, cx),
+            SidebarEvent::ChangeLabels { host, change } => {
+                self.change_labels(&[*host], change, window, cx)
+            }
+            SidebarEvent::SettingsRequested => self.toggle_settings(window, cx),
+            SidebarEvent::CloseSettings => self.close_settings_asking(window, cx),
+            SidebarEvent::ShowSettingsSection(section) => {
+                // The account menu asks for a section while Settings is closed.
+                self.open_settings(window, cx);
+                if let Some(settings) = self.settings_view.clone() {
+                    // A clicked row took the focus; Esc works from the page.
+                    // Before the page opens: it may ask a question first.
+                    settings.focus_handle(cx).focus(window, cx);
+                    settings.update(cx, |settings, cx| {
+                        settings.show_section(*section, window, cx)
+                    });
+                }
+            }
+            SidebarEvent::TermiusImportRequested => self.show_termius_import(window, cx),
+            SidebarEvent::FeedbackRequested => self.show_feedback_dialog(window, cx),
+            SidebarEvent::LockRequested => self.lock_vault(window, cx),
+            SidebarEvent::ExportKeyRequested { host, key } => {
+                self.add_key_to_host(*host, *key, window, cx)
+            }
+            SidebarEvent::ShowTab(session_id) => {
+                if let Some(idx) = self.tab_index_for_host(session_id, cx) {
+                    self.change_active_tab(idx, cx);
+                }
+            }
+            SidebarEvent::CloseTab(session_id) => {
+                if let Some(idx) = self.tab_index_for_host(session_id, cx) {
+                    self.close_tab_asking(idx, window, cx);
+                }
+            }
+        }
+    }
+
+    /// One of the pages the main sidebar leads to, not the settings themselves.
+    fn is_vault_page_open(&self, cx: &App) -> bool {
+        self.settings_view
+            .as_ref()
+            .is_some_and(|settings| settings.read(cx).active_section().is_in_main_sidebar(cx))
+    }
+
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.settings_view.is_some() {
+        if self.is_vault_page_open(cx) {
+            self.open_settings_section(SettingsSection::Appearance, window, cx);
+        } else if self.settings_view.is_some() {
             self.close_settings_asking(window, cx);
         } else {
             self.open_settings(window, cx);
@@ -806,6 +848,17 @@ impl AppView {
                     this.show_update_dialog(window, cx);
                 }
                 SettingsViewEvent::ShowWhatsNew => this.show_whats_new_dialog(window, cx),
+                SettingsViewEvent::NewForward => {
+                    this.close_settings(window, cx);
+                    this.show_host_picker_for_forward(window, cx);
+                }
+                SettingsViewEvent::EditHost(id) => {
+                    this.close_settings(window, cx);
+                    this.show_edit_form(*id, window, cx);
+                }
+                SettingsViewEvent::ToggleForward { host, forward } => {
+                    this.toggle_forward_of(*host, forward, window, cx)
+                }
                 SettingsViewEvent::AddKeyToHost(key_id) => {
                     this.close_settings(window, cx);
                     this.show_host_picker_for_key(*key_id, window, cx);
@@ -821,6 +874,7 @@ impl AppView {
             },
         )
         .detach();
+        sv.update(cx, |settings, cx| settings.set_sessions(&self.tabs, cx));
         let section = sv.read(cx).active_section();
         self.sidebar.update(cx, |sidebar, cx| {
             sidebar.clear_settings_search(window, cx);
@@ -1025,7 +1079,8 @@ impl AppView {
                         }
                         // Only the left-source and key pickers emit these.
                         CommandPaletteEvent::LeftSourcePicked(_)
-                        | CommandPaletteEvent::HostPickedForKey(_) => {}
+                        | CommandPaletteEvent::HostPickedForKey(_)
+                        | CommandPaletteEvent::HostPickedForForward(_) => {}
                     }
                 },
             )
@@ -1240,6 +1295,8 @@ impl AppView {
     /// not run on some later connect to the same host.
     fn forget_pending_snippet(&mut self, server_id: Uuid, cx: &mut Context<Self>) {
         self.reconnected.remove(&server_id);
+        self.pending_forward
+            .take_if(|(pending, _)| *pending == server_id);
         self.pending_files_for_server
             .take_if(|pending| *pending == server_id);
         let server_id = server_id.to_string();
@@ -1314,6 +1371,75 @@ impl AppView {
         .detach();
         self.command_palette = Some(palette);
         cx.notify();
+    }
+
+    fn show_host_picker_for_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let connected_ids = self.open_host_ids(cx);
+        let vault_state = self.vault_state.clone();
+        let palette = cx.new(|cx| {
+            CommandPalette::new_host_picker_for_forward(vault_state, connected_ids, window, cx)
+        });
+        cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, event: &CommandPaletteEvent, window, cx| {
+                let host = match event {
+                    CommandPaletteEvent::Close => None,
+                    CommandPaletteEvent::HostPickedForForward(host) => Some(*host),
+                    // The picker lists nothing that emits the other events.
+                    _ => return,
+                };
+                this.command_palette = None;
+                this.focus_handle.focus(window, cx);
+                if let Some(host) = host {
+                    this.leave_form_for(window, cx, move |this, window, cx| {
+                        this.open_edit_form(host, window, cx);
+                        let form = this.servers_view.read(cx).form();
+                        if let Some(form) = form {
+                            form.update(cx, |form, cx| form.enter_add_forward(window, cx));
+                        }
+                    });
+                }
+                cx.notify();
+            },
+        )
+        .detach();
+        self.command_palette = Some(palette);
+        cx.notify();
+    }
+
+    /// Of a host that is not connected: opens it, and the forward starts with the connection.
+    fn toggle_forward_of(
+        &mut self,
+        host: Uuid,
+        forward: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let session = self.sessions_of(host, cx).into_iter().next();
+        if let Some(session) = &session {
+            if session.read(cx).connection.is_some() {
+                session.update(cx, |session, cx| {
+                    session.toggle_forward(forward.to_string(), cx)
+                });
+                return;
+            }
+        }
+        let forward = forward.to_string();
+        self.leave_settings_for(window, cx, move |this, window, cx| {
+            let Some(session) = this.sessions_of(host, cx).into_iter().next() else {
+                this.pending_forward = Some((host, forward.clone()));
+                this.open_server_by_id(host, window, cx);
+                return;
+            };
+            // Open but not connected: it takes the forward along when it is.
+            session.update(cx, |session, _| session.want_forward(&forward));
+            if tab_bar::session_status(session.read(cx)) == HostStatus::Disconnected {
+                this.reconnect_session(&session, window, cx);
+            } else {
+                this.open_server_by_id(host, window, cx);
+            }
+        });
     }
 
     /// Connects with the host's own sign-in (an open tab is reused) and adds the key once connected.
@@ -2162,6 +2288,9 @@ impl AppView {
         });
         self.servers_view
             .update(cx, |s, cx| s.set_connected_ids(connected_ids, cx));
+        if let Some(settings) = &self.settings_view {
+            settings.update(cx, |settings, cx| settings.set_sessions(&self.tabs, cx));
+        }
     }
 
     /// Settings edited on another device: applied, offered in a banner, or only noted.
@@ -2636,6 +2765,13 @@ impl AppView {
         let previous = self.reconnected.remove(&entry.id).unwrap_or_default();
         forwards = with_session_only(forwards, &previous.forwards);
         carry_forwards(&mut forwards, &previous.forwards);
+        // Only the open it was asked with: another host's connect drops it.
+        if let Some((host, id)) = self.pending_forward.take().filter(|(h, _)| *h == entry.id) {
+            tracing::debug!(%host, forward = %id, "starting a forward with the connection");
+            for forward in forwards.iter_mut().filter(|forward| forward.spec.id == id) {
+                forward.is_wanted = true;
+            }
+        }
         let (color, is_tmux) = (entry.color, entry.is_tmux);
         let os = entry.os.clone();
         drop(entry);
@@ -5012,9 +5148,8 @@ impl Render for AppView {
                         .when(!is_tabs_on_top, |column| {
                             column.child(self.render_sidebar_title_row(window, cx))
                         })
-                        .when(is_tabs_on_top, |column| column.pt(rems_from_px(8.)))
-                        // Settings has a search of its own here.
-                        .when(self.settings_view.is_none(), |column| {
+                        // Settings has a search of its own here, the tab bar has one too.
+                        .when(self.settings_view.is_none() && !is_tabs_on_top, |column| {
                             let trigger = window_chrome::palette_trigger(
                                 cx,
                                 Box::new(cx.listener(|this, _, window, cx| {

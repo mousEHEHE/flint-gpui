@@ -917,5 +917,14 @@
   "{work} still running.": "{work}이(가) 아직 실행 중입니다.",
   "… {count} more lines": "… {count}줄 더",
   "→ accept  ·  ↓ browse  ·  esc hide": "→ 수락  ·  ↓ 찾아보기  ·  esc 숨기기",
-  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ 실행  ·  → 유지  ·  ↑↓ 찾아보기  ·  esc 숨기기"
+  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ 실행  ·  → 유지  ·  ↑↓ 찾아보기  ·  esc 숨기기",
+  "Choose the host to forward ports of": "포트를 포워딩할 호스트를 선택하세요",
+  "Find a host or type user@host…": "호스트를 찾거나 user@host 입력…",
+  "New forward": "새 포워딩",
+  "No port forwards yet": "아직 포트 포워딩이 없습니다",
+  "Open a port of a server on this computer, or the other way round.": "서버의 포트를 이 컴퓨터에서 열거나 그 반대로 할 수 있습니다.",
+  "Tabs on the side": "탭을 옆에",
+  "Tabs on top, like Termius": "탭을 위에, Termius처럼",
+  "Pick a look. You can change it any time in Settings.": "모양을 고르세요. 설정에서 언제든지 바꿀 수 있습니다.",
+  "Port forwarding|search": "터널 socks 로컬 원격 동적"
 }

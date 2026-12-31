@@ -13,12 +13,9 @@ const DRAWN_WIDTH: f32 = 190.;
 const HEIGHT_RATIO: f32 = 0.625;
 /// Theme radii are for real controls, about this much larger than the drawn ones.
 const RADIUS_SCALE: f32 = 0.4;
-/// The size of a card on the first-run screen.
-pub const CARD_PICTURE_WIDTH: f32 = 182.;
-pub const CARD_GAP: f32 = 20.;
 /// The ring of the chosen card, then the one that shows the keyboard focus.
 const RING: f32 = 2.;
-const CARD_EDGE: f32 = RING + 2.;
+pub const CARD_EDGE: f32 = RING + 2.;
 
 /// The size of a host's row in the picture, as drawn.
 pub const HOST_ROW_WIDTH: f32 = 82.;
@@ -216,6 +213,145 @@ impl Pen<'_> {
     }
 }
 
+impl Pen<'_> {
+    /// The tabs along the top: the pinned ones, then a session's.
+    fn tab_bar(&self) -> Div {
+        let theme = self.theme;
+        let tab = |icon: Hsla, width: f32, color: Hsla| {
+            h_flex()
+                .h(self.size(10.))
+                .px(self.size(4.))
+                .gap(self.size(3.))
+                .items_center()
+                .rounded(self.radius(theme.radius_control))
+                .child(self.icon(icon))
+                .child(self.bar(width, color))
+        };
+        h_flex()
+            .flex_none()
+            .h(self.size(16.))
+            .px(self.size(6.))
+            .gap(self.size(3.))
+            .items_center()
+            .bg(theme.sidebar)
+            .border_b(self.size(theme.border_width))
+            .border_color(theme.seam)
+            .child(self.dot(4., theme.red))
+            .child(self.dot(4., theme.yellow))
+            .child(self.dot(4., theme.green).mr(self.size(3.)))
+            .child(tab(theme.accent, 14., theme.text).bg(theme.row_selected))
+            .child(tab(theme.dim, 12., theme.muted))
+            .child(tab(theme.yellow, 18., theme.muted))
+            .child(tab(theme.blue, 15., theme.muted))
+    }
+
+    fn sections(&self) -> Div {
+        let theme = self.theme;
+        let row = |width: f32, color: Hsla| {
+            h_flex()
+                .h(self.size(11.))
+                .px(self.size(4.))
+                .gap(self.size(4.))
+                .items_center()
+                .rounded(self.radius(theme.radius_row))
+                .child(self.icon(theme.dim))
+                .child(self.bar(width, color))
+        };
+        v_flex()
+            .flex_none()
+            .w(self.size(44.))
+            .px(self.size(4.))
+            .pt(self.size(5.))
+            .gap(self.size(1.))
+            .bg(theme.sidebar)
+            .border_r(self.size(theme.border_width))
+            .border_color(theme.seam)
+            .child(row(16., theme.text).bg(theme.row_selected))
+            .child(row(19., theme.muted))
+            .child(row(14., theme.muted))
+            .child(row(18., theme.muted))
+    }
+
+    fn cards(&self) -> Div {
+        let theme = self.theme;
+        let card = |icon: Hsla, name: f32, address: f32| {
+            h_flex()
+                .flex_1()
+                .h(self.size(18.))
+                .px(self.size(5.))
+                .gap(self.size(5.))
+                .items_center()
+                .rounded(self.radius(theme.radius_control))
+                .bg(theme.control)
+                .child(self.icon(icon).size(self.size(9.)))
+                .child(
+                    v_flex()
+                        .gap(self.size(2.5))
+                        .child(self.bar(name, theme.text))
+                        .child(self.bar(address, theme.dim)),
+                )
+        };
+        let line = |left: Div, right: Div| h_flex().gap(self.size(4.)).child(left).child(right);
+        let search = h_flex()
+            .h(self.size(10.))
+            .px(self.size(5.))
+            .items_center()
+            .rounded(self.radius(theme.radius_control))
+            .bg(theme.control)
+            .child(self.bar(40., theme.dim));
+        let button = h_flex()
+            .h(self.size(9.))
+            .px(self.size(5.))
+            .items_center()
+            .rounded(self.radius(theme.radius_button))
+            .bg(theme.primary)
+            .child(self.bar(16., theme.primary_text));
+        v_flex()
+            .flex_1()
+            .p(self.size(6.))
+            .gap(self.size(4.))
+            .bg(theme.list)
+            .child(search)
+            .child(h_flex().child(button))
+            .child(line(
+                card(theme.accent, 22., 14.),
+                card(theme.accent, 18., 14.),
+            ))
+            .child(line(
+                card(theme.yellow, 20., 28.),
+                card(theme.red, 16., 26.),
+            ))
+            .child(line(
+                card(theme.blue, 24., 22.),
+                card(theme.green, 19., 30.),
+            ))
+    }
+}
+
+/// The app window with its tabs on top and its hosts as cards.
+pub fn miniature_on_top(theme: &ThemePreview, width: f32) -> Div {
+    let pen = Pen {
+        theme,
+        scale: width / DRAWN_WIDTH,
+    };
+    let inner = pen.size((theme.radius_control - theme.border_width).max(0.));
+    v_flex()
+        .flex_none()
+        .w(rems_from_px(width))
+        .h(rems_from_px(width * HEIGHT_RATIO))
+        .rounded(pen.size(theme.radius_control))
+        .border(pen.size(theme.border_width))
+        .border_color(theme.border)
+        .child(pen.tab_bar().rounded_t(inner))
+        .child(
+            h_flex()
+                .flex_1()
+                .items_stretch()
+                .child(pen.sections().rounded_bl(inner))
+                .child(pen.cards().rounded_br(inner)),
+        )
+}
+
 /// How rounded a host's icon and its text bars are, as drawn.
 pub fn host_row_radii(theme: &ThemePreview) -> (f32, f32) {
     let icon = theme.radius_control * RADIUS_SCALE;
@@ -258,8 +394,15 @@ fn draw(theme: &ThemePreview, width: f32, last_row: Option<AnyElement>) -> Div {
 }
 
 /// A picture with its name under it, to pick by a click or the keyboard.
-fn card(theme: &ThemePreview, picture_width: f32, is_current: bool) -> Stateful<Div> {
-    let id = SharedString::from(format!("theme-card-{}", theme.id));
+pub fn card(
+    id: impl Into<SharedString>,
+    theme: &ThemePreview,
+    picture: Div,
+    picture_width: f32,
+    label: impl Into<SharedString>,
+    is_current: bool,
+) -> Stateful<Div> {
+    let id: SharedString = id.into();
     // The rings follow the corners of the picture, which each theme rounds its own way.
     let picture_radius = theme.radius_control * picture_width / DRAWN_WIDTH;
     let frame = div()
@@ -275,7 +418,7 @@ fn card(theme: &ThemePreview, picture_width: f32, is_current: bool) -> Stateful<
         })
         // Rounding may leave the card a pixel narrower than the picture and its rings.
         .max_w_full()
-        .child(miniature(theme, picture_width).max_w_full());
+        .child(picture.max_w_full());
     v_flex()
         .id(id.clone())
         .group(id)
@@ -305,19 +448,7 @@ fn card(theme: &ThemePreview, picture_width: f32, is_current: bool) -> Stateful<
         })
         .hover(|s| s.text_color(crate::theme::text()))
         .child(frame)
-        .child(div().max_w_full().truncate().child(theme.name.clone()))
-}
-
-/// The width a first-run grid of `columns` takes.
-pub fn grid_width(columns: f32) -> f32 {
-    columns * (CARD_PICTURE_WIDTH + CARD_GAP) - CARD_GAP
-}
-
-/// How many columns, up to `max`, fit in `width`.
-pub fn columns_that_fit(width: f32, max: f32) -> f32 {
-    ((width + CARD_GAP) / (CARD_PICTURE_WIDTH + CARD_GAP))
-        .floor()
-        .clamp(1., max)
+        .child(div().max_w_full().truncate().child(label.into()))
 }
 
 /// Theme cards in as many columns as fit, with `gap` between two pictures. The outer pictures
@@ -339,7 +470,14 @@ pub fn grid(
         .children(themes.iter().map(|theme| {
             let id = theme.id.clone();
             let on_pick = on_pick.clone();
-            card(theme, picture_width, id == current_id)
-                .on_click(move |_, window, cx| on_pick(&id, window, cx))
+            card(
+                format!("theme-card-{id}"),
+                theme,
+                miniature(theme, picture_width),
+                picture_width,
+                theme.name.clone(),
+                id == current_id,
+            )
+            .on_click(move |_, window, cx| on_pick(&id, window, cx))
         }))
 }

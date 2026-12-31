@@ -600,7 +600,7 @@ fn installed_fonts(cx: &App) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub(crate) fn ui_scale_choices(cx: &App) -> Vec<Choice> {
+fn ui_scale_choices(cx: &App) -> Vec<Choice> {
     let current = Preferences::ui_scale(cx);
     let percent = |scale: f32| format!("{}%", (scale * 100.).round());
     let steps = match current {
@@ -838,26 +838,6 @@ pub(super) fn pane_slider(pane: Pane, cx: &mut Context<SettingsView>) -> Entity<
     })
     .detach();
     state
-}
-
-/// 0 is "Off": an opaque window with solid panes.
-pub(crate) fn render_translucency(cx: &App) -> gpui::Div {
-    let current = Preferences::translucency(cx);
-    controls::segmented(
-        "translucency",
-        with_current([0u8, 25, 50, 75, 100], current)
-            .into_iter()
-            .map(|amount| {
-                let label = match amount {
-                    0 => tr("Off").to_string(),
-                    n => n.to_string(),
-                };
-                (amount, label.into())
-            })
-            .collect(),
-        Some(current),
-        crate::theme::set_translucency,
-    )
 }
 
 /// The steps plus a hand-edited value between them, so it shows as picked.

@@ -1037,5 +1037,14 @@
     "… {count} lignes de plus"
   ],
   "→ accept  ·  ↓ browse  ·  esc hide": "→ accepter  ·  ↓ parcourir  ·  esc masquer",
-  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ exécuter  ·  → garder  ·  ↑↓ parcourir  ·  esc masquer"
+  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ exécuter  ·  → garder  ·  ↑↓ parcourir  ·  esc masquer",
+  "Choose the host to forward ports of": "Choisissez l'hôte dont rediriger les ports",
+  "Find a host or type user@host…": "Trouvez un hôte ou tapez user@host…",
+  "New forward": "Nouvelle redirection",
+  "No port forwards yet": "Aucune redirection de port pour l'instant",
+  "Open a port of a server on this computer, or the other way round.": "Ouvrez un port d'un serveur sur cet ordinateur, ou l'inverse.",
+  "Tabs on the side": "Onglets sur le côté",
+  "Tabs on top, like Termius": "Onglets en haut, comme dans Termius",
+  "Pick a look. You can change it any time in Settings.": "Choisissez une apparence. Vous pourrez la changer à tout moment dans les Réglages.",
+  "Port forwarding|search": "tunnel socks local distant dynamique"
 }

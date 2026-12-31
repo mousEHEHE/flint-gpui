@@ -28,6 +28,7 @@ use super::agents_pane::AgentsPane;
 use super::appearance::{pane_slider, transparency_slider, PANES};
 pub(crate) use super::common::back_button;
 use super::common::column_page;
+use super::forwards::OpenSession;
 use super::highlight_words::HighlightRow;
 use super::keys::PemSource;
 use super::proxy::ProxyEditorMode;
@@ -96,6 +97,14 @@ pub enum SettingsViewEvent {
     /// Show the dialog of the newer build.
     ViewUpdate,
     ShowWhatsNew,
+    /// Pick a host, then its form.
+    NewForward,
+    EditHost(Uuid),
+    /// Start or stop one of the host's forwards; `forward` is its id.
+    ToggleForward {
+        host: Uuid,
+        forward: String,
+    },
 }
 
 #[derive(Clone, Copy)]
@@ -110,6 +119,7 @@ pub(super) enum SettingsMode {
     Shortcuts,
     KeysList,
     AddKey,
+    Forwards,
     SnippetsList,
     ProxyList,
     ProxyEditor,
@@ -190,6 +200,7 @@ pub struct SettingsView {
     pub(super) settings_file_note: Option<Result<String, String>>,
     /// How the last theme import, copy or share ended.
     pub(super) theme_file_note: Option<Result<String, String>>,
+    pub(super) open_sessions: Vec<OpenSession>,
 }
 
 impl EventEmitter<SettingsViewEvent> for SettingsView {}
@@ -365,6 +376,7 @@ impl SettingsView {
             is_every_theme_shown: false,
             settings_file_note: None,
             theme_file_note: None,
+            open_sessions: Vec::new(),
         }
     }
 
@@ -493,6 +505,7 @@ impl SettingsView {
             SettingsSection::Terminal => SettingsMode::Terminal,
             SettingsSection::Shortcuts => SettingsMode::Shortcuts,
             SettingsSection::Keys => SettingsMode::KeysList,
+            SettingsSection::Forwards => SettingsMode::Forwards,
             SettingsSection::Snippets => SettingsMode::SnippetsList,
             SettingsSection::Network => SettingsMode::ProxyList,
             SettingsSection::Agents => SettingsMode::Agents,
@@ -640,6 +653,7 @@ impl Render for SettingsView {
             SettingsMode::Shortcuts => self.shortcuts_pane.clone().into_any_element(),
             SettingsMode::KeysList => self.render_keys_list(window, cx),
             SettingsMode::AddKey => self.render_add_key(cx).into_any_element(),
+            SettingsMode::Forwards => self.render_forwards(cx),
             SettingsMode::SnippetsList => self.render_snippets_list(window, cx),
         };
 

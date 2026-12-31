@@ -47,7 +47,8 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Powerline and Nerd Font icons in prompts and status bars (starship, Zellij, tmux) show without installing a font.
 - Two-panel file manager, local and remote, or two servers. Drag and drop works.
 - SFTP tab with as many panes as you need, each with this computer or any server. Copy between any two of them.
-- Termius-like layout, with tabs along the top and hosts as cards. Off by default, in Settings, Appearance.
+- Termius-like layout, with tabs along the top, hosts as cards and one field to search or connect. Pick it at the first start or in Settings, Appearance.
+- Port forwards of all hosts on one page. Start and stop them from there.
 - Pause and resume an upload or download, also after a lost connection or a restart of the app.
 - Files as root over `sudo`, when the host has `sftp-server`.
 - The file manager also works on servers without SFTP, such as OpenWrt routers, through their shell.
@@ -57,7 +58,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Snippets.
 - Import from `~/.ssh/config`, with jump hosts, port forwards and remote commands, and from PuTTY on Windows with its `.ppk` keys. Also from files of MobaXterm, Xshell and SecureCRT, and from CSV. The passwords in these are not read. A `.ppk` key can also be added in Settings.
 - Claude Code and other AI agents can run commands and read and write files on the hosts you choose (`flint mcp`). Off by default, asks before each call or allows a host, and never gives them a password or key.
-- On first start you choose what you use, and the rest is hidden. You can change it in Settings.
+- Features you do not use can be hidden, in Settings, Sidebar & panels.
 - Interface in ten languages: English, Russian, German, Spanish, French, Portuguese (Brazil), Hindi, Chinese (simplified), Japanese and Korean.
 - Everything is kept in a vault with master password and a 24-word recovery phrase.
 - The vault can lock by itself after 5, 15 or 60 minutes without keys or mouse, and when the computer sleeps. Both are off until you turn them on in settings.

@@ -917,5 +917,14 @@
   "{work} still running.": "{work}がまだ実行中です。",
   "… {count} more lines": "… 他{count}行",
   "→ accept  ·  ↓ browse  ·  esc hide": "→ 確定  ·  ↓ 一覧  ·  esc 非表示",
-  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ 実行  ·  → 残す  ·  ↑↓ 一覧  ·  esc 非表示"
+  "⏎ run  ·  → keep  ·  ↑↓ browse  ·  esc hide": "⏎ 実行  ·  → 残す  ·  ↑↓ 一覧  ·  esc 非表示",
+  "Choose the host to forward ports of": "ポートを転送するホストを選択",
+  "Find a host or type user@host…": "ホストを検索、または user@host を入力…",
+  "New forward": "新規ポート転送",
+  "No port forwards yet": "ポート転送はまだありません",
+  "Open a port of a server on this computer, or the other way round.": "サーバーのポートをこのコンピューターで開いたり、その逆もできます。",
+  "Tabs on the side": "タブを横に表示",
+  "Tabs on top, like Termius": "タブを上に表示（Termius風）",
+  "Pick a look. You can change it any time in Settings.": "外観を選んでください。「設定」でいつでも変更できます。",
+  "Port forwarding|search": "トンネル socks ローカル リモート 動的"
 }
