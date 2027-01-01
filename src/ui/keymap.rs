@@ -90,14 +90,19 @@ pub struct Command {
 
 impl Command {
     /// The first default chord, the one labels show.
-    pub fn default_chord(&self, is_mac: bool) -> Option<&'static str> {
-        self.default_chords(is_mac).next()
+    fn default_chord(&self, defaults: Defaults) -> Option<&'static str> {
+        self.default_chords(defaults).next()
     }
 
-    /// A default may list a second chord after a space; both run the command
+    /// A default may list more chords after a space; all run the command
     /// until the user sets their own.
-    fn default_chords(&self, is_mac: bool) -> impl Iterator<Item = &'static str> {
-        let chords = if is_mac { self.mac } else { self.other };
+    fn default_chords(&self, defaults: Defaults) -> impl Iterator<Item = &'static str> {
+        let (_, mac, other) = TERMIUS_CHORDS
+            .iter()
+            .find(|(id, ..)| defaults.is_termius && *id == self.id)
+            .copied()
+            .unwrap_or((self.id, self.mac, self.other));
+        let chords = if defaults.is_mac { mac } else { other };
         chords.split_whitespace()
     }
 }
@@ -306,6 +311,45 @@ const REBINDABLE: KeyBindingMetaIndex = KeyBindingMetaIndex(0);
 
 const IS_MAC: bool = cfg!(target_os = "macos");
 
+/// The chords of the Termius-like layout, where Termius has another key for
+/// the same thing. New host and Clear screen make room for them.
+#[rustfmt::skip]
+const TERMIUS_CHORDS: &[(&str, &str, &str)] = &[
+    ("app.command_palette", "cmd-k cmd-t cmd-p", "ctrl-shift-k ctrl-shift-t ctrl-shift-p"),
+    ("app.new_host", "cmd-alt-n", "ctrl-alt-shift-n"),
+    ("tabs.server_panel", "cmd-. cmd-i", "ctrl-shift-i"),
+    ("terminal.clear", "cmd-shift-k", "ctrl-alt-shift-k"),
+];
+
+/// Which default chords are in force.
+#[derive(Clone, Copy, PartialEq)]
+struct Defaults {
+    is_mac: bool,
+    is_termius: bool,
+}
+
+fn defaults(cx: &App) -> Defaults {
+    Defaults {
+        is_mac: IS_MAC,
+        is_termius: cx
+            .try_global::<Preferences>()
+            .is_some_and(Preferences::is_termius_layout),
+    }
+}
+
+/// Bind the commands, and again when the layout brings other default chords.
+pub fn init(cx: &mut App) {
+    apply(cx);
+    let mut bound = defaults(cx);
+    cx.observe_global::<Preferences>(move |cx| {
+        let wanted = defaults(cx);
+        if std::mem::replace(&mut bound, wanted) != wanted {
+            apply(cx);
+        }
+    })
+    .detach();
+}
+
 static NO_OVERRIDES: Overrides = BTreeMap::new();
 
 pub fn command(id: &str) -> Option<&'static Command> {
@@ -322,12 +366,12 @@ pub fn is_valid_chord(chord: &str) -> bool {
     !chord.is_empty() && !chord.contains(char::is_whitespace) && Keystroke::parse(chord).is_ok()
 }
 
-pub fn effective_chord<'a>(
+fn effective_chord<'a>(
     command: &'a Command,
     overrides: &'a Overrides,
-    is_mac: bool,
+    defaults: Defaults,
 ) -> Option<&'a str> {
-    effective_chords(command, overrides, is_mac)
+    effective_chords(command, overrides, defaults)
         .into_iter()
         .next()
 }
@@ -336,11 +380,11 @@ pub fn effective_chord<'a>(
 fn effective_chords<'a>(
     command: &'a Command,
     overrides: &'a Overrides,
-    is_mac: bool,
+    defaults: Defaults,
 ) -> Vec<&'a str> {
     let chords: Vec<&str> = match overrides.get(command.id) {
         Some(custom) => custom.as_deref().into_iter().collect(),
-        None => command.default_chords(is_mac).collect(),
+        None => command.default_chords(defaults).collect(),
     };
     chords
         .into_iter()
@@ -349,7 +393,7 @@ fn effective_chords<'a>(
 }
 
 pub fn effective_keystroke(id: &str, cx: &App) -> Option<Keystroke> {
-    let chord = effective_chord(command(id)?, overrides(cx), IS_MAC)?;
+    let chord = effective_chord(command(id)?, overrides(cx), defaults(cx))?;
     Keystroke::parse(chord).ok()
 }
 
@@ -363,21 +407,21 @@ pub fn apply(cx: &mut App) {
         .filter(|binding| binding.meta() != Some(REBINDABLE))
         .cloned()
         .collect();
-    let ours = bindings(overrides(cx), IS_MAC);
+    let ours = bindings(overrides(cx), defaults(cx));
     cx.clear_key_bindings();
     cx.bind_keys(kept);
     cx.bind_keys(ours);
     crate::ui::app_menu::set(cx);
 }
 
-fn bindings(overrides: &Overrides, is_mac: bool) -> Vec<KeyBinding> {
+fn bindings(overrides: &Overrides, defaults: Defaults) -> Vec<KeyBinding> {
     let mut bindings = Vec::new();
     for command in COMMANDS {
         let Run::Action(bind) = command.run else {
             continue;
         };
         // Also the spellings of the same keys on the Russian layout.
-        for chord in effective_chords(command, overrides, is_mac) {
+        for chord in effective_chords(command, overrides, defaults) {
             for variant in chord_variants(chord) {
                 bindings.push(bind(&variant, command.context).with_meta(REBINDABLE));
             }
@@ -392,8 +436,9 @@ pub fn set_chord(id: &str, chord: Option<String>, cx: &mut App) {
     let Some(command) = command(id) else {
         return;
     };
+    let defaults = defaults(cx);
     Preferences::update(cx, |prefs| {
-        set_override(&mut prefs.shortcuts, command, chord, IS_MAC)
+        set_override(&mut prefs.shortcuts, command, chord, defaults)
     });
     apply(cx);
 }
@@ -403,11 +448,12 @@ pub fn replace_chord(id: &str, others: &[&Command], chord: String, cx: &mut App)
     let Some(command) = command(id) else {
         return;
     };
+    let defaults = defaults(cx);
     Preferences::update(cx, |prefs| {
         for other in others {
-            take_chord(&mut prefs.shortcuts, other, &chord, IS_MAC);
+            take_chord(&mut prefs.shortcuts, other, &chord, defaults);
         }
-        set_override(&mut prefs.shortcuts, command, Some(chord), IS_MAC);
+        set_override(&mut prefs.shortcuts, command, Some(chord), defaults);
     });
     apply(cx);
 }
@@ -431,19 +477,24 @@ pub fn has_customized(cx: &App) -> bool {
 }
 
 /// Take `chord` away from `command`, keeping its other default chord if it has one.
-fn take_chord(overrides: &mut Overrides, command: &Command, chord: &str, is_mac: bool) {
+fn take_chord(overrides: &mut Overrides, command: &Command, chord: &str, defaults: Defaults) {
     let Ok(taken) = Keystroke::parse(chord) else {
         return;
     };
-    let kept = effective_chords(command, overrides, is_mac)
+    let kept = effective_chords(command, overrides, defaults)
         .into_iter()
         .find(|theirs| Keystroke::parse(theirs).is_ok_and(|k| !same_keys(&k, &taken)))
         .map(String::from);
     overrides.insert(command.id.to_string(), kept);
 }
 
-fn set_override(overrides: &mut Overrides, command: &Command, chord: Option<String>, is_mac: bool) {
-    if chord.as_deref() == command.default_chord(is_mac) {
+fn set_override(
+    overrides: &mut Overrides,
+    command: &Command,
+    chord: Option<String>,
+    defaults: Defaults,
+) {
+    if chord.as_deref() == command.default_chord(defaults) {
         overrides.remove(command.id);
     } else {
         overrides.insert(command.id.to_string(), chord);
@@ -565,13 +616,13 @@ fn key_label(key: &str, is_mac: bool) -> String {
 
 /// The file pane command bound to this key press, if any.
 pub fn pane_command(keystroke: &Keystroke, cx: &App) -> Option<PaneCommand> {
-    pane_command_in(keystroke, overrides(cx), IS_MAC)
+    pane_command_in(keystroke, overrides(cx), defaults(cx))
 }
 
 fn pane_command_in(
     keystroke: &Keystroke,
     overrides: &Overrides,
-    is_mac: bool,
+    defaults: Defaults,
 ) -> Option<PaneCommand> {
     let mut typed = keystroke.clone();
     typed.key = typed.key.to_ascii_lowercase();
@@ -579,7 +630,7 @@ fn pane_command_in(
         let Run::Pane(pane_command) = command.run else {
             return None;
         };
-        effective_chords(command, overrides, is_mac)
+        effective_chords(command, overrides, defaults)
             .into_iter()
             .flat_map(chord_variants)
             .filter_map(|variant| Keystroke::parse(&variant).ok())
@@ -603,7 +654,7 @@ pub fn conflict(id: &str, chord: &str, cx: &App) -> Option<Clash> {
     if is_built_in(command, &wanted, keymap.borrow().bindings()) {
         return Some(Clash::BuiltIn);
     }
-    let others = conflicts_in(command, chord, overrides(cx), IS_MAC);
+    let others = conflicts_in(command, chord, overrides(cx), defaults(cx));
     (!others.is_empty()).then_some(Clash::Commands(others))
 }
 
@@ -629,7 +680,7 @@ fn conflicts_in(
     command: &Command,
     chord: &str,
     overrides: &Overrides,
-    is_mac: bool,
+    defaults: Defaults,
 ) -> Vec<&'static Command> {
     let Ok(wanted) = Keystroke::parse(chord) else {
         return Vec::new();
@@ -639,7 +690,7 @@ fn conflicts_in(
         .filter(|other| {
             other.id != command.id
                 && contexts_overlap(command.context, other.context)
-                && effective_chords(other, overrides, is_mac)
+                && effective_chords(other, overrides, defaults)
                     .into_iter()
                     .filter_map(|chord| Keystroke::parse(chord).ok())
                     .any(|theirs| same_keys(&theirs, &wanted))
@@ -660,7 +711,7 @@ pub fn steals_from_terminal(id: &str, cx: &App) -> bool {
     let Some(command) = command(id) else {
         return false;
     };
-    effective_chord(command, overrides(cx), IS_MAC)
+    effective_chord(command, overrides(cx), defaults(cx))
         .and_then(|chord| Keystroke::parse(chord).ok())
         .is_some_and(|keystroke| takes_terminal_key(command, &keystroke))
 }
@@ -730,6 +781,24 @@ fn is_function_key(key: &str) -> bool {
 mod tests {
     use super::*;
 
+    const MAC: Defaults = Defaults {
+        is_mac: true,
+        is_termius: false,
+    };
+    const OTHER: Defaults = Defaults {
+        is_mac: false,
+        ..MAC
+    };
+    const TERMIUS_MAC: Defaults = Defaults {
+        is_termius: true,
+        ..MAC
+    };
+    const TERMIUS_OTHER: Defaults = Defaults {
+        is_termius: true,
+        ..OTHER
+    };
+    const EVERY_DEFAULTS: [Defaults; 4] = [MAC, OTHER, TERMIUS_MAC, TERMIUS_OTHER];
+
     fn parse(chord: &str) -> Keystroke {
         Keystroke::parse(chord).unwrap()
     }
@@ -796,17 +865,17 @@ mod tests {
     fn overrides_win_over_defaults_and_can_unbind() {
         let lock = command("app.lock").unwrap();
         let none = Overrides::new();
-        assert_eq!(effective_chord(lock, &none, true), Some("cmd-l"));
-        assert_eq!(effective_chord(lock, &none, false), Some("ctrl-shift-l"));
+        assert_eq!(effective_chord(lock, &none, MAC), Some("cmd-l"));
+        assert_eq!(effective_chord(lock, &none, OTHER), Some("ctrl-shift-l"));
 
         let custom = overrides(&[("app.lock", Some("cmd-shift-l"))]);
-        assert_eq!(effective_chord(lock, &custom, true), Some("cmd-shift-l"));
+        assert_eq!(effective_chord(lock, &custom, MAC), Some("cmd-shift-l"));
 
         let unbound = overrides(&[("app.lock", None)]);
-        assert_eq!(effective_chord(lock, &unbound, true), None);
+        assert_eq!(effective_chord(lock, &unbound, MAC), None);
         // Quit has no default off macOS.
         assert_eq!(
-            effective_chord(command("app.quit").unwrap(), &none, false),
+            effective_chord(command("app.quit").unwrap(), &none, OTHER),
             None
         );
     }
@@ -815,16 +884,16 @@ mod tests {
     fn setting_the_default_drops_the_override() {
         let lock = command("app.lock").unwrap();
         let mut stored = Overrides::new();
-        set_override(&mut stored, lock, Some("cmd-shift-l".into()), true);
+        set_override(&mut stored, lock, Some("cmd-shift-l".into()), MAC);
         assert_eq!(stored.get("app.lock"), Some(&Some("cmd-shift-l".into())));
-        set_override(&mut stored, lock, Some("cmd-l".into()), true);
+        set_override(&mut stored, lock, Some("cmd-l".into()), MAC);
         assert!(stored.is_empty());
-        set_override(&mut stored, lock, None, true);
+        set_override(&mut stored, lock, None, MAC);
         assert_eq!(stored.get("app.lock"), Some(&None));
     }
 
     fn conflict_ids(command: &Command, chord: &str, overrides: &Overrides) -> Vec<&'static str> {
-        conflicts_in(command, chord, overrides, true)
+        conflicts_in(command, chord, overrides, MAC)
             .iter()
             .map(|c| c.id)
             .collect()
@@ -876,10 +945,10 @@ mod tests {
 
     #[test]
     fn defaults_do_not_conflict() {
-        for is_mac in [true, false] {
+        for defaults in EVERY_DEFAULTS {
             for command in COMMANDS {
-                for chord in command.default_chords(is_mac) {
-                    let others = conflicts_in(command, chord, &Overrides::new(), is_mac);
+                for chord in command.default_chords(defaults) {
+                    let others = conflicts_in(command, chord, &Overrides::new(), defaults);
                     let ids: Vec<_> = others.iter().map(|c| c.id).collect();
                     assert!(ids.is_empty(), "{} and {ids:?} share {chord}", command.id);
                 }
@@ -888,12 +957,28 @@ mod tests {
     }
 
     #[test]
+    fn the_termius_layout_has_its_keys_until_the_user_sets_others() {
+        for (id, ..) in TERMIUS_CHORDS {
+            assert!(command(id).is_some(), "{id}");
+        }
+        let palette = command("app.command_palette").unwrap();
+        let none = Overrides::new();
+        assert_eq!(effective_chord(palette, &none, MAC), Some("cmd-p"));
+        assert_eq!(
+            effective_chords(palette, &none, TERMIUS_MAC),
+            ["cmd-k", "cmd-t", "cmd-p"]
+        );
+        let custom = overrides(&[("app.command_palette", Some("f9"))]);
+        assert_eq!(effective_chords(palette, &custom, TERMIUS_MAC), ["f9"]);
+    }
+
+    #[test]
     fn every_default_binds() {
         let ids: std::collections::HashSet<_> = COMMANDS.iter().map(|c| c.id).collect();
         assert_eq!(ids.len(), COMMANDS.len(), "ids must be unique");
-        for is_mac in [true, false] {
+        for defaults in EVERY_DEFAULTS {
             for command in COMMANDS {
-                for chord in command.default_chords(is_mac) {
+                for chord in command.default_chords(defaults) {
                     assert!(is_valid_chord(chord), "{chord}");
                     // gpui never reports Shift with a symbol key, so this would not fire.
                     let keystroke = parse(chord);
@@ -907,7 +992,7 @@ mod tests {
                 }
             }
             // `KeyBinding::new` panics on a chord it cannot parse.
-            assert!(!bindings(&Overrides::new(), is_mac).is_empty());
+            assert!(!bindings(&Overrides::new(), defaults).is_empty());
         }
     }
 
@@ -959,74 +1044,77 @@ mod tests {
     #[test]
     fn file_pane_keys_follow_the_bindings() {
         let none = Overrides::new();
-        let is_mac = IS_MAC;
-        let secondary = if is_mac { "cmd" } else { "ctrl" };
+        let defaults = if IS_MAC { MAC } else { OTHER };
+        let secondary = if IS_MAC { "cmd" } else { "ctrl" };
         let refresh = parse(&format!("{secondary}-r"));
         assert_eq!(
-            pane_command_in(&refresh, &none, is_mac),
+            pane_command_in(&refresh, &none, defaults),
             Some(PaneCommand::Refresh)
         );
         let russian = parse(&format!("{secondary}-к"));
         assert_eq!(
-            pane_command_in(&russian, &none, is_mac),
+            pane_command_in(&russian, &none, defaults),
             Some(PaneCommand::Refresh)
         );
         // Shift+. arrives as ">" with Shift off.
         let hidden = parse(&format!("{secondary}->"));
         assert_eq!(
-            pane_command_in(&hidden, &none, is_mac),
+            pane_command_in(&hidden, &none, defaults),
             Some(PaneCommand::ToggleHidden)
         );
         assert_eq!(
-            pane_command_in(&parse("f2"), &none, is_mac),
+            pane_command_in(&parse("f2"), &none, defaults),
             Some(PaneCommand::Rename)
         );
 
         let moved = overrides(&[("files.refresh", Some("f9")), ("files.rename", None)]);
-        assert_eq!(pane_command_in(&refresh, &moved, is_mac), None);
+        assert_eq!(pane_command_in(&refresh, &moved, defaults), None);
         assert_eq!(
-            pane_command_in(&parse("f9"), &moved, is_mac),
+            pane_command_in(&parse("f9"), &moved, defaults),
             Some(PaneCommand::Refresh)
         );
-        assert_eq!(pane_command_in(&parse("f2"), &moved, is_mac), None);
+        assert_eq!(pane_command_in(&parse("f2"), &moved, defaults), None);
     }
 
     #[test]
     fn delete_and_transfer_keep_both_default_chords() {
         let none = Overrides::new();
-        for is_mac in [true, false] {
-            let secondary = if is_mac { "cmd" } else { "ctrl" };
+        for defaults in [MAC, OTHER] {
+            let secondary = if defaults.is_mac { "cmd" } else { "ctrl" };
             for (chord, wanted) in [
                 ("delete".to_string(), PaneCommand::Delete),
                 (format!("{secondary}-backspace"), PaneCommand::Delete),
                 ("f5".to_string(), PaneCommand::Transfer),
                 (format!("{secondary}-enter"), PaneCommand::Transfer),
             ] {
-                assert_eq!(pane_command_in(&parse(&chord), &none, is_mac), Some(wanted));
+                assert_eq!(
+                    pane_command_in(&parse(&chord), &none, defaults),
+                    Some(wanted)
+                );
             }
         }
         // A chord of the user's own replaces both.
         let moved = overrides(&[("files.delete", Some("f8"))]);
-        assert_eq!(pane_command_in(&parse("delete"), &moved, true), None);
+        assert_eq!(pane_command_in(&parse("delete"), &moved, MAC), None);
         // Taking one chord away keeps the other.
         let mut stored = Overrides::new();
         let transfer = command("files.transfer").unwrap();
-        take_chord(&mut stored, transfer, "f5", true);
+        take_chord(&mut stored, transfer, "f5", MAC);
         assert_eq!(
             stored.get("files.transfer"),
             Some(&Some("cmd-enter".into()))
         );
-        assert_eq!(pane_command_in(&parse("f5"), &stored, true), None);
+        assert_eq!(pane_command_in(&parse("f5"), &stored, MAC), None);
         assert_eq!(
-            pane_command_in(&parse("cmd-enter"), &stored, true),
+            pane_command_in(&parse("cmd-enter"), &stored, MAC),
             Some(PaneCommand::Transfer)
         );
         // A command with one chord loses its shortcut.
         let refresh = command("files.refresh").unwrap();
-        take_chord(&mut stored, refresh, "cmd-r", true);
+        take_chord(&mut stored, refresh, "cmd-r", MAC);
         assert_eq!(stored.get("files.refresh"), Some(&None));
         // Labels show the first one.
         let delete = command("files.delete").unwrap();
-        assert_eq!(effective_chord(delete, &none, true), Some("cmd-backspace"));
+        assert_eq!(effective_chord(delete, &none, MAC), Some("cmd-backspace"));
     }
 }

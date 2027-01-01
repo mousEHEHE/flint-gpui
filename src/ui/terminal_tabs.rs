@@ -749,7 +749,10 @@ impl ServerSession {
             .size_full()
             .overflow_hidden()
             .bg(TerminalColors::current(cx).pane)
-            .child(self.render_terminal_strip(cx))
+            .children(
+                self.has_terminal_strip(cx)
+                    .then(|| self.render_terminal_strip(cx)),
+            )
             .child(
                 div()
                     .flex_1()
@@ -757,6 +760,11 @@ impl ServerSession {
                     .child(self.render_terminal_area(active, cx)),
             )
             .into_any_element()
+    }
+
+    /// Under tabs along the top one shell needs no strip of its own.
+    fn has_terminal_strip(&self, cx: &App) -> bool {
+        self.terminals.len() > 1 || !Preferences::is_tabs_on_top(cx)
     }
 
     /// Show the shell just added at the end: next to the pane with the keys when a split
@@ -1368,7 +1376,7 @@ impl ServerSession {
             .gap(rems_from_px(10.))
             .items_center()
             .child(identity)
-            .children(self.render_forward_chip(cx))
+            .children(self.render_forward_chip(false, cx))
             .children(task_pills.map(|pills| {
                 div()
                     .flex_shrink(1.)
@@ -1393,6 +1401,29 @@ impl ServerSession {
                     .children((!self.is_sftp_hidden).then(|| self.render_layout_switch(cx)))
                     .child(self.render_server_panel_toggle(cx)),
             )
+            .into_any_element()
+    }
+
+    /// What the title row has on its right, for the tab bar: with the tabs
+    /// along the top a session has no title row.
+    pub(crate) fn render_tab_bar_controls(&self, cx: &Context<Self>) -> AnyElement {
+        let task_pills = self
+            .is_sftp_hidden
+            .then(|| self.render_task_pills(cx))
+            .flatten();
+        let forwards = (!self.forwards.is_empty())
+            .then(|| self.render_forward_chip(true, cx))
+            .flatten();
+        h_flex()
+            .flex_none()
+            .gap(rems_from_px(4.))
+            .items_center()
+            .children(task_pills)
+            .children(forwards)
+            .child(self.render_sftp_toggle(true, cx))
+            .children((!self.is_sftp_hidden).then(|| self.render_second_pane_toggle(true, cx)))
+            .children((!self.is_sftp_hidden).then(|| self.render_layout_switch(cx)))
+            .child(self.render_server_panel_toggle(cx))
             .into_any_element()
     }
 

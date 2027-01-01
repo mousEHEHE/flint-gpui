@@ -12,7 +12,9 @@ use gpui::prelude::*;
 use gpui::{div, AnyElement, Context, Hsla, SharedString};
 use gpui_component::{
     button::{Button, ButtonVariants as _},
-    h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _,
+    h_flex,
+    tooltip::Tooltip,
+    v_flex, ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _,
 };
 
 use crate::connection::{is_loopback_bind, ForwardKind, ForwardSpec};
@@ -139,7 +141,8 @@ impl ServerSession {
         Some(spec)
     }
 
-    pub fn render_forward_chip(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// `is_icon`: an icon in place of the word, for the tab bar.
+    pub fn render_forward_chip(&self, is_icon: bool, cx: &Context<Self>) -> Option<AnyElement> {
         // Without forwards it still shows on a live session, so they can be found.
         if self.forwards.is_empty() && !self.is_connected() {
             return None;
@@ -162,7 +165,16 @@ impl ServerSession {
             header_button("forward-chip")
                 .gap(rems_from_px(4.))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_forwards(cx)))
-                .child(tr("Forwards"))
+                .map(|chip| match is_icon {
+                    true => chip
+                        .child(
+                            Icon::empty()
+                                .path("icons/route.svg")
+                                .size(rems_from_px(14.)),
+                        )
+                        .tooltip(|window, cx| Tooltip::new(tr("Forwards")).build(window, cx)),
+                    false => chip.child(tr("Forwards")),
+                })
                 .children(count)
                 .into_any_element(),
         )

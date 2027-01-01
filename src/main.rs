@@ -110,7 +110,7 @@ fn main() {
             i18n::set(prefs.language);
             let theme_preference = prefs.theme;
             cx.set_global(prefs);
-            crate::ui::keymap::apply(cx);
+            crate::ui::keymap::init(cx);
             theme::init(cx);
             theme::apply_preference(theme_preference, None, cx);
             crate::ui::import_view::probe_termius(cx);

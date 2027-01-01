@@ -47,7 +47,7 @@ For Linux and Intel Mac you need to build it yourself for now.
 - Powerline and Nerd Font icons in prompts and status bars (starship, Zellij, tmux) show without installing a font.
 - Two-panel file manager, local and remote, or two servers. Drag and drop works.
 - SFTP tab with as many panes as you need, each with this computer or any server. Copy between any two of them.
-- Termius-like layout, with tabs along the top, hosts as cards and one field to search or connect. Pick it at the first start or in Settings, Appearance.
+- Termius-like layout, with tabs along the top, hosts as cards and one field to search or connect. Pick it at the first start or in Settings, Appearance. The terminal starts right under the tabs, all terminals side by side are a Workspace tab, and Cmd+K or Cmd+T opens the search (Ctrl+Shift+K or Ctrl+Shift+T on Windows and Linux).
 - Port forwards of all hosts on one page. Start and stop them from there.
 - Pause and resume an upload or download, also after a lost connection or a restart of the app.
 - Files as root over `sudo`, when the host has `sftp-server`.

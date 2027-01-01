@@ -235,6 +235,9 @@ pub struct AppView {
     /// active tile.
     grid: Entity<TerminalGrid>,
     is_grid_shown: bool,
+    /// With the tabs along the top the grid is a tab, from its first opening
+    /// until it is closed.
+    has_grid_tab: bool,
     files_view: Entity<FilesView>,
     /// The SFTP tab is in front. `active_tab` is then past the last tab.
     is_files_shown: bool,
@@ -541,6 +544,7 @@ impl AppView {
             active_tab: 0,
             grid,
             is_grid_shown: false,
+            has_grid_tab: false,
             files_view,
             is_files_shown: false,
             tab_scroll: ScrollHandle::new(),
@@ -4816,22 +4820,36 @@ impl AppView {
         if self.is_overlay_open(window, cx) {
             return;
         }
-        let order = self.tab_order(cx);
-        let Some(next) = next_tab_index(position_in(&order, self.active_tab), order.len()) else {
-            return;
-        };
-        self.set_active_tab(order[next], window, cx);
+        self.step_tab(next_tab_index, window, cx);
     }
 
     fn shortcut_prev_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.is_overlay_open(window, cx) {
             return;
         }
+        self.step_tab(prev_tab_index, window, cx);
+    }
+
+    /// The grid's tab stands after the sessions.
+    fn step_tab(
+        &mut self,
+        step: fn(usize, usize) -> Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let order = self.tab_order(cx);
-        let Some(prev) = prev_tab_index(position_in(&order, self.active_tab), order.len()) else {
-            return;
+        let has_grid = self.is_grid_tab_shown(cx);
+        let count = order.len() + usize::from(has_grid);
+        let current = match has_grid {
+            true if self.is_grid_shown => order.len(),
+            true if self.session_on_screen().is_none() => count,
+            _ => position_in(&order, self.active_tab),
         };
-        self.set_active_tab(order[prev], window, cx);
+        match step(current, count).map(|ix| order.get(ix)) {
+            Some(Some(&tab)) => self.set_active_tab(tab, window, cx),
+            Some(None) if !self.is_grid_shown => self.toggle_grid(window, cx),
+            _ => {}
+        }
     }
 
     fn shortcut_activate_tab(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -5032,10 +5050,20 @@ impl AppView {
         }
         let front = self.tabs.get(self.active_tab).cloned();
         self.is_grid_shown = true;
+        self.has_grid_tab = true;
         self.grid
             .update(cx, |grid, cx| grid.show(front.as_ref(), cx));
         self.follow_grid(cx);
         self.focus_front_tab(window, cx);
+    }
+
+    /// Its terminals stay open, each in the tab of its host.
+    fn close_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.has_grid_tab = false;
+        if self.is_grid_shown {
+            self.toggle_grid(window, cx);
+        }
+        cx.notify();
     }
 
     /// `None` also while that tile waits for its session.
@@ -5050,6 +5078,7 @@ impl AppView {
     /// The tab of the grid's active tile is the one commands go to.
     fn follow_grid(&mut self, cx: &mut Context<Self>) {
         if self.is_grid_shown && self.grid.read(cx).is_empty() {
+            self.has_grid_tab = false;
             self.change_active_tab(self.active_tab, cx);
             return;
         }
@@ -5069,7 +5098,7 @@ impl AppView {
     ) {
         match event {
             GridEvent::Changed => self.follow_grid(cx),
-            GridEvent::CloseRequested => self.toggle_grid(window, cx),
+            GridEvent::CloseRequested => self.close_grid(window, cx),
             GridEvent::ReconnectRequested(session) => {
                 if let Some(session) = session.upgrade() {
                     self.reconnect_session_asking(&session, window, cx);
@@ -5174,12 +5203,9 @@ impl Render for AppView {
         });
         let is_settings_screen = self.settings_view.is_some();
         // Under the tab bar a row with nothing in it would only take room.
+        // A session has its controls in the tab bar.
         let has_title_row = match is_tabs_on_top {
-            true => {
-                let session = self.session_on_screen();
-                !is_settings_screen
-                    && (self.is_files_shown || session.is_some_and(|s| s.read(cx).has_header()))
-            }
+            true => !is_settings_screen && self.is_files_shown,
             false => !is_hosts_screen || is_settings_screen,
         };
         let title_row = has_title_row.then(|| {

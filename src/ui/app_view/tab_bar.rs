@@ -7,6 +7,7 @@ use crate::theme;
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::controls::TabStop as _;
 use crate::ui::host_icon::host_glyph;
+use crate::ui::keymap;
 use crate::ui::shortcut_hints::{badge, tab_key};
 use crate::ui::sidebar::{session_dot, status_dot};
 
@@ -46,6 +47,30 @@ fn tab_icon(path: &'static str) -> Icon {
     Icon::empty().path(path).size(rems_from_px(15.)).flex_none()
 }
 
+/// Shows on the tab in front, and on the others under the mouse.
+fn tab_close(
+    id: impl Into<gpui::ElementId>,
+    tip: &'static str,
+    is_active: bool,
+) -> Stateful<gpui::Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(rems_from_px(18.))
+        .mr(rems_from_px(-5.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(rems_from_px(4.))
+        .text_color(theme::text_dim())
+        .when(!is_active, |el| {
+            el.invisible().group_hover("session-tab", |s| s.visible())
+        })
+        .hover(|s| s.bg(theme::element_hover()).text_color(theme::text()))
+        .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
+        .child(Icon::new(IconName::Close).size(rems_from_px(12.)))
+}
+
 impl AppView {
     pub(super) fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         // Under Settings no tab is on screen.
@@ -70,20 +95,24 @@ impl AppView {
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave_settings_for(window, cx, Self::show_files)
             }));
-        let has_grid = self.is_grid_shown || self.grid.read(cx).terminal_count() > 1;
-        let grid = has_grid.then(|| {
-            tab("tab-grid", is_page && self.is_grid_shown)
-                .flex_none()
-                .child(tab_icon("icons/layout-grid.svg"))
-                .tooltip(|window, cx| Tooltip::new(tr("Terminal grid")).build(window, cx))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.leave_settings_for(window, cx, |this, window, cx| {
-                        if !this.is_grid_shown {
-                            this.toggle_grid(window, cx);
-                        }
-                    })
-                }))
+        let has_grid = self.is_grid_tab_shown(cx);
+        let grid = has_grid.then(|| self.render_grid_tab(is_page, cx));
+        let can_open_grid = is_page && !has_grid && self.grid.read(cx).terminal_count() > 1;
+        let open_grid = can_open_grid.then(|| {
+            window_chrome::leading_button(
+                "tab-bar-grid",
+                Icon::empty().path("icons/layout-grid.svg"),
+                keymap::with_label(tr("All terminals side by side"), "tabs.grid", cx).into(),
+                "tabs.grid",
+                cx,
+                Box::new(cx.listener(|this, _, window, cx| this.toggle_grid(window, cx))),
+            )
         });
+        let session_controls = self
+            .session_on_screen()
+            .filter(|session| is_page && session.read(cx).has_header())
+            .cloned()
+            .map(|session| session.update(cx, |session, cx| session.render_tab_bar_controls(cx)));
         let sessions: Vec<AnyElement> = self
             .tab_order(cx)
             .into_iter()
@@ -128,7 +157,6 @@ impl AppView {
             .border_color(theme::seam())
             .child(hosts)
             .child(files)
-            .children(grid)
             .child(
                 div()
                     .flex_none()
@@ -148,12 +176,50 @@ impl AppView {
                     .track_scroll(&self.tab_scroll)
                     .children(sessions),
             )
+            .children(grid)
             .child(new_tab)
             .child(window_chrome::drag_region("tab-bar-drag").min_w(rems_from_px(24.)))
+            .children(open_grid)
+            .children(session_controls)
             .child(search)
             .children(update_mark)
             .children(window_controls)
             .children(self.render_tab_menu(cx))
+            .into_any_element()
+    }
+
+    pub(super) fn is_grid_tab_shown(&self, cx: &App) -> bool {
+        Preferences::is_tabs_on_top(cx)
+            && (self.is_grid_shown || self.has_grid_tab && self.grid.read(cx).terminal_count() > 1)
+    }
+
+    /// Named as in Termius, in every language.
+    fn render_grid_tab(&self, is_page: bool, cx: &mut Context<Self>) -> AnyElement {
+        let is_active = is_page && self.is_grid_shown;
+        let close = tab_close("tab-grid-close", tr("Close workspace"), is_active).on_click(
+            cx.listener(|this, _, window, cx| {
+                cx.stop_propagation();
+                this.close_grid(window, cx);
+            }),
+        );
+        tab("tab-grid", is_active)
+            .group("session-tab")
+            .flex_none()
+            .w(rems_from_px(150.))
+            .child(tab_icon("icons/layout-grid.svg"))
+            .child(div().flex_1().min_w_0().truncate().child("Workspace"))
+            .child(close)
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.leave_settings_for(window, cx, |this, window, cx| {
+                    if !this.is_grid_shown {
+                        this.toggle_grid(window, cx);
+                    }
+                })
+            }))
+            .on_mouse_up(
+                MouseButton::Middle,
+                cx.listener(|this, _, window, cx| this.close_grid(window, cx)),
+            )
             .into_any_element()
     }
 
@@ -200,26 +266,21 @@ impl AppView {
             .map(crate::ui::host_color::row_mark);
         let hint = tab_key(position, cx).filter(|_| shortcut_hints::is_shown(cx));
         let (show, close, middle, menu) = (weak.clone(), weak.clone(), weak.clone(), weak);
-        let close_button = div()
-            .id(("tab-close", ix))
-            .flex_none()
-            .size(rems_from_px(18.))
-            .mr(rems_from_px(-5.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded(rems_from_px(4.))
-            .text_color(theme::text_dim())
-            .when(!is_active, |el| {
-                el.invisible().group_hover("session-tab", |s| s.visible())
-            })
-            .hover(|s| s.bg(theme::element_hover()).text_color(theme::text()))
-            .tooltip(|window, cx| Tooltip::new(tr("Close session")).build(window, cx))
-            .child(Icon::new(IconName::Close).size(rems_from_px(12.)))
-            .on_click(cx.listener(move |this, _, window, cx| {
+        let close_button = tab_close(("tab-close", ix), tr("Close session"), is_active).on_click(
+            cx.listener(move |this, _, window, cx| {
                 cx.stop_propagation();
                 this.close_tab_of(&close, window, cx);
-            }));
+            }),
+        );
+        // The address is nowhere else on screen.
+        let tooltip: SharedString = match session.is_local {
+            true => name.clone(),
+            false => {
+                let conn = &session.conn_info;
+                let address = format!("{}@{}:{}", conn.username, conn.host, conn.port);
+                format!("{name}  {address}").into()
+            }
+        };
         tab(("session-tab", ix), is_active)
             .group("session-tab")
             .relative()
@@ -236,7 +297,10 @@ impl AppView {
                 Some(keys) => badge(keys).into_any_element(),
                 None => close_button.into_any_element(),
             })
-            .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+            // It would cover the menu.
+            .when(self.tab_menu.is_none(), |el| {
+                el.tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 let show = show.clone();
                 this.leave_settings_for(window, cx, move |this, window, cx| {
@@ -268,6 +332,43 @@ impl AppView {
         let session = menu.session.upgrade()?;
         let (reconnect, close) = (menu.session.clone(), menu.session.clone());
         let mut items = Vec::new();
+        if session.read(cx).active_terminal().is_some() {
+            // With one shell there is no strip with these buttons.
+            let item = |id, label, command, run: fn(&mut ServerSession, &mut Context<_>)| {
+                let session = menu.session.clone();
+                ContextMenuItem::new(
+                    id,
+                    label,
+                    cx.listener(move |this, _, window, cx| {
+                        this.tab_menu = None;
+                        if let Some(ix) = this.tab_index_of(&session) {
+                            this.set_active_tab(ix, window, cx);
+                            this.tabs[ix].clone().update(cx, run);
+                        }
+                        cx.notify();
+                    }),
+                )
+                .bound_shortcut(keymap::label(command, cx))
+            };
+            items.push(
+                item(
+                    "tab-menu-terminal",
+                    tr("New terminal"),
+                    "tabs.new_terminal",
+                    ServerSession::open_extra_terminal,
+                )
+                .icon("icons/square-terminal.svg"),
+            );
+            items.push(
+                item(
+                    "tab-menu-split",
+                    tr("Split terminal"),
+                    "tabs.split",
+                    ServerSession::split_terminal,
+                )
+                .icon("icons/columns-2.svg"),
+            );
+        }
         if !session.read(cx).is_local {
             items.push(
                 ContextMenuItem::new(
