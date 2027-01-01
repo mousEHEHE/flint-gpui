@@ -259,7 +259,7 @@ impl SettingsView {
                 tr("Content"),
                 Textarea::new(&self.edit_content)
                     .h(rems_from_px(220.))
-                    .bg(crate::theme::field())
+                    .bg(crate::theme::input_fill())
                     .into_any_element(),
             ));
         group("", vec![controls::block(fields).into_any_element()])

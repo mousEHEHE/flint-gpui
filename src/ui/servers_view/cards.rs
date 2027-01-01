@@ -56,8 +56,7 @@ pub(super) fn card_rows(
         rows.push(ListRow::Space(12.));
     }
     if let Some(draft) = draft {
-        rows.push(ListRow::Draft(draft));
-        rows.push(ListRow::Space(CARD_GAP));
+        rows.push(ListRow::DraftCard(draft));
     }
     for (row, hosts) in hosts.chunks(columns).enumerate() {
         rows.push(ListRow::HostCards {
@@ -105,6 +104,7 @@ impl ServersView {
         let count = trn!(group.count, "{count} host", "{count} hosts");
         raise(h_flex())
             .id(SharedString::from(format!("group-card-{}", group.path)))
+            .tab_button()
             .w_full()
             .h(rems_from_px(CARD_HEIGHT))
             .px(rems_from_px(12.))
@@ -175,6 +175,10 @@ impl ServersView {
     ) -> gpui::AnyElement {
         let is_connected = self.is_connected(entry.id);
         let presence = self.row_presence(ix);
+        let ground = match self.selected.contains(&entry.id) {
+            true => flint_theme::card_selected(),
+            false => flint_theme::solid_card(),
+        };
         self.host_frame(ix, entry, true, cx)
             .opacity(presence)
             .h(rems_from_px(CARD_HEIGHT))
@@ -185,7 +189,7 @@ impl ServersView {
             .child(host_icon(
                 entry.os.as_deref(),
                 is_connected,
-                flint_theme::solid_card(),
+                ground,
                 CARD_TILE,
             ))
             .child(card_text(
@@ -198,9 +202,49 @@ impl ServersView {
                     .right(rems_from_px(8.))
                     .rounded(rems_from_px(flint_theme::row_radius()))
                     // Over the end of a long name.
-                    .bg(flint_theme::solid_card()),
+                    .bg(ground),
             )
             .into_any_element()
+    }
+
+    /// The new host while the form is open. Only shows, as `draft_row`.
+    pub(super) fn draft_card(&self, draft: &ServerEntrySummary, cx: &App) -> Div {
+        let name = match draft.label.is_empty() {
+            true => tr("New host").to_string(),
+            false => draft.label.clone(),
+        };
+        let note = match draft.host.is_empty() {
+            true => div(),
+            false => address_line(&draft.username, &draft.host, draft.port),
+        };
+        let card = raise(h_flex())
+            .w_full()
+            .h(rems_from_px(CARD_HEIGHT))
+            .px(rems_from_px(12.))
+            .gap(rems_from_px(12.))
+            .items_center()
+            .rounded(rems_from_px(card_radius()))
+            .bg(flint_theme::card_selected())
+            .border_color(flint_theme::accent())
+            .child(
+                div()
+                    .flex_none()
+                    .size(rems_from_px(CARD_TILE))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(rems_from_px(9.))
+                    .border_1()
+                    .border_dashed()
+                    .border_color(flint_theme::text_dim())
+                    .child(
+                        Icon::new(IconName::Plus)
+                            .size(rems_from_px(16.))
+                            .text_color(flint_theme::text_dim()),
+                    ),
+            )
+            .child(card_text(name, note, cx));
+        self.card_line(vec![card.into_any_element()])
     }
 }
 

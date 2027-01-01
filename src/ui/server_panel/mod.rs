@@ -466,7 +466,7 @@ fn segment(
         } else {
             theme::text_dim()
         })
-        .when(is_active, |el| el.bg(theme::row_selected()))
+        .when(is_active, crate::ui::controls::raised)
         .when(!is_active, |el| {
             el.hover(|s| s.bg(theme::row_hover()).text_color(hover_color))
         })

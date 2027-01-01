@@ -17,6 +17,7 @@ use gpui_component::{
 };
 
 use crate::i18n::tr;
+use crate::preferences::Preferences;
 use crate::theme;
 use crate::trn;
 use crate::ui::confirm_dialog;
@@ -663,7 +664,14 @@ impl TerminalGrid {
 
     // Drawing.
 
+    /// The bar as the window's title row, which the tabs in the sidebar leave free.
+    pub(crate) fn render_title_bar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let open = self.open_terminals(cx);
+        self.render_bar(&open, cx)
+    }
+
     fn render_bar(&self, open: &[OpenTerminal], cx: &mut Context<Self>) -> AnyElement {
+        let is_title_row = !Preferences::is_tabs_on_top(cx);
         let shown_count = self.shown_tiles().len();
         let is_typing = self.typing_note.is_some();
         let ground = match is_typing {
@@ -713,21 +721,27 @@ impl TerminalGrid {
             })
             .on_click(cx.listener(|_, _, _, cx| cx.emit(GridEvent::CloseRequested)));
         h_flex()
-            .flex_none()
-            .h(rems_from_px(BAR_HEIGHT))
-            .px(rems_from_px(12.))
+            .map(|bar| match is_title_row {
+                true => bar.flex_1().min_w_0().h_full(),
+                false => bar
+                    .flex_none()
+                    .h(rems_from_px(BAR_HEIGHT))
+                    .px(rems_from_px(12.))
+                    .border_b_1()
+                    .border_color(theme::seam()),
+            })
             .gap(rems_from_px(8.))
             .items_center()
             .bg(ground)
-            .border_b_1()
-            .border_color(theme::seam())
             .text_size(rems_from_px(13.))
-            .child(label.flex_1().min_w_0().truncate())
+            .child(label.min_w_0().truncate())
+            .child(crate::ui::window_chrome::drag_region("grid-title-drag").min_w_0())
             .children(self.render_add_menu(open, cx))
             .children(even_button)
             .children(all_button)
             .children(typing_button)
-            .child(leave)
+            // On top the tab has a close button.
+            .children(is_title_row.then_some(leave))
             .into_any_element()
     }
 
@@ -1104,7 +1118,7 @@ impl Render for TerminalGrid {
                 cx.listener(|grid, _: &FocusTileDown, _, cx| grid.move_keys(Direction::Down, cx)),
             )
             .bg(TerminalColors::current(cx).pane)
-            .child(self.render_bar(&open, cx))
+            .children(Preferences::is_tabs_on_top(cx).then(|| self.render_bar(&open, cx)))
             .child(
                 div()
                     .relative()

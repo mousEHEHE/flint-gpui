@@ -351,11 +351,10 @@ pub(crate) fn segmented<T: Copy + PartialEq + 'static>(
 }
 
 /// The fill of a segmented control's chosen part. On a light track a darker part would look
-/// pressed in, so there it is the page colour with a shadow.
-fn raised(el: Stateful<Div>) -> Stateful<Div> {
+/// pressed in, so there it is the card's colour with a shadow.
+pub(crate) fn raised(el: Stateful<Div>) -> Stateful<Div> {
     if flint_theme::is_light() {
-        el.bg(flint_theme::list_background().opacity(1.))
-            .shadow_xs()
+        el.bg(flint_theme::solid_card()).shadow_xs()
     } else {
         el.bg(flint_theme::element_active())
     }
@@ -501,6 +500,7 @@ pub(crate) fn quiet_button(id: impl Into<ElementId>, label: impl Into<SharedStri
         // hover still uses the variant's fill.
         .bg(flint_theme::element())
         .border_color(control_edge())
+        .font_weight(gpui::FontWeight::MEDIUM)
         .child(label.into())
 }
 
@@ -550,7 +550,7 @@ pub(crate) fn field_height() -> gpui::Rems {
 pub(crate) fn text_field(input: &Entity<InputState>) -> Input {
     // `Input::h` is for multi-line fields only and does nothing here.
     Styled::h(Input::new(input).small(), field_height())
-        .bg(flint_theme::field())
+        .bg(flint_theme::input_fill())
         // Inside a group body the fill alone is too faint to read as a field.
         .border_1()
         .border_color(flint_theme::field_border())
@@ -601,7 +601,7 @@ pub(crate) fn filter_field(input: &Entity<InputState>, window: &Window, cx: &App
         } else {
             flint_theme::field_border()
         })
-        .bg(flint_theme::field())
+        .bg(flint_theme::input_fill())
         .child(
             Input::new(input).small().appearance(false).prefix(
                 Icon::new(IconName::Search)
@@ -800,6 +800,7 @@ pub(crate) fn primary_button(id: impl Into<ElementId>, label: impl Into<SharedSt
         .primary()
         .h(button_height())
         .px(rems_from_px(11.))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .child(label.into())
 }
 
@@ -810,6 +811,7 @@ pub(crate) fn danger_action(id: impl Into<ElementId>, label: impl Into<SharedStr
         .danger()
         .h(button_height())
         .px(rems_from_px(11.))
+        .font_weight(gpui::FontWeight::MEDIUM)
         .child(label.into())
 }
 

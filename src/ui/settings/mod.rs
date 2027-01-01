@@ -98,8 +98,8 @@ pub(crate) const VAULT_SECTIONS: [SettingsSection; 3] = [
 ];
 
 impl SettingsSection {
-    pub fn is_in_main_sidebar(self, cx: &gpui::App) -> bool {
-        crate::preferences::Preferences::is_tabs_on_top(cx) && VAULT_SECTIONS.contains(&self)
+    pub fn is_in_main_sidebar(self) -> bool {
+        VAULT_SECTIONS.contains(&self)
     }
 
     pub fn label(self) -> &'static str {

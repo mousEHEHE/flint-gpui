@@ -15,14 +15,18 @@ use crate::ui::{motion, rems_from_px};
 
 /// Clear space around a moving tile, see [`motion::paint_picture`].
 const TILE_MARGIN: f32 = 4.;
+/// How much darker a tile is at its bottom. Lighter at the top would take contrast
+/// from a white mark.
+const TILE_SHADE: f32 = 0.16;
 /// A white mark needs this much contrast, so the tile under it gets darker until it has it.
 const MARK_MIN_CONTRAST: f32 = 3.;
 /// Below this the colour is a bright yellow or green: darker it would be brown, so its
 /// mark is dark instead.
 const WHITE_MARK_MIN_CONTRAST: f32 = 1.9;
-/// On the light theme a mark is never lighter than this, so the pale brand
-/// colours (the penguin's yellow, Alma's green) keep 3:1 against their tile.
-const LIGHT_GLYPH_MAX_LIGHTNESS: f32 = 0.3;
+/// A bare mark on the light theme needs this much against its darkest pane, and a
+/// little more, for the fill of a selected row.
+const LIGHT_GLYPH_MIN_CONTRAST: f32 = 3.4;
+const LIGHT_PANE: u32 = 0xECEEF3;
 /// A mark below this saturation reads as grey, so less of it would not show.
 const GREY_SATURATION: f32 = 0.15;
 
@@ -95,8 +99,8 @@ pub fn host_icon(os: Option<&str>, is_connected: bool, ring: Hsla, tile_size: f3
         .rounded(rems_from_px(tile_radius(tile_size)))
         .bg(linear_gradient(
             180.,
-            linear_color_stop(theme::mix(tile, gpui::white(), 0.14), 0.),
-            linear_color_stop(tile, 1.),
+            linear_color_stop(tile, 0.),
+            linear_color_stop(theme::mix(tile, gpui::black(), TILE_SHADE), 1.),
         ))
         .child(
             svg()
@@ -273,6 +277,8 @@ impl MovingTile<'_> {
         cx: &App,
     ) {
         let (tile, glyph, _) = tile_look(self.os);
+        // Flat, so the middle of what the still tile has.
+        let tile = theme::mix(tile, gpui::black(), TILE_SHADE / 2.);
         let (side, radius) = (self.size, tile_radius(self.size));
         let box_side = side + 2. * TILE_MARGIN;
         let plate = format!(
@@ -394,13 +400,16 @@ fn muted(color: Hsla) -> Hsla {
 /// The mark's colour on each theme: lifted toward white on the dark one so
 /// the darker brands still read, and darkened on the light one so the pale
 /// ones do.
-fn glyph_color(color: Hsla, is_light: bool) -> Hsla {
-    let l = if is_light {
-        color.l.min(LIGHT_GLYPH_MAX_LIGHTNESS)
+fn glyph_color(mut color: Hsla, is_light: bool) -> Hsla {
+    if is_light {
+        let pane = gpui::rgb(LIGHT_PANE).into();
+        while theme::contrast(color, pane) < LIGHT_GLYPH_MIN_CONTRAST {
+            color.l *= 0.97;
+        }
     } else {
-        color.l + (1. - color.l) * 0.2
-    };
-    Hsla { l, ..color }
+        color.l += (1. - color.l) * 0.2;
+    }
+    color
 }
 
 #[cfg(test)]
@@ -501,7 +510,7 @@ mod tests {
     /// Marks are graphics, so they need 3:1 against the page where they have no tile.
     #[test]
     fn every_bare_mark_reads_on_both_themes() {
-        for (is_light, page) in [(false, 0x272A32), (true, 0xF7F8FA)] {
+        for (is_light, page) in [(false, 0x272A32), (true, LIGHT_PANE)] {
             let page: Hsla = gpui::rgb(page).into();
             for (name, mark) in MARKS {
                 let color: Hsla = gpui::rgb(mark.color).into();

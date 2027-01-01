@@ -91,20 +91,16 @@ impl ServersView {
             .rounded(rems_from_px(flint_theme::row_radius()))
             .text_size(rems_from_px(12.))
             .font_weight(gpui::FontWeight::MEDIUM)
-            .map(|el| match can_connect {
-                true => el
-                    .tab_button()
-                    .cursor_pointer()
-                    .bg(flint_theme::accent_soft())
-                    .text_color(flint_theme::accent())
-                    .hover(|s| s.opacity(0.8))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(row) = this.typed_address(cx) {
-                            cx.emit(ServersViewEvent::QuickConnect(row.target));
-                        }
-                    })),
-                false => el.text_color(flint_theme::text_dim()),
-            })
+            .tab_button()
+            .cursor_pointer()
+            .bg(flint_theme::accent_soft())
+            .text_color(flint_theme::accent())
+            .hover(|s| s.opacity(0.8))
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(row) = this.typed_address(cx) {
+                    cx.emit(ServersViewEvent::QuickConnect(row.target));
+                }
+            }))
             .child(tr("Connect"));
         let field = h_flex()
             .flex_1()
@@ -115,7 +111,7 @@ impl ServersView {
             .gap(rems_from_px(8.))
             .items_center()
             .rounded(rems_from_px(flint_theme::control_radius()))
-            .bg(flint_theme::field())
+            .bg(flint_theme::input_fill())
             .border(rems_from_px(flint_theme::border_width().max(1.)))
             .border_color(match is_focused {
                 true => flint_theme::accent(),
@@ -132,7 +128,7 @@ impl ServersView {
                     .min_w_0()
                     .child(Input::new(&self.search_input).appearance(false).px_0()),
             )
-            .child(connect);
+            .children(can_connect.then_some(connect));
         h_flex()
             .flex_none()
             .w_full()

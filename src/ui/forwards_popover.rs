@@ -150,6 +150,15 @@ impl ServerSession {
 
         let bound = self.forwards.iter().filter(|f| f.is_bound()).count();
         let has_failed = self.forwards.iter().any(|f| f.failure().is_some());
+        let tip: SharedString = match self.forwards.len() {
+            0 => tr("Forwards").into(),
+            count => trf!(
+                "Port forwards: {bound} of {count} running",
+                bound = bound,
+                count = count
+            )
+            .into(),
+        };
         let count_color = if has_failed {
             theme::run_red()
         } else {
@@ -166,13 +175,14 @@ impl ServerSession {
                 .gap(rems_from_px(4.))
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_forwards(cx)))
                 .map(|chip| match is_icon {
+                    // The count alone does not say what it counts.
                     true => chip
                         .child(
                             Icon::empty()
                                 .path("icons/route.svg")
                                 .size(rems_from_px(14.)),
                         )
-                        .tooltip(|window, cx| Tooltip::new(tr("Forwards")).build(window, cx)),
+                        .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx)),
                     false => chip.child(tr("Forwards")),
                 })
                 .children(count)

@@ -1778,7 +1778,7 @@ impl Render for ServerFormView {
                     tr("Notes"),
                     Textarea::new(&self.notes_input)
                         .h(rems_from_px(76.))
-                        .bg(crate::theme::field()),
+                        .bg(crate::theme::input_fill()),
                 )
                 .mt(rems_from_px(12.)),
             );
@@ -1924,8 +1924,7 @@ impl ServerFormView {
         let theme = cx.theme();
         let (fill, ink) = match is_valid {
             true => (theme.button_primary, theme.button_primary_foreground),
-            // A dimmed primary cannot be read.
-            false => (crate::theme::element(), crate::theme::muted_gray()),
+            false => (crate::theme::element(), crate::theme::text_dim()),
         };
         let (hover, active) = (theme.button_primary_hover, theme.button_primary_active);
         let primary_label = if is_edit {
@@ -2032,7 +2031,7 @@ impl ServerFormView {
             .rounded(rems_from_px(7.))
             .border_1()
             .border_color(crate::theme::field_border())
-            .bg(crate::theme::field())
+            .bg(crate::theme::input_fill())
             .cursor_pointer()
             .hover(|s| s.bg(crate::theme::element_hover()))
             .text_size(rems_from_px(13.))
@@ -2490,7 +2489,7 @@ impl ServerFormView {
         } else {
             Textarea::new(&self.addkey_paste)
                 .h(rems_from_px(120.))
-                .bg(crate::theme::field())
+                .bg(crate::theme::input_fill())
                 .into_any_element()
         };
 
@@ -2956,7 +2955,7 @@ impl ServerFormView {
             .child(
                 Textarea::new(&self.startup_command)
                     .h(rems_from_px(76.))
-                    .bg(crate::theme::field()),
+                    .bg(crate::theme::input_fill()),
             )
             .child(
                 div()
@@ -3525,7 +3524,7 @@ fn field_box(is_focused: bool, is_error: bool, cx: &App) -> gpui::Div {
         .px(rems_from_px(9.))
         .items_center()
         .rounded(rems_from_px(crate::theme::control_radius()))
-        .bg(crate::theme::field())
+        .bg(crate::theme::input_fill())
         .border(rems_from_px(crate::theme::border_width().max(1.)))
         .border_color(border)
         .text_size(rems_from_px(13.))
@@ -3557,7 +3556,7 @@ fn quiet_button(
                     .hover(move |s| s.bg(crate::theme::element_hover()).text_color(fg))
                     .active(|s| s.bg(crate::theme::element_active()))
             } else {
-                button.opacity(0.4)
+                button.text_color(crate::theme::text_dim())
             }
         })
         .child(label)
@@ -3600,7 +3599,7 @@ fn segmented<T: Copy + PartialEq + 'static>(
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .cursor_pointer()
                 .when(is_selected, |el| {
-                    el.bg(crate::theme::element()).text_color(fg)
+                    el.map(crate::ui::controls::raised).text_color(fg)
                 })
                 .when(!is_selected, |el| {
                     el.text_color(crate::theme::text_dim())

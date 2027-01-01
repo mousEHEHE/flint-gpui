@@ -237,6 +237,7 @@ enum ListRow {
         space_above: f32,
     },
     Draft(ServerEntrySummary),
+    DraftCard(ServerEntrySummary),
     Host {
         ix: usize,
         entry: ServerEntrySummary,
@@ -268,7 +269,9 @@ fn list_row_height(row: &ListRow, next: Option<&ListRow>) -> f32 {
             flint_theme::row_height() + if has_gap { flint_theme::row_gap() } else { 0. }
         }
         ListRow::Title { space_above, .. } => cards::title_height(*space_above),
-        ListRow::GroupCards(_) | ListRow::HostCards { .. } => cards::CARDS_HEIGHT,
+        ListRow::DraftCard(_) | ListRow::GroupCards(_) | ListRow::HostCards { .. } => {
+            cards::CARDS_HEIGHT
+        }
         ListRow::Outside(_) => SPACE_ABOVE_OUTSIDE + flint_theme::button_height(),
     }
 }
@@ -772,6 +775,18 @@ impl ServersView {
         cx.notify();
     }
 
+    /// Tab came to the list: the keys need a host to act on, and one that shows it.
+    fn on_key_up(&mut self, event: &gpui::KeyUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if event.keystroke.key == "tab"
+            && self.focus_handle.is_focused(window)
+            && self.selected.is_empty()
+        {
+            self.host_to_show = self.host_order(cx).first().copied();
+            self.selected = self.host_to_show.into_iter().collect();
+            cx.notify();
+        }
+    }
+
     fn delete_selected(&mut self, cx: &mut Context<Self>) {
         // The filters may have changed since the last render.
         let visible = self.host_order(cx);
@@ -1225,7 +1240,6 @@ impl ServersView {
             .gap(rems_from_px(6.))
             .items_center()
             .rounded(rems_from_px(flint_theme::row_radius()))
-            .bg(flint_theme::field())
             .drag_over::<DraggedHosts>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(move |this, dragged: &DraggedHosts, _, cx| {
                 this.selected.clear();
@@ -1275,6 +1289,7 @@ impl ServersView {
                     .child(self.arriving_header(*first_ix, header))
             }
             ListRow::Draft(draft) => line.child(draft_row(draft, cx)),
+            ListRow::DraftCard(draft) => line.child(self.draft_card(draft, cx)),
             ListRow::Host { ix, entry } => line.child(self.server_row(*ix, entry, now, cx)),
             ListRow::Title { text, space_above } => line
                 .pt(rems_from_px(*space_above))
@@ -1364,7 +1379,11 @@ impl ServersView {
         };
         let is_selected = self.selected.contains(&id);
         let (hover_fill, hover_edge) = match (is_selected, is_card) {
-            (true, _) => (
+            (true, true) => (
+                flint_theme::card_selected_hover().into(),
+                flint_theme::accent(),
+            ),
+            (true, false) => (
                 flint_theme::row_selected_hover().into(),
                 flint_theme::accent(),
             ),
@@ -1375,6 +1394,7 @@ impl ServersView {
             (false, false) => (flint_theme::row_hover().into(), flint_theme::border()),
         };
         let fill = match is_selected {
+            true if is_card => Some(flint_theme::card_selected().into()),
             true => Some(flint_theme::row_selected().into()),
             false => (self.open_menu_for == Some(id)).then_some(hover_fill),
         };
@@ -1917,7 +1937,7 @@ impl ServersView {
                 .gap(rems_from_px(6.))
                 .items_center()
                 .rounded(rems_from_px(flint_theme::row_radius()))
-                .bg(flint_theme::field())
+                .bg(flint_theme::input_fill())
                 .border(rems_from_px(flint_theme::border_width().max(1.)))
                 .border_color(if search_focused {
                     flint_theme::accent()
@@ -2705,6 +2725,7 @@ impl Render for ServersView {
             .track_focus(&self.focus_handle)
             .key_context(KEY_CONTEXT)
             .on_key_down(cx.listener(Self::on_key_down))
+            .on_key_up(cx.listener(Self::on_key_up))
             .on_action(cx.listener(|this, _: &DeleteSelectedHosts, _, cx| this.delete_selected(cx)))
             .on_action(cx.listener(|this, _: &FocusHostSearch, window, cx| {
                 this.open_search(window, cx);

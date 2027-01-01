@@ -201,16 +201,19 @@ impl ServerSession {
         }
     }
 
-    pub fn render_task_pills(&self, cx: &Context<Self>) -> Option<AnyElement> {
+    /// `is_compact` is for the tab bar: one transfer without its name, and the count
+    /// of the rest.
+    pub fn render_task_pills(&self, is_compact: bool, cx: &Context<Self>) -> Option<AnyElement> {
         if self.transfers.is_empty() {
             return None;
         }
 
         let mut pills: Vec<AnyElement> = Vec::new();
-        for transfer in self.transfers.iter().take(3) {
-            pills.push(self.render_transfer_pill(transfer, cx));
+        let shown = if is_compact { 1 } else { 3 };
+        for transfer in self.transfers.iter().take(shown) {
+            pills.push(self.render_transfer_pill(transfer, is_compact, cx));
         }
-        let extra = self.transfers.len().saturating_sub(3);
+        let extra = self.transfers.len().saturating_sub(shown);
         if extra > 0 {
             pills.push(self.render_glyph_pill(format!("+{extra}"), cx));
         }
@@ -224,7 +227,12 @@ impl ServerSession {
         )
     }
 
-    fn render_transfer_pill(&self, t: &TransferTask, cx: &Context<Self>) -> AnyElement {
+    fn render_transfer_pill(
+        &self,
+        t: &TransferTask,
+        is_compact: bool,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let determinate = t.total > 0;
         let accent = theme::status_online();
         let id = t.id as usize;
@@ -252,13 +260,15 @@ impl ServerSession {
             .on_click(cx.listener(|this, _, _, cx| this.toggle_tasks(cx)))
             .child(indicator)
             .child(direction_icon(t.kind))
-            .child(
-                div()
-                    .max_w(rems_from_px(96.))
-                    .truncate()
-                    .text_ellipsis_middle()
-                    .child(t.name.clone()),
-            )
+            .when(!is_compact, |pill| {
+                pill.child(
+                    div()
+                        .max_w(rems_from_px(96.))
+                        .truncate()
+                        .text_ellipsis_middle()
+                        .child(t.name.clone()),
+                )
+            })
             .child(
                 div()
                     .text_color(crate::theme::muted_gray())

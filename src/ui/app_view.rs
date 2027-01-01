@@ -235,6 +235,8 @@ pub struct AppView {
     /// active tile.
     grid: Entity<TerminalGrid>,
     is_grid_shown: bool,
+    /// The palette was opened with "+": a host gets one more terminal.
+    is_palette_for_new_tab: bool,
     /// With the tabs along the top the grid is a tab, from its first opening
     /// until it is closed.
     has_grid_tab: bool,
@@ -544,6 +546,7 @@ impl AppView {
             active_tab: 0,
             grid,
             is_grid_shown: false,
+            is_palette_for_new_tab: false,
             has_grid_tab: false,
             files_view,
             is_files_shown: false,
@@ -811,7 +814,7 @@ impl AppView {
     fn is_vault_page_open(&self, cx: &App) -> bool {
         self.settings_view
             .as_ref()
-            .is_some_and(|settings| settings.read(cx).active_section().is_in_main_sidebar(cx))
+            .is_some_and(|settings| settings.read(cx).active_section().is_in_main_sidebar())
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -982,6 +985,7 @@ impl AppView {
             self.command_palette = None;
             self.focus_main(window, cx);
         } else {
+            self.is_palette_for_new_tab = false;
             let has_active_server = self.active_session_shell_handle(cx).is_some();
             let active_server_id: Option<Uuid> = self
                 .tabs
@@ -1031,8 +1035,12 @@ impl AppView {
                         CommandPaletteEvent::OpenServer(id) => {
                             let id = *id;
                             this.command_palette = None;
+                            let is_new_tab = this.is_palette_for_new_tab;
                             this.leave_settings_for(window, cx, move |this, window, cx| {
-                                this.open_server_by_id(id, window, cx)
+                                match is_new_tab {
+                                    true => this.connect_in_new_tab(id, window, cx),
+                                    false => this.open_server_by_id(id, window, cx),
+                                }
                             });
                             cx.notify();
                         }
@@ -4811,6 +4819,14 @@ impl AppView {
     }
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        // With the tabs on top the sidebar is beside the hosts only.
+        let is_beside_hosts =
+            self.active_tab >= self.tabs.len() && !self.is_grid_shown && !self.is_files_shown;
+        if Preferences::is_tabs_on_top(cx) && !is_beside_hosts {
+            Preferences::update(cx, |prefs| prefs.is_sidebar_shown = true);
+            self.show_all_servers(cx);
+            return;
+        }
         let is_shown = !Preferences::is_sidebar_shown(cx);
         Preferences::update(cx, |prefs| prefs.is_sidebar_shown = is_shown);
         cx.notify();
@@ -4947,7 +4963,12 @@ impl AppView {
             .map(|session| {
                 session.update(cx, |session, cx| session.render_session_header(room, cx))
             })
-            .or(files_header);
+            .or(files_header)
+            .or_else(|| {
+                let is_grid = self.settings_view.is_none() && self.is_grid_shown;
+                is_grid.then(|| self.grid.update(cx, |grid, cx| grid.render_title_bar(cx)))
+            });
+        let has_page_backdrop = self.settings_view.is_some() || self.is_files_shown;
         let has_end = update_mark.is_some() || window_controls.is_some();
 
         h_flex()
@@ -4956,8 +4977,10 @@ impl AppView {
             .w_full()
             .h(window_chrome::TITLE_BAR_HEIGHT)
             .items_center()
-            .child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
-            .when(header.is_some() || self.settings_view.is_some(), |row| {
+            .when(!has_page_backdrop, |row| {
+                row.child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
+            })
+            .when(header.is_some(), |row| {
                 row.border_b(rems_from_px(crate::theme::border_width()))
                     .border_color(crate::theme::seam())
             })
@@ -5060,8 +5083,10 @@ impl AppView {
     /// Its terminals stay open, each in the tab of its host.
     fn close_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.has_grid_tab = false;
+        // Not `toggle_grid`: that does nothing under Settings.
         if self.is_grid_shown {
-            self.toggle_grid(window, cx);
+            self.change_active_tab(self.active_tab, cx);
+            self.focus_front_tab_if_changed(window, cx);
         }
         cx.notify();
     }
@@ -5163,6 +5188,7 @@ impl Render for AppView {
         };
         let min_card_width = MIN_CARD_WIDTH.min((window_width - beside_card).max(0.));
 
+        let is_main_sidebar = self.settings_view.is_none() || self.is_vault_page_open(cx);
         let sidebar_column = is_sidebar_shown.then(|| {
             div()
                 .relative()
@@ -5178,7 +5204,7 @@ impl Render for AppView {
                             column.child(self.render_sidebar_title_row(window, cx))
                         })
                         // Settings has a search of its own here, the tab bar has one too.
-                        .when(self.settings_view.is_none() && !is_tabs_on_top, |column| {
+                        .when(is_main_sidebar && !is_tabs_on_top, |column| {
                             let trigger = window_chrome::palette_trigger(
                                 cx,
                                 Box::new(cx.listener(|this, _, window, cx| {
@@ -5244,6 +5270,11 @@ impl Render for AppView {
                 .flex_1()
                 .min_w(rems_from_px(min_card_width))
                 .h_full()
+                .when(is_settings_screen || self.is_files_shown, |column| {
+                    column
+                        .child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
+                        .child(crate::ui::servers_view::page_glow())
+                })
                 .children(title_row)
                 .child(
                     div()
@@ -5251,13 +5282,6 @@ impl Render for AppView {
                         .flex_1()
                         .min_h_0()
                         .overflow_hidden()
-                        .when(is_settings_screen, |body| {
-                            body.child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
-                                // Under a title row it would start with a step.
-                                .when(!has_title_row, |body| {
-                                    body.child(crate::ui::servers_view::page_glow())
-                                })
-                        })
                         .child(active_body),
                 )
                 .children(toast)

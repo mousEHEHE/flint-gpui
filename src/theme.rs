@@ -1129,6 +1129,24 @@ pub fn solid_card() -> Hsla {
     over(card(), list_background().alpha(1.))
 }
 
+/// Opaque: the card's shadow would show through a clear fill.
+pub fn card_selected() -> Hsla {
+    mix(solid_card(), accent().alpha(1.), 0.09)
+}
+
+pub fn card_selected_hover() -> Hsla {
+    mix(solid_card(), accent().alpha(1.), 0.13)
+}
+
+/// Where text is typed. On a light theme a grey field looks switched off.
+pub fn input_fill() -> Hsla {
+    if is_light() {
+        solid_card()
+    } else {
+        field()
+    }
+}
+
 pub fn card_fill() -> Background {
     lit_from_above(card())
 }
@@ -1615,7 +1633,7 @@ fn apply_theme(cx: &mut App) {
     t.font_size = rem;
     t.notification.margins.top = below_title_row(rem);
     t.notification.margins.bottom = above_status(rem);
-    t.radius = px(p.sizes.radius_control);
+    t.radius = px(p.sizes.radius_control) * (rem / px(UI_REM_BASE));
 
     t.background       = p.panel_background;
     t.foreground       = p.text;

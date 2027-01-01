@@ -43,6 +43,14 @@ fn tab(id: impl Into<gpui::ElementId>, is_active: bool) -> Stateful<gpui::Div> {
         })
 }
 
+/// The name of a fixed tab, in its tooltip when there is no room.
+fn named(tab: Stateful<gpui::Div>, name: &'static str, is_tight: bool) -> Stateful<gpui::Div> {
+    match is_tight {
+        true => tab.tooltip(move |window, cx| Tooltip::new(name).build(window, cx)),
+        false => tab.child(name),
+    }
+}
+
 fn tab_icon(path: &'static str, is_active: bool) -> Icon {
     let color = match is_active {
         true => theme::accent(),
@@ -81,6 +89,10 @@ fn tab_close(
 
 impl AppView {
     pub(super) fn render_tab_bar(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let room = f32::from(window.viewport_size().width) / f32::from(window.rem_size())
+            * theme::UI_REM_BASE;
+        // The fixed tabs give up their names, or the window's buttons would be cut off.
+        let is_tight = room < 780.;
         // Under Settings no tab is on screen.
         let is_page = self.settings_view.is_none();
         // Keys, forwards and snippets are beside the hosts, under the same tab.
@@ -89,10 +101,24 @@ impl AppView {
                 && self.active_tab >= self.tabs.len()
                 && !self.is_grid_shown
                 && !self.is_files_shown;
+        let is_sidebar_shown =
+            self.settings_view.is_some() || is_hosts && Preferences::is_sidebar_shown(cx);
+        let sidebar = window_chrome::sidebar_toggle(
+            is_sidebar_shown,
+            cx,
+            Box::new(cx.listener(|this, _, window, cx| {
+                // Settings navigate from the sidebar, so there it stays.
+                if this.settings_view.is_none() || this.is_vault_page_open(cx) {
+                    this.toggle_sidebar(cx);
+                } else {
+                    this.leave_settings_for(window, cx, |this, _, cx| this.show_all_servers(cx));
+                }
+            })),
+        );
         let hosts = tab("tab-hosts", is_hosts)
             .flex_none()
             .child(tab_icon("icons/servers.svg", is_hosts))
-            .child(tr("Hosts"))
+            .map(|el| named(el, tr("Hosts"), is_tight))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave_settings_for(window, cx, |this, _, cx| this.show_all_servers(cx))
             }));
@@ -102,18 +128,23 @@ impl AppView {
                 "icons/arrow-left-right.svg",
                 is_page && self.is_files_shown,
             ))
-            .child("SFTP")
+            .map(|el| named(el, "SFTP", is_tight))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave_settings_for(window, cx, Self::show_files)
             }));
         let has_grid = self.is_grid_tab_shown(cx);
-        let grid = has_grid.then(|| self.render_grid_tab(is_page, cx));
+        let grid = has_grid.then(|| self.render_grid_tab(is_page, is_tight, cx));
         let can_open_grid = is_page && !has_grid && self.grid.read(cx).terminal_count() > 1;
         let open_grid = can_open_grid.then(|| {
             window_chrome::leading_button(
                 "tab-bar-grid",
                 Icon::empty().path("icons/layout-grid.svg"),
-                keymap::with_label(tr("All terminals side by side"), "tabs.grid", cx).into(),
+                keymap::with_label(
+                    &format!("Workspace: {}", tr("All terminals side by side")),
+                    "tabs.grid",
+                    cx,
+                )
+                .into(),
                 "tabs.grid",
                 cx,
                 Box::new(cx.listener(|this, _, window, cx| this.toggle_grid(window, cx))),
@@ -123,13 +154,16 @@ impl AppView {
             .session_on_screen()
             .filter(|session| is_page && session.read(cx).has_header())
             .cloned()
-            .map(|session| session.update(cx, |session, cx| session.render_tab_bar_controls(cx)));
+            .map(|session| {
+                session.update(cx, |session, cx| session.render_tab_bar_controls(room, cx))
+            });
         let sessions: Vec<AnyElement> = self
             .tab_order(cx)
             .into_iter()
             .enumerate()
             .map(|(position, ix)| self.render_session_tab(position, ix, is_page, cx))
             .collect();
+        let has_sessions = !sessions.is_empty();
         let search = window_chrome::leading_button(
             "tab-bar-search",
             Icon::new(IconName::Search),
@@ -144,7 +178,10 @@ impl AppView {
             tr("Open a host").into(),
             "",
             cx,
-            Box::new(cx.listener(|this, _, window, cx| this.toggle_command_palette(window, cx))),
+            Box::new(cx.listener(|this, _, window, cx| {
+                this.toggle_command_palette(window, cx);
+                this.is_palette_for_new_tab = true;
+            })),
         );
         let update_mark = window_chrome::update_mark(
             cx,
@@ -166,20 +203,29 @@ impl AppView {
             .bg(theme::sidebar_background())
             .border_b(rems_from_px(theme::border_width()))
             .border_color(theme::seam())
+            .child(sidebar)
             .child(hosts)
             .child(files)
+            // Moves the window too: with many tabs there is little else to hold.
             .child(
-                div()
+                window_chrome::drag_region("tab-bar-separator")
                     .flex_none()
-                    .mx(rems_from_px(4.))
-                    .w(rems_from_px(1.))
-                    .h(rems_from_px(18.))
-                    .bg(theme::seam()),
+                    .w(rems_from_px(13.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w(rems_from_px(1.))
+                            .h(rems_from_px(18.))
+                            .bg(theme::seam()),
+                    ),
             )
             .child(
                 h_flex()
                     .id("session-tabs")
-                    .min_w_0()
+                    // A tab and a half, so that it shows there is more.
+                    .min_w(rems_from_px(if has_sessions { 150. } else { 0. }))
                     .h_full()
                     .gap(rems_from_px(4.))
                     .items_center()
@@ -189,7 +235,7 @@ impl AppView {
             )
             .children(grid)
             .child(new_tab)
-            .child(window_chrome::drag_region("tab-bar-drag").min_w(rems_from_px(24.)))
+            .child(window_chrome::drag_region("tab-bar-drag").min_w(rems_from_px(60.)))
             .children(open_grid)
             .children(session_controls)
             .child(search)
@@ -205,20 +251,26 @@ impl AppView {
     }
 
     /// Named as in Termius, in every language.
-    fn render_grid_tab(&self, is_page: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_grid_tab(&self, is_page: bool, is_tight: bool, cx: &mut Context<Self>) -> AnyElement {
         let is_active = is_page && self.is_grid_shown;
-        let close = tab_close("tab-grid-close", tr("Close workspace"), is_active).on_click(
-            cx.listener(|this, _, window, cx| {
-                cx.stop_propagation();
-                this.close_grid(window, cx);
-            }),
-        );
+        let close = tab_close(
+            "tab-grid-close",
+            tr("Close Workspace, the terminals stay open"),
+            is_active,
+        )
+        .on_click(cx.listener(|this, _, window, cx| {
+            cx.stop_propagation();
+            this.close_grid(window, cx);
+        }));
         tab("tab-grid", is_active)
             .group("session-tab")
             .flex_none()
-            .w(rems_from_px(150.))
+            .w(rems_from_px(if is_tight { 62. } else { 140. }))
             .child(tab_icon("icons/layout-grid.svg", is_active))
-            .child(div().flex_1().min_w_0().truncate().child("Workspace"))
+            .map(|el| match is_tight {
+                true => named(el, "Workspace", true),
+                false => el.child(div().flex_1().min_w_0().truncate().child("Workspace")),
+            })
             .child(close)
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave_settings_for(window, cx, |this, window, cx| {
@@ -342,7 +394,7 @@ impl AppView {
         let session = menu.session.upgrade()?;
         let (reconnect, close) = (menu.session.clone(), menu.session.clone());
         let mut items = Vec::new();
-        if session.read(cx).active_terminal().is_some() {
+        if session.read(cx).can_open_terminal() {
             // With one shell there is no strip with these buttons.
             let item = |id, label, command, run: fn(&mut ServerSession, &mut Context<_>)| {
                 let session = menu.session.clone();
@@ -378,6 +430,17 @@ impl AppView {
                 )
                 .icon("icons/columns-2.svg"),
             );
+            if !session.read(cx).is_local {
+                items.push(
+                    item(
+                        "tab-menu-local",
+                        tr("Local terminal beside"),
+                        "tabs.local_beside",
+                        ServerSession::open_local_beside,
+                    )
+                    .icon("icons/monitor.svg"),
+                );
+            }
         }
         if !session.read(cx).is_local {
             items.push(

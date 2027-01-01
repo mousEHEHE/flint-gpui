@@ -241,6 +241,9 @@ impl ThemeLibrary {
                 }
             }
         }
+        if !chain[0].is_builtin {
+            derive_primary(&mut palette, &chain[0].colors);
+        }
         finish(&mut palette, &set, chain[0].is_light, translucency);
         Ok(palette)
     }
@@ -309,6 +312,31 @@ impl ThemeLibrary {
         };
         let find = |id: &str| self.previews.iter().find(|preview| preview.id == id);
         find(id).or_else(|| find(fallback))
+    }
+}
+
+/// A person's theme that sets only some of the filled button's colours would get the
+/// rest from the theme under it, such as white text on a pale accent.
+fn derive_primary(palette: &mut Palette, own: &[(&'static str, gpui::Hsla)]) {
+    let is_own = |token: &str| own.iter().any(|(name, _)| *name == token);
+    if !is_own("button.primary.background") {
+        if !is_own("accent") {
+            return;
+        }
+        palette.button_primary_background = palette.accent;
+    }
+    let fill = palette.button_primary_background;
+    let text = super::opposite(fill.alpha(1.));
+    // Away from the text, so it never gets harder to read.
+    let away = super::opposite(text);
+    if !is_own("button.primary.hover") {
+        palette.button_primary_hover = super::mix(fill, away, 0.1);
+    }
+    if !is_own("button.primary.active") {
+        palette.button_primary_active = super::mix(fill, away, 0.2);
+    }
+    if !is_own("button.primary.text") {
+        palette.button_primary_text = text;
     }
 }
 
@@ -1127,6 +1155,24 @@ mod tests {
 
         let lit = library.build("lit", Translucency::uniform(1.)).unwrap();
         assert_eq!(lit.accent, builtin_palette("graphite").accent);
+    }
+
+    #[test]
+    fn the_filled_button_follows_a_user_themes_accent() {
+        let library = library_with(&[(
+            "mine",
+            r##"{"appearance": "dark", "colors": {"accent": "#FFD866"}}"##,
+        )]);
+        let palette = library.build("mine", Translucency::uniform(0.)).unwrap();
+        let text = palette.button_primary_text;
+        for fill in [
+            palette.button_primary_background,
+            palette.button_primary_hover,
+            palette.button_primary_active,
+        ] {
+            assert!(crate::theme::contrast(fill, text) >= 4.5);
+        }
+        assert_eq!(palette.button_primary_background, palette.accent);
     }
 
     #[test]

@@ -165,8 +165,8 @@ pub fn left_margin(window: &Window) -> gpui::Pixels {
     left_pad
 }
 
-/// The start of the leftmost title row: room for the traffic lights, then the
-/// sidebar button. `on_palette` adds the palette's button, for a hidden sidebar.
+/// The start of the leftmost title row while the tabs are in the sidebar: room for
+/// the traffic lights, then the sidebar button. `on_palette` adds the palette's button, for a hidden sidebar.
 pub fn title_leading(
     window: &Window,
     cx: &App,
@@ -176,33 +176,30 @@ pub fn title_leading(
     h_flex()
         .flex_none()
         .h_full()
-        .pl(match Preferences::is_tabs_on_top(cx) {
-            true => px(10.),
-            false => left_margin(window),
-        })
+        .pl(left_margin(window))
         .gap(rems_from_px(8.))
         .items_center()
-        .child(sidebar_toggle(cx, on_toggle_sidebar))
-        .children(
-            on_palette
-                .filter(|_| !Preferences::is_tabs_on_top(cx))
-                .map(|on_click| {
-                    leading_button(
-                        "titlebar-palette-button",
-                        Icon::new(IconName::Search),
-                        palette_tooltip(cx),
-                        "app.command_palette",
-                        cx,
-                        on_click,
-                    )
-                }),
-        )
+        .child(sidebar_toggle(
+            Preferences::is_sidebar_shown(cx),
+            cx,
+            on_toggle_sidebar,
+        ))
+        .children(on_palette.map(|on_click| {
+            leading_button(
+                "titlebar-palette-button",
+                Icon::new(IconName::Search),
+                palette_tooltip(cx),
+                "app.command_palette",
+                cx,
+                on_click,
+            )
+        }))
 }
 
-/// Whether the host list's title row starts with the sidebar button: while the
-/// sidebar is hidden, and with the tabs on top, where the sidebar has no title row.
+/// Whether the host list's title row starts with the sidebar button. With the tabs
+/// on top the tab bar has it.
 pub fn has_leading(cx: &App) -> bool {
-    !Preferences::is_sidebar_shown(cx) || Preferences::is_tabs_on_top(cx)
+    !Preferences::is_sidebar_shown(cx) && !Preferences::is_tabs_on_top(cx)
 }
 
 /// The left end of the main column's title row, up to its first text. The
@@ -231,8 +228,9 @@ pub fn taken_width(has_leading: bool, has_update_mark: bool, has_controls: bool)
     width
 }
 
-fn sidebar_toggle(cx: &App, on_click: ClickHandler) -> Stateful<Div> {
-    let tooltip = if Preferences::is_sidebar_shown(cx) {
+/// `is_shown`: on screen, which the saved choice alone does not say.
+pub fn sidebar_toggle(is_shown: bool, cx: &App, on_click: ClickHandler) -> Stateful<Div> {
+    let tooltip = if is_shown {
         keymap::with_label(tr("Hide sidebar"), "app.toggle_sidebar", cx)
     } else {
         keymap::with_label(tr("Show sidebar"), "app.toggle_sidebar", cx)

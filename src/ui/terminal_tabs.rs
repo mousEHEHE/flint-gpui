@@ -518,7 +518,7 @@ impl ServerSession {
         self.set_open_panes(split, active, cx);
     }
 
-    fn can_open_terminal(&self) -> bool {
+    pub(crate) fn can_open_terminal(&self) -> bool {
         (self.is_local || !self.terminals.is_empty())
             && self.disconnected.is_none()
             && self.reconnecting.is_none()
@@ -1328,7 +1328,7 @@ impl ServerSession {
         // hidden the pills here are their only sign.
         let task_pills = self
             .is_sftp_hidden
-            .then(|| self.render_task_pills(cx))
+            .then(|| self.render_task_pills(false, cx))
             .flatten();
         // On a narrow window the address goes first, then the name and the
         // running tasks; the switches on the right always stay whole.
@@ -1406,10 +1406,13 @@ impl ServerSession {
 
     /// What the title row has on its right, for the tab bar: with the tabs
     /// along the top a session has no title row.
-    pub(crate) fn render_tab_bar_controls(&self, cx: &Context<Self>) -> AnyElement {
+    /// `room` is the window's width.
+    pub(crate) fn render_tab_bar_controls(&self, room: f32, cx: &Context<Self>) -> AnyElement {
+        // The tabs need the width more than the layout of the files does.
+        let has_layout = !self.is_sftp_hidden && room >= 1000.;
         let task_pills = self
             .is_sftp_hidden
-            .then(|| self.render_task_pills(cx))
+            .then(|| self.render_task_pills(true, cx))
             .flatten();
         let forwards = (!self.forwards.is_empty())
             .then(|| self.render_forward_chip(true, cx))
@@ -1420,9 +1423,9 @@ impl ServerSession {
             .items_center()
             .children(task_pills)
             .children(forwards)
-            .child(self.render_sftp_toggle(true, cx))
-            .children((!self.is_sftp_hidden).then(|| self.render_second_pane_toggle(true, cx)))
-            .children((!self.is_sftp_hidden).then(|| self.render_layout_switch(cx)))
+            .child(self.render_sftp_toggle(room < 1280., cx))
+            .children(has_layout.then(|| self.render_second_pane_toggle(true, cx)))
+            .children(has_layout.then(|| self.render_layout_switch(cx)))
             .child(self.render_server_panel_toggle(cx))
             .into_any_element()
     }
@@ -1973,10 +1976,7 @@ impl ServerSession {
                 } else {
                     theme::text_dim()
                 })
-                .when(is_active, |el| {
-                    el.bg(theme::row_selected())
-                        .hover(|s| s.bg(theme::row_selected_hover()))
-                })
+                .when(is_active, controls::raised)
                 .when(!is_active, |el| el.hover(|s| s.bg(theme::row_hover())))
                 .tooltip(move |window, cx| Tooltip::new(tip).build(window, cx))
                 .child(Icon::empty().path(icon).size(rems_from_px(15.)))
@@ -1986,13 +1986,13 @@ impl ServerSession {
             .child(option(
                 "layout-terminal-below",
                 TerminalPosition::Below,
-                "icons/panel-bottom.svg",
+                "icons/terminal-below.svg",
                 tr("Terminal below the files"),
             ))
             .child(option(
                 "layout-terminal-beside",
                 TerminalPosition::Beside,
-                "icons/panel-left.svg",
+                "icons/terminal-beside.svg",
                 tr("Terminal beside the files"),
             ))
             .into_any_element()

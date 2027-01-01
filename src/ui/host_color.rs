@@ -49,15 +49,16 @@ pub(crate) fn mark(color: Hsla) -> gpui::Div {
         .bg(color)
 }
 
-/// The mark at the start of a list row, over its padding, so names stay aligned.
+/// A strip along the left edge of a row, a tab or a card.
 pub(crate) fn row_mark(color: Hsla) -> gpui::Div {
-    h_flex()
+    div()
         .absolute()
-        .left(px(2.))
-        .top_0()
-        .bottom_0()
-        .items_center()
-        .child(mark(color))
+        .left_0()
+        .top(rems_from_px(6.))
+        .bottom(rems_from_px(6.))
+        .w(px(3.))
+        .rounded_r(px(3.))
+        .bg(color)
 }
 
 /// "None" and the colours. An index this build does not know selects nothing.

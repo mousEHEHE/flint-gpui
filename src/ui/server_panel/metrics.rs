@@ -288,9 +288,8 @@ struct ChartPoint {
     reading: Reading,
 }
 
-/// Flat, and faint enough that a full graph is no block of colour.
 fn area_fill(color: Hsla) -> Hsla {
-    color.opacity(0.07)
+    color.opacity(0.17)
 }
 
 fn percent_chart(
@@ -325,7 +324,8 @@ fn network_chart(points: Vec<ChartPoint>, rx_color: Hsla, tx_color: Hsla) -> Any
         .name(tr("In"))
         .y(|point: &ChartPoint| point.reading.tx)
         .stroke(tx_color)
-        .fill(area_fill(tx_color))
+        // Two fills over each other would make a third colour.
+        .fill(gpui::transparent_black())
         .linear()
         .name(tr("Out"))
         .x_axis(false)

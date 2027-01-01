@@ -26,16 +26,16 @@ use zeroize::Zeroizing;
 use crate::connection::Connection;
 use crate::core_errors::tr_error;
 use crate::i18n::{tr, tr_in};
-use crate::preferences::{FolderOwner, Preferences};
+use crate::preferences::FolderOwner;
 use crate::ssh::{AuthError, SftpEvent, SftpHandle, SshConnection, SshConnectionEvent, SshRoute};
 use crate::theme;
 use crate::trf;
-use crate::ui::controls;
+use crate::ui::controls::{self, TabStop as _};
 use crate::ui::file_pane::{
     source_icon, source_pill, EntryRef, FilePane, FilePaneEvent, PaneKind, SourcePillClick,
 };
 use crate::ui::file_pane_keys::{SwitchPane, KEY_CONTEXT};
-use crate::ui::host_icon::{host_glyph, sidebar_glyph_color};
+use crate::ui::host_icon::host_icon;
 use crate::ui::server_session::{
     auth_prompt_card, capitalize_first, failure_message, hop_identity, host_key_card,
     is_alive_after_wake, modal_overlay, set_hop_password, trust_host_key, AnswerHandler,
@@ -53,6 +53,7 @@ use crate::vault::ServerEntrySummary;
 use transfers::Transfer;
 
 /// Narrower than this a pane has no room for names, so the row scrolls.
+const CHOICE_TILE: f32 = 24.;
 const MIN_PANE_WIDTH: f32 = 300.;
 /// How many hosts an empty pane offers right away.
 const OFFERED_HOSTS: usize = 6;
@@ -1235,7 +1236,8 @@ impl FilesView {
     fn render_choice(&self, id: PaneId, cx: &mut Context<Self>) -> AnyElement {
         let row = |row_id: SharedString, icon: AnyElement, name: SharedString, note: String| {
             controls::list_row(row_id, false)
-                .w_full()
+                .tab_button()
+                .cursor_pointer()
                 .gap(rems_from_px(10.))
                 .child(icon)
                 .child(div().flex_1().min_w_0().truncate().child(name))
@@ -1243,6 +1245,7 @@ impl FilesView {
                     div()
                         .max_w(gpui::relative(0.5))
                         .truncate()
+                        .font_family(theme::mono_font())
                         .text_size(rems_from_px(12.))
                         .text_color(theme::text_dim())
                         .child(note),
@@ -1250,36 +1253,45 @@ impl FilesView {
         };
         let local = row(
             "sftp-local".into(),
-            Icon::empty()
-                .path(source_icon(PaneKind::Local))
-                .size(rems_from_px(15.))
-                .text_color(theme::muted_gray())
+            div()
+                .flex_none()
+                .size(rems_from_px(CHOICE_TILE))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(rems_from_px(6.))
+                .bg(theme::accent_soft())
+                .child(
+                    Icon::empty()
+                        .path(source_icon(PaneKind::Local))
+                        .size(rems_from_px(14.))
+                        .text_color(theme::accent()),
+                )
                 .into_any_element(),
             tr("This computer").into(),
             String::new(),
         )
         .on_click(cx.listener(move |this, _, _, cx| this.show_local(id, cx)));
-        let hosts: Vec<_> = self
-            .offered_hosts(cx)
-            .into_iter()
-            .map(|entry| {
-                let host = entry.id;
-                let name = match entry.label.is_empty() {
-                    true => entry.host.clone(),
-                    false => entry.label.clone(),
-                };
-                let os = entry.os.as_deref();
-                let icon = host_glyph(os, 15., sidebar_glyph_color(os, true, true));
-                row(
-                    format!("sftp-host-{host}").into(),
-                    icon.into_any_element(),
-                    name.into(),
-                    format!("{}@{}", entry.username, entry.host),
-                )
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(FilesViewEvent::ConnectRequested { pane: id, host })
-                }))
-            })
+        let hosts = self.offered_hosts(cx).into_iter().map(|entry| {
+            let host = entry.id;
+            let name = match entry.label.is_empty() {
+                true => entry.host.clone(),
+                false => entry.label.clone(),
+            };
+            let os = entry.os.as_deref();
+            row(
+                format!("sftp-host-{host}").into(),
+                host_icon(os, false, theme::solid_card(), CHOICE_TILE),
+                name.into(),
+                format!("{}@{}", entry.username, entry.host),
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(FilesViewEvent::ConnectRequested { pane: id, host })
+            }))
+            .into_any_element()
+        });
+        let rows = std::iter::once(local.into_any_element())
+            .chain(hosts)
             .collect();
         let all = controls::quiet_button("sftp-all-hosts", tr("All hosts\u{2026}")).on_click(
             cx.listener(move |_, _, _, cx| cx.emit(FilesViewEvent::SourcePickerRequested(id))),
@@ -1295,25 +1307,17 @@ impl FilesView {
             .child(
                 v_flex()
                     .w_full()
-                    .max_w(rems_from_px(360.))
-                    .gap(rems_from_px(2.))
+                    .max_w(rems_from_px(420.))
+                    .gap(rems_from_px(12.))
                     .child(
                         div()
-                            .px(rems_from_px(8.))
-                            .pb(rems_from_px(8.))
                             .text_size(rems_from_px(15.))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(theme::text())
                             .child(tr("What should this pane show?")),
                     )
-                    .child(local)
-                    .children(hosts)
-                    .child(
-                        h_flex()
-                            .pt(rems_from_px(10.))
-                            .px(rems_from_px(8.))
-                            .child(all),
-                    ),
+                    .child(controls::group_body(rows))
+                    .child(h_flex().child(all)),
             )
             .into_any_element()
     }
@@ -1435,9 +1439,6 @@ impl Render for FilesView {
         v_flex()
             .size_full()
             .relative()
-            .child(crate::ui::servers_view::list_backdrop(
-                Preferences::is_sidebar_beside_tabs(cx),
-            ))
             .on_action(cx.listener(Self::on_switch_pane))
             .child(
                 h_flex()

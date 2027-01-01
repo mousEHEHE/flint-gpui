@@ -225,7 +225,7 @@ impl Render for FeedbackView {
                     .child(
                         Textarea::new(&self.message)
                             .h(rems_from_px(160.))
-                            .bg(theme::field()),
+                            .bg(theme::input_fill()),
                     )
                     .child(note),
             )

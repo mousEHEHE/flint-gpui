@@ -843,7 +843,7 @@ impl SettingsView {
         } else {
             Textarea::new(&self.add_paste)
                 .h(rems_from_px(120.))
-                .bg(crate::theme::field())
+                .bg(crate::theme::input_fill())
                 .into_any_element()
         };
 
