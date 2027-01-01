@@ -92,10 +92,12 @@ pub fn apply_portable(
     ) else {
         return current.clone();
     };
-    // A new device of someone whose settings are older than this choice: they had the section,
-    // and "hidden" from here would later reach their other devices.
-    if current.applied_settings_version.is_none() && !remote.contains_key("is_agents_shown") {
-        merged.insert("is_agents_shown".into(), true.into());
+    // A new device of someone whose settings are older than these choices: they had the section
+    // and the files, and "hidden" from here would later reach their other devices.
+    for key in ["is_agents_shown", "is_files_shown_on_open"] {
+        if current.applied_settings_version.is_none() && !remote.contains_key(key) {
+            merged.insert(key.into(), true.into());
+        }
     }
     for (key, _) in SYNCED_SETTINGS {
         let Some(value) = remote.get(key) else {

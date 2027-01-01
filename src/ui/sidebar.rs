@@ -1221,8 +1221,22 @@ impl Sidebar {
             |_, cx| cx.emit(SidebarEvent::ShowAllHosts),
             cx,
         )];
-        // With the tabs on top SFTP and the grid are tabs.
-        if !is_tabs_on_top {
+        // With the tabs on top SFTP and the grid are tabs, and the sidebar
+        // leads to what Termius has in its own, in the same order.
+        if is_tabs_on_top {
+            for section in VAULT_SECTIONS {
+                rows.push(self.nav_row(
+                    ("sidebar-section", section as usize),
+                    section.icon(),
+                    section.label().into(),
+                    None,
+                    self.settings_section == Some(section),
+                    None,
+                    move |_, cx| cx.emit(SidebarEvent::ShowSettingsSection(section)),
+                    cx,
+                ));
+            }
+        } else {
             rows.push(self.nav_row(
                 "sidebar-sftp",
                 Icon::empty().path("icons/arrow-left-right.svg"),
@@ -1231,19 +1245,6 @@ impl Sidebar {
                 self.is_files_shown,
                 None,
                 |_, cx| cx.emit(SidebarEvent::ShowFiles),
-                cx,
-            ));
-        }
-        // What Termius has in its sidebar, in the same order.
-        for section in VAULT_SECTIONS {
-            rows.push(self.nav_row(
-                ("sidebar-section", section as usize),
-                section.icon(),
-                section.label().into(),
-                None,
-                self.settings_section == Some(section),
-                None,
-                move |_, cx| cx.emit(SidebarEvent::ShowSettingsSection(section)),
                 cx,
             ));
         }
@@ -1986,7 +1987,7 @@ fn settings_nav(
             .iter()
             .copied()
             .filter(|section| is_agents_listed || *section != SettingsSection::Agents)
-            .filter(|section| !section.is_in_main_sidebar());
+            .filter(|section| !section.is_in_main_sidebar(cx));
         rows.extend(listed.map(section_row));
     }
     rows
@@ -2132,7 +2133,7 @@ impl Render for Sidebar {
         self.host_colors = crate::ui::host_color::all(&self.vault_state, cx);
         let nav_section = self
             .settings_section
-            .filter(|section| !section.is_in_main_sidebar());
+            .filter(|section| !section.is_in_main_sidebar(cx));
         let content = match nav_section {
             Some(section) => {
                 let vault = self.vault_state.read(cx).manager();

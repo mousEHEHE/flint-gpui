@@ -814,7 +814,7 @@ impl AppView {
     fn is_vault_page_open(&self, cx: &App) -> bool {
         self.settings_view
             .as_ref()
-            .is_some_and(|settings| settings.read(cx).active_section().is_in_main_sidebar())
+            .is_some_and(|settings| settings.read(cx).active_section().is_in_main_sidebar(cx))
     }
 
     fn toggle_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {

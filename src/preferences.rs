@@ -664,8 +664,9 @@ pub struct Preferences {
     /// uploads come from Finder or Explorer.
     #[serde(default)]
     pub is_second_pane_shown: bool,
-    /// Whether a server just opened shows its files beside the terminal.
-    #[serde(default)]
+    /// Whether a server just opened shows its files beside the terminal. Off for a new
+    /// install; a file without the choice is from 0.3.2 or older, where they always showed.
+    #[serde(default = "default_true")]
     pub is_files_shown_on_open: bool,
     #[serde(default)]
     pub tabs_placement: TabsPlacement,
@@ -1747,6 +1748,7 @@ impl Preferences {
                 tracing::warn!(?e, "invalid preferences.json, using defaults");
                 Self {
                     is_agents_shown: true,
+                    is_files_shown_on_open: true,
                     ..Self::default()
                 }
             }
@@ -2172,7 +2174,8 @@ mod tests {
     fn the_termius_layout_is_off_when_missing_and_round_trips() {
         let mut prefs: Preferences = serde_json::from_str(r#"{"theme":"light"}"#).unwrap();
         assert!(!prefs.is_termius_layout());
-        assert!(!prefs.is_files_shown_on_open);
+        assert!(prefs.is_files_shown_on_open);
+        assert!(!Preferences::default().is_files_shown_on_open);
 
         prefs.set_termius_layout(true);
         let json = serde_json::to_string(&prefs).unwrap();
