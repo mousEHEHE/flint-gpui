@@ -22,7 +22,7 @@ use crate::i18n::tr;
 use crate::preferences::Preferences;
 use crate::theme as flint_theme;
 use crate::ui::context_menu::{ContextMenuItem, PopoverMenu};
-use crate::ui::rems_from_px;
+use crate::ui::{raise, rems_from_px};
 
 pub(crate) const PAGE_WIDTH: f32 = 640.;
 pub(crate) const PAGE_MARGIN: f32 = 48.;
@@ -204,11 +204,8 @@ pub(crate) fn group_label(label: impl Into<SharedString>) -> Div {
 
 /// Rows on a card, with a hairline between two rows.
 pub(crate) fn group_body(rows: Vec<AnyElement>) -> Div {
-    v_flex()
+    raise(v_flex())
         .rounded(rems_from_px(flint_theme::control_radius() + 2.))
-        .border_1()
-        .border_color(flint_theme::card_edge())
-        .bg(flint_theme::card())
         .children(with_hairlines(rows).map(|row| row.px(rems_from_px(ROW_INSET))))
 }
 

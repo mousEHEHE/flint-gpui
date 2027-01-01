@@ -104,6 +104,15 @@ pub fn float_chrome<E: gpui::Styled>(element: E) -> E {
         .shadow(float_shadow())
 }
 
+/// The look of a card on a page: lit from above, with an edge.
+pub fn raise<E: gpui::Styled>(element: E) -> E {
+    element
+        .bg(crate::theme::card_fill())
+        .border_1()
+        .border_color(crate::theme::border())
+        .shadow(crate::theme::card_shadow())
+}
+
 /// Puts the text of a toast level with its icon, which gpui-component keeps 18px from the top.
 pub const TOAST_PADDING: gpui::Pixels = gpui::px(17.);
 
@@ -201,7 +210,7 @@ pub const DIALOG_NOTES: gpui::Pixels = gpui::px(580.);
 pub const DIALOG_HIGHLIGHT: gpui::Pixels = gpui::px(680.);
 
 /// The soft shadow a dialog casts, so every dialog sits at the same height.
-/// Menus and popovers cast the lighter `float_shadow`; nothing else has one.
+/// Menus and popovers cast the lighter `float_shadow`, cards `theme::card_shadow`.
 pub fn modal_shadow() -> Vec<gpui::BoxShadow> {
     drop_shadow(crate::theme::modal_shadow())
 }

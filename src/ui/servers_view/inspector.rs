@@ -7,8 +7,8 @@ use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon};
 use uuid::Uuid;
 
 use super::{
-    address_line, host_name, key_chip, online_dot, quiet_icon_button, seam_line, tag_chip,
-    HostScope, ServersView, ServersViewEvent,
+    address_line, card_radius, host_name, key_chip, online_dot, quiet_icon_button, seam_line,
+    tag_chip, HostScope, ServersView, ServersViewEvent,
 };
 use crate::i18n::tr;
 use crate::preferences::Preferences;
@@ -502,11 +502,10 @@ impl ServersView {
                     .into_any_element()
             });
 
-        let facts = v_flex()
+        let facts = crate::ui::raise(v_flex())
             .px(rems_from_px(12.))
             .py(rems_from_px(6.))
             .rounded(rems_from_px(card_radius()))
-            .bg(flint_theme::card())
             .child(info_row(
                 tr("Address"),
                 mono(crate::ui::bracket_ipv6(&summary.host)),
@@ -564,10 +563,6 @@ fn section_label(text: &'static str) -> Div {
         .font_weight(gpui::FontWeight::SEMIBOLD)
         .text_color(flint_theme::muted_gray())
         .child(text)
-}
-
-fn card_radius() -> f32 {
-    flint_theme::control_radius() + 2.
 }
 
 fn info_row(label: &'static str, value: AnyElement) -> Div {

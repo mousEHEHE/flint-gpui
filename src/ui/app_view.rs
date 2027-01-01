@@ -5253,6 +5253,10 @@ impl Render for AppView {
                         .overflow_hidden()
                         .when(is_settings_screen, |body| {
                             body.child(crate::ui::servers_view::list_backdrop(is_sidebar_shown))
+                                // Under a title row it would start with a step.
+                                .when(!has_title_row, |body| {
+                                    body.child(crate::ui::servers_view::page_glow())
+                                })
                         })
                         .child(active_body),
                 )

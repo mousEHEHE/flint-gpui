@@ -1,13 +1,13 @@
-//! The tile in front of a host: the mark of the system it runs, tinted in
-//! that system's colour, with a dot on its corner while a session is open.
+//! The tile in front of a host: the mark of the system it runs on that
+//! system's colour, with a dot on its corner while a session is open.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    canvas, div, point, svg, Animation, AnimationExt as _, AnyElement, App, Bounds, Hsla, Pixels,
-    Point, SharedString, Window,
+    canvas, div, linear_color_stop, linear_gradient, point, svg, Animation, AnimationExt as _,
+    AnyElement, App, Bounds, Hsla, Pixels, Point, SharedString, Window,
 };
 
 use crate::theme;
@@ -15,8 +15,11 @@ use crate::ui::{motion, rems_from_px};
 
 /// Clear space around a moving tile, see [`motion::paint_picture`].
 const TILE_MARGIN: f32 = 4.;
-/// How strong the system's colour is under its mark.
-const TILE_TINT: f32 = 0.17;
+/// A white mark needs this much contrast, so the tile under it gets darker until it has it.
+const MARK_MIN_CONTRAST: f32 = 3.;
+/// Below this the colour is a bright yellow or green: darker it would be brown, so its
+/// mark is dark instead.
+const WHITE_MARK_MIN_CONTRAST: f32 = 1.9;
 /// On the light theme a mark is never lighter than this, so the pale brand
 /// colours (the penguin's yellow, Alma's green) keep 3:1 against their tile.
 const LIGHT_GLYPH_MAX_LIGHTNESS: f32 = 0.3;
@@ -90,7 +93,11 @@ pub fn host_icon(os: Option<&str>, is_connected: bool, ring: Hsla, tile_size: f3
         .items_center()
         .justify_center()
         .rounded(rems_from_px(tile_radius(tile_size)))
-        .bg(tile)
+        .bg(linear_gradient(
+            180.,
+            linear_color_stop(theme::mix(tile, gpui::white(), 0.14), 0.),
+            linear_color_stop(tile, 1.),
+        ))
         .child(
             svg()
                 .path(icon)
@@ -134,15 +141,23 @@ fn glyph_size(tile_size: f32) -> f32 {
 fn tile_look(os: Option<&str>) -> (Hsla, Hsla, &'static str) {
     match os.and_then(distro_mark) {
         Some(mark) => {
-            let color: Hsla = gpui::rgb(mark.color).into();
-            (
-                color.opacity(TILE_TINT),
-                glyph_color(color, theme::is_light()),
-                mark.icon,
-            )
+            let (tile, glyph) = tile_colors(gpui::rgb(mark.color).into());
+            (tile, glyph, mark.icon)
         }
-        None => (theme::field(), theme::text_dim(), "icons/server.svg"),
+        None => (theme::neutral_tile(), gpui::white(), "icons/server.svg"),
     }
+}
+
+fn tile_colors(brand: Hsla) -> (Hsla, Hsla) {
+    let white = gpui::white();
+    if theme::contrast(white, brand) < WHITE_MARK_MIN_CONTRAST {
+        return (brand, gpui::rgb(0x1C1C1E).into());
+    }
+    let mut tile = brand;
+    while theme::contrast(white, tile) < MARK_MIN_CONTRAST {
+        tile.l *= 0.97;
+    }
+    (tile, white)
 }
 
 /// Neighbours differ in colour, also where the end meets the start.
@@ -412,6 +427,15 @@ mod tests {
     }
 
     #[test]
+    fn every_mark_stands_out_on_its_tile() {
+        for (name, mark) in MARKS {
+            let (tile, glyph) = tile_colors(gpui::rgb(mark.color).into());
+            let ratio = theme::contrast(glyph, tile);
+            assert!(ratio >= MARK_MIN_CONTRAST, "{name}: {ratio:.2}");
+        }
+    }
+
+    #[test]
     fn a_distro_wins_over_the_linux_in_its_name() {
         assert_eq!(
             icon_for("Debian GNU/Linux 12"),
@@ -474,30 +498,15 @@ mod tests {
         0.2126 * channel(rgba.r) + 0.7152 * channel(rgba.g) + 0.0722 * channel(rgba.b)
     }
 
-    /// `tint` at `alpha` over the opaque `ground`.
-    fn blend(tint: Hsla, alpha: f32, ground: Hsla) -> Hsla {
-        let (t, g) = (gpui::Rgba::from(tint), gpui::Rgba::from(ground));
-        let mix = |a: f32, b: f32| a * alpha + b * (1. - alpha);
-        gpui::Rgba {
-            r: mix(t.r, g.r),
-            g: mix(t.g, g.g),
-            b: mix(t.b, g.b),
-            a: 1.,
-        }
-        .into()
-    }
-
-    /// Marks are graphics, so they need 3:1 against their tile, which sits
-    /// on the host card (`card` of each theme).
+    /// Marks are graphics, so they need 3:1 against the page where they have no tile.
     #[test]
-    fn every_mark_reads_against_its_tile_on_both_themes() {
-        for (is_light, card) in [(false, 0x272A32), (true, 0xF7F8FA)] {
-            let card: Hsla = gpui::rgb(card).into();
+    fn every_bare_mark_reads_on_both_themes() {
+        for (is_light, page) in [(false, 0x272A32), (true, 0xF7F8FA)] {
+            let page: Hsla = gpui::rgb(page).into();
             for (name, mark) in MARKS {
                 let color: Hsla = gpui::rgb(mark.color).into();
-                let tile = blend(color, TILE_TINT, card);
                 let glyph = glyph_color(color, is_light);
-                let (a, b) = (luminance(glyph), luminance(tile));
+                let (a, b) = (luminance(glyph), luminance(page));
                 let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
                 assert!(
                     ratio >= 3.,

@@ -306,14 +306,11 @@ fn storage_card(
     points: [&'static str; 2],
     button: Button,
 ) -> Div {
-    v_flex()
+    crate::ui::raise(v_flex())
         .w(rems_from_px(STORAGE_CARD_WIDTH))
         .p(rems_from_px(16.))
         .gap(rems_from_px(14.))
         .rounded(rems_from_px(crate::theme::control_radius() + 2.))
-        .border_1()
-        .border_color(crate::theme::card_edge())
-        .bg(crate::theme::card())
         .child(picture.h(rems_from_px(96.)).items_center().justify_center())
         .child(
             div()

@@ -35,7 +35,7 @@ use crate::ui::file_pane::{
     source_icon, source_pill, EntryRef, FilePane, FilePaneEvent, PaneKind, SourcePillClick,
 };
 use crate::ui::file_pane_keys::{SwitchPane, KEY_CONTEXT};
-use crate::ui::host_icon::host_glyph;
+use crate::ui::host_icon::{host_glyph, sidebar_glyph_color};
 use crate::ui::server_session::{
     auth_prompt_card, capitalize_first, failure_message, hop_identity, host_key_card,
     is_alive_after_wake, modal_overlay, set_hop_password, trust_host_key, AnswerHandler,
@@ -1268,7 +1268,8 @@ impl FilesView {
                     true => entry.host.clone(),
                     false => entry.label.clone(),
                 };
-                let icon = host_glyph(entry.os.as_deref(), 15., theme::muted_gray());
+                let os = entry.os.as_deref();
+                let icon = host_glyph(os, 15., sidebar_glyph_color(os, true, true));
                 row(
                     format!("sftp-host-{host}").into(),
                     icon.into_any_element(),

@@ -3682,12 +3682,16 @@ fn entry_row(
 
     let opens_as_folder = entry.opens_as_folder();
     let icon = match (opens_as_folder, entry.link_target.is_some()) {
-        (true, false) => "icons/folder-closed.svg",
+        (true, false) => "icons/folder-filled.svg",
         (true, true) => "icons/folder-symlink.svg",
         (false, false) => "icons/file.svg",
         (false, true) => "icons/file-symlink.svg",
     };
-    let icon_color = if opens_as_folder { muted_fg } else { dim_fg };
+    let icon_color = match opens_as_folder {
+        true if entry.name.starts_with('.') => crate::theme::accent().opacity(0.55),
+        true => crate::theme::accent(),
+        false => dim_fg,
+    };
     let perms_str: SharedString = entry
         .permissions
         .map(|mode| unix_mode_string(mode, entry.is_dir))

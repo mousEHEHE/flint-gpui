@@ -517,12 +517,9 @@ fn row_card(rows: Vec<AnyElement>) -> Div {
 }
 
 fn card() -> Div {
-    v_flex()
+    crate::ui::raise(v_flex())
         .flex_none()
         .rounded(rems_from_px(theme::control_radius() + 2.))
-        .border_1()
-        .border_color(theme::card_edge())
-        .bg(theme::card())
 }
 
 fn note(text: impl Into<gpui::SharedString>) -> Div {

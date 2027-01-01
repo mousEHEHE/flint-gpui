@@ -1101,7 +1101,7 @@ impl Sidebar {
     fn nav_row(
         &self,
         id: impl Into<gpui::ElementId>,
-        icon: AnyElement,
+        icon: Icon,
         label: SharedString,
         count: Option<usize>,
         is_active: bool,
@@ -1110,6 +1110,10 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let text = cx.theme().foreground;
+        let icon_color = match is_active {
+            true => flint_theme::accent(),
+            false => flint_theme::muted_gray(),
+        };
         h_flex()
             .id(id)
             .tab_button()
@@ -1137,7 +1141,7 @@ impl Sidebar {
                     .w(rems_from_px(15.))
                     .flex()
                     .justify_center()
-                    .child(icon),
+                    .child(icon.size(rems_from_px(15.)).text_color(icon_color)),
             )
             .child(div().flex_1().min_w_0().truncate().child(label))
             // On the selected fill the dim colour falls below AA contrast.
@@ -1190,7 +1194,6 @@ impl Sidebar {
         ui_idx: &mut usize,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let icon_color = flint_theme::muted_gray();
         let is_grid_in_front = self.grid_row.is_some_and(|grid| grid.is_shown);
         let is_list_in_front = self.settings_section.is_none()
             && self.active_server_id.is_none()
@@ -1205,11 +1208,7 @@ impl Sidebar {
         };
         let mut rows = vec![self.nav_row(
             "sidebar-all-hosts",
-            Icon::empty()
-                .path("icons/servers.svg")
-                .size(rems_from_px(15.))
-                .text_color(icon_color)
-                .into_any_element(),
+            Icon::empty().path("icons/servers.svg"),
             all_hosts.into(),
             Some(entries.len()),
             is_list_in_front && (has_group_cards || self.scope == HostScope::All),
@@ -1219,23 +1218,11 @@ impl Sidebar {
         )];
         // With the tabs on top SFTP and the grid are tabs, and the sidebar
         // leads to what Termius has in its own, in the same order.
-        let icon = |path: &'static str| {
-            Icon::empty()
-                .path(path)
-                .size(rems_from_px(15.))
-                .text_color(icon_color)
-                .into_any_element()
-        };
         if is_tabs_on_top {
             for section in VAULT_SECTIONS {
-                let icon = section
-                    .icon()
-                    .size(rems_from_px(15.))
-                    .text_color(icon_color)
-                    .into_any_element();
                 rows.push(self.nav_row(
                     ("sidebar-section", section as usize),
-                    icon,
+                    section.icon(),
                     section.label().into(),
                     None,
                     self.settings_section == Some(section),
@@ -1247,7 +1234,7 @@ impl Sidebar {
         } else {
             rows.push(self.nav_row(
                 "sidebar-sftp",
-                icon("icons/arrow-left-right.svg"),
+                Icon::empty().path("icons/arrow-left-right.svg"),
                 "SFTP".into(),
                 None,
                 self.is_files_shown,
@@ -1257,22 +1244,16 @@ impl Sidebar {
             ));
         }
         if let Some(grid) = self.grid_row.filter(|_| !is_tabs_on_top) {
-            rows.push(
-                self.nav_row(
-                    "sidebar-grid",
-                    Icon::empty()
-                        .path("icons/layout-grid.svg")
-                        .size(rems_from_px(15.))
-                        .text_color(icon_color)
-                        .into_any_element(),
-                    tr("Terminal grid").into(),
-                    Some(grid.terminal_count),
-                    is_grid_in_front,
-                    None,
-                    |_, cx| cx.emit(SidebarEvent::ShowGrid),
-                    cx,
-                ),
-            );
+            rows.push(self.nav_row(
+                "sidebar-grid",
+                Icon::empty().path("icons/layout-grid.svg"),
+                tr("Terminal grid").into(),
+                Some(grid.terminal_count),
+                is_grid_in_front,
+                None,
+                |_, cx| cx.emit(SidebarEvent::ShowGrid),
+                cx,
+            ));
         }
         if has_group_cards || !Preferences::is_sidebar_groups_shown(cx) {
             return rows;
@@ -1294,22 +1275,16 @@ impl Sidebar {
             let is_open = Preferences::is_sidebar_group_open(id, cx);
             let path = group.to_string();
             let is_shown_in_list = matches!(&self.scope, HostScope::Group(shown) if shown == group);
-            rows.push(
-                self.nav_row(
-                    SharedString::from(format!("sidebar-group-{id}")),
-                    Icon::empty()
-                        .path("icons/folder.svg")
-                        .size(rems_from_px(14.))
-                        .text_color(icon_color)
-                        .into_any_element(),
-                    group.to_string().into(),
-                    Some(hosts.len()),
-                    is_list_in_front && is_shown_in_list,
-                    Some((id, is_open)),
-                    move |_, cx| cx.emit(SidebarEvent::ShowGroup(path.clone())),
-                    cx,
-                ),
-            );
+            rows.push(self.nav_row(
+                SharedString::from(format!("sidebar-group-{id}")),
+                Icon::empty().path("icons/folder.svg"),
+                group.to_string().into(),
+                Some(hosts.len()),
+                is_list_in_front && is_shown_in_list,
+                Some((id, is_open)),
+                move |_, cx| cx.emit(SidebarEvent::ShowGroup(path.clone())),
+                cx,
+            ));
             if !is_open {
                 continue;
             }
@@ -1960,37 +1935,38 @@ fn settings_nav(
         return rows.chain(empty).collect();
     }
 
-    let section_row = |section: SettingsSection| {
-        let is_current = section == current;
-        settings_row(("sidebar-settings-section", section as usize), cx)
-            .text_color(text)
-            .when(is_current, |el| {
-                el.bg(flint_theme::row_selected())
-                    .hover(|s| s.bg(flint_theme::row_selected_hover()))
-            })
-            .when(!is_current, |el| {
-                el.hover(|s| s.bg(flint_theme::row_hover()))
-                    .active(|s| s.bg(flint_theme::element_active()))
-            })
-            .child(
-                div()
-                    .flex_none()
-                    .w(rems_from_px(15.))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        section
-                            .icon()
-                            .size(rems_from_px(15.))
-                            .text_color(flint_theme::muted_gray()),
-                    ),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(section.label()))
-            .on_click(
-                cx.listener(move |_, _, _, cx| cx.emit(SidebarEvent::ShowSettingsSection(section))),
-            )
-            .into_any_element()
-    };
+    let section_row =
+        |section: SettingsSection| {
+            let is_current = section == current;
+            settings_row(("sidebar-settings-section", section as usize), cx)
+                .text_color(text)
+                .when(is_current, |el| {
+                    el.bg(flint_theme::row_selected())
+                        .hover(|s| s.bg(flint_theme::row_selected_hover()))
+                })
+                .when(!is_current, |el| {
+                    el.hover(|s| s.bg(flint_theme::row_hover()))
+                        .active(|s| s.bg(flint_theme::element_active()))
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .w(rems_from_px(15.))
+                        .flex()
+                        .justify_center()
+                        .child(section.icon().size(rems_from_px(15.)).text_color(
+                            match is_current {
+                                true => flint_theme::accent(),
+                                false => flint_theme::muted_gray(),
+                            },
+                        )),
+                )
+                .child(div().flex_1().min_w_0().truncate().child(section.label()))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    cx.emit(SidebarEvent::ShowSettingsSection(section))
+                }))
+                .into_any_element()
+        };
     let mut rows = Vec::new();
     for sections in SECTION_GROUPS {
         if !rows.is_empty() {

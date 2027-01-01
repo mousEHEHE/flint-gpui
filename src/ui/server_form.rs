@@ -3087,11 +3087,8 @@ impl ServerFormView {
             )
             .when(count > 0, |el| {
                 el.child(
-                    v_flex()
+                    crate::ui::raise(v_flex())
                         .rounded(rems_from_px(9.))
-                        .border_1()
-                        .border_color(crate::theme::border())
-                        .bg(crate::theme::card())
                         .children(rows),
                 )
             })

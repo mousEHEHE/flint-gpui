@@ -1,6 +1,7 @@
 //! The host list as cards: the folders first, then the hosts, as in Termius.
 
 use super::*;
+use crate::ui::raise;
 
 const CARD_HEIGHT: f32 = 60.;
 const CARD_GAP: f32 = 8.;
@@ -102,17 +103,19 @@ impl ServersView {
     fn group_card(&self, group: &GroupCard, cx: &mut Context<Self>) -> gpui::AnyElement {
         let (id, scope) = (group.id, HostScope::Group(group.path.clone()));
         let count = trn!(group.count, "{count} host", "{count} hosts");
-        h_flex()
+        raise(h_flex())
             .id(SharedString::from(format!("group-card-{}", group.path)))
             .w_full()
             .h(rems_from_px(CARD_HEIGHT))
             .px(rems_from_px(12.))
             .gap(rems_from_px(12.))
             .items_center()
-            .rounded(rems_from_px(flint_theme::control_radius()))
-            .bg(flint_theme::card())
+            .rounded(rems_from_px(card_radius()))
             .cursor_pointer()
-            .hover(|s| s.bg(flint_theme::row_hover()))
+            .hover(|s| {
+                s.bg(flint_theme::card_fill_hover())
+                    .border_color(flint_theme::border_focused())
+            })
             .drag_over::<DraggedHosts>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(move |this, dragged: &DraggedHosts, _, cx| {
                 this.selected.clear();
@@ -134,7 +137,7 @@ impl ServersView {
                     .bg(flint_theme::accent_soft())
                     .child(
                         Icon::empty()
-                            .path("icons/folder.svg")
+                            .path("icons/folder-filled.svg")
                             .size(rems_from_px(18.))
                             .text_color(flint_theme::accent()),
                     ),
@@ -172,17 +175,17 @@ impl ServersView {
     ) -> gpui::AnyElement {
         let is_connected = self.is_connected(entry.id);
         let presence = self.row_presence(ix);
-        self.host_frame(ix, entry, Some(flint_theme::card()), cx)
+        self.host_frame(ix, entry, true, cx)
             .opacity(presence)
             .h(rems_from_px(CARD_HEIGHT))
             .px(rems_from_px(12.))
             .gap(rems_from_px(12.))
-            .rounded(rems_from_px(flint_theme::control_radius()))
+            .rounded(rems_from_px(card_radius()))
             .overflow_hidden()
             .child(host_icon(
                 entry.os.as_deref(),
                 is_connected,
-                flint_theme::card(),
+                flint_theme::solid_card(),
                 CARD_TILE,
             ))
             .child(card_text(
@@ -195,7 +198,7 @@ impl ServersView {
                     .right(rems_from_px(8.))
                     .rounded(rems_from_px(flint_theme::row_radius()))
                     // Over the end of a long name.
-                    .bg(flint_theme::list_background()),
+                    .bg(flint_theme::solid_card()),
             )
             .into_any_element()
     }

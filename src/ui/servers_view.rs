@@ -1225,7 +1225,7 @@ impl ServersView {
             .gap(rems_from_px(6.))
             .items_center()
             .rounded(rems_from_px(flint_theme::row_radius()))
-            .bg(flint_theme::card())
+            .bg(flint_theme::field())
             .drag_over::<DraggedHosts>(|style, _, _, cx| style.bg(cx.theme().drop_target))
             .on_drop(cx.listener(move |this, dragged: &DraggedHosts, _, cx| {
                 this.selected.clear();
@@ -1353,7 +1353,7 @@ impl ServersView {
         &self,
         ix: usize,
         entry: &ServerEntrySummary,
-        fill: Option<gpui::Hsla>,
+        is_card: bool,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let id = entry.id;
@@ -1362,15 +1362,21 @@ impl ServersView {
             1 => host_name(entry).into(),
             count => trn!(count, "{count} host", "{count} hosts").into(),
         };
-        let (fill, hover_fill) = if self.selected.contains(&id) {
-            (
-                Some(flint_theme::row_selected()),
-                flint_theme::row_selected_hover(),
-            )
-        } else if self.open_menu_for == Some(id) {
-            (Some(flint_theme::row_hover()), flint_theme::row_hover())
-        } else {
-            (fill, flint_theme::row_hover())
+        let is_selected = self.selected.contains(&id);
+        let (hover_fill, hover_edge) = match (is_selected, is_card) {
+            (true, _) => (
+                flint_theme::row_selected_hover().into(),
+                flint_theme::accent(),
+            ),
+            (false, true) => (
+                flint_theme::card_fill_hover(),
+                flint_theme::border_focused(),
+            ),
+            (false, false) => (flint_theme::row_hover().into(), flint_theme::border()),
+        };
+        let fill = match is_selected {
+            true => Some(flint_theme::row_selected().into()),
+            false => (self.open_menu_for == Some(id)).then_some(hover_fill),
         };
         let entry = entry.clone();
         h_flex()
@@ -1380,8 +1386,12 @@ impl ServersView {
             .w_full()
             .items_center()
             .cursor_pointer()
-            .when_some(fill, |row, fill| row.bg(fill))
-            .hover(move |s| s.bg(hover_fill))
+            .when(is_card, crate::ui::raise)
+            .when(is_card && is_selected, |card| {
+                card.border_color(flint_theme::accent())
+            })
+            .when_some(fill, |row, fill: gpui::Background| row.bg(fill))
+            .hover(move |s| s.bg(hover_fill).border_color(hover_edge))
             .on_drag(dragged, move |_, _, _, cx| {
                 cx.new(|_| DraggedHostsPreview(drag_label.clone()))
             })
@@ -1457,7 +1467,7 @@ impl ServersView {
         let presence = self.row_presence(ix);
         let is_sliding = presence < 1. && self.arrival.is_some_and(|a| !a.is_from_draft);
 
-        self.host_frame(ix, entry, None, cx)
+        self.host_frame(ix, entry, false, cx)
             .when(is_sliding, |row| {
                 row.left(rems_from_px(ROW_SHIFT * (1. - presence)))
                     .opacity(presence)
@@ -1527,6 +1537,21 @@ pub(crate) fn list_backdrop(is_beside_sidebar: bool) -> Div {
         .size_full()
         .child(div().flex_1().h_full().bg(flint_theme::list_background()))
         .when(is_beside_sidebar, |row| row.child(seam_line()))
+}
+
+fn card_radius() -> f32 {
+    flint_theme::control_radius() + 2.
+}
+
+/// Between a page's fill and its content.
+pub(crate) fn page_glow() -> Div {
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h(rems_from_px(260.))
+        .bg(flint_theme::page_glow())
 }
 
 /// The inspector and the form step aside rather than squeeze the list below this.
@@ -2686,6 +2711,7 @@ impl Render for ServersView {
             }))
             .on_action(cx.listener(|this, _: &Escape, window, cx| this.leave_search(window, cx)))
             .child(list_backdrop(Preferences::is_sidebar_shown(cx)))
+            .child(page_glow())
             .child(toolbar)
             .children(selection_bar.map(|bar| div().pt(rems_from_px(6.)).child(bar)))
             .child(body);

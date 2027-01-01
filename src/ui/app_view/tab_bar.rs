@@ -6,7 +6,7 @@ use super::*;
 use crate::theme;
 use crate::ui::context_menu::{ContextMenu, ContextMenuItem};
 use crate::ui::controls::TabStop as _;
-use crate::ui::host_icon::host_glyph;
+use crate::ui::host_icon::{host_glyph, sidebar_glyph_color};
 use crate::ui::keymap;
 use crate::ui::shortcut_hints::{badge, tab_key};
 use crate::ui::sidebar::{session_dot, status_dot};
@@ -43,8 +43,16 @@ fn tab(id: impl Into<gpui::ElementId>, is_active: bool) -> Stateful<gpui::Div> {
         })
 }
 
-fn tab_icon(path: &'static str) -> Icon {
-    Icon::empty().path(path).size(rems_from_px(15.)).flex_none()
+fn tab_icon(path: &'static str, is_active: bool) -> Icon {
+    let color = match is_active {
+        true => theme::accent(),
+        false => theme::muted_gray(),
+    };
+    Icon::empty()
+        .path(path)
+        .size(rems_from_px(15.))
+        .flex_none()
+        .text_color(color)
 }
 
 /// Shows on the tab in front, and on the others under the mouse.
@@ -83,14 +91,17 @@ impl AppView {
                 && !self.is_files_shown;
         let hosts = tab("tab-hosts", is_hosts)
             .flex_none()
-            .child(tab_icon("icons/servers.svg"))
+            .child(tab_icon("icons/servers.svg", is_hosts))
             .child(tr("Hosts"))
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave_settings_for(window, cx, |this, _, cx| this.show_all_servers(cx))
             }));
         let files = tab("tab-sftp", is_page && self.is_files_shown)
             .flex_none()
-            .child(tab_icon("icons/arrow-left-right.svg"))
+            .child(tab_icon(
+                "icons/arrow-left-right.svg",
+                is_page && self.is_files_shown,
+            ))
             .child("SFTP")
             .on_click(cx.listener(|this, _, window, cx| {
                 this.leave_settings_for(window, cx, Self::show_files)
@@ -206,7 +217,7 @@ impl AppView {
             .group("session-tab")
             .flex_none()
             .w(rems_from_px(150.))
-            .child(tab_icon("icons/layout-grid.svg"))
+            .child(tab_icon("icons/layout-grid.svg", is_active))
             .child(div().flex_1().min_w_0().truncate().child("Workspace"))
             .child(close)
             .on_click(cx.listener(|this, _, window, cx| {
@@ -238,17 +249,16 @@ impl AppView {
             true => tr("Local terminal").into(),
             false => session.conn_info.display_name().to_string().into(),
         };
-        let ink = if is_active {
-            theme::text()
-        } else {
-            theme::muted_gray()
-        };
         let icon = match session.is_local {
             true => Icon::new(IconName::SquareTerminal)
                 .size(rems_from_px(14.))
                 .flex_none()
                 .into_any_element(),
-            false => host_glyph(session.os.as_deref(), 14., ink).into_any_element(),
+            false => {
+                let os = session.os.as_deref();
+                let color = sidebar_glyph_color(os, is_active, true);
+                host_glyph(os, 14., color).into_any_element()
+            }
         };
         let unseen = session
             .unseen

@@ -15,8 +15,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, LazyLock, PoisonError, RwLock};
 
 use gpui::{
-    px, size, App, Hsla, Pixels, SharedString, Size, Window, WindowAppearance,
-    WindowBackgroundAppearance,
+    linear_color_stop, linear_gradient, point, px, size, App, Background, BoxShadow, Hsla, Pixels,
+    SharedString, Size, Window, WindowAppearance, WindowBackgroundAppearance,
 };
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::theme::{Theme, ThemeMode, ThemeTokens};
@@ -456,8 +456,6 @@ struct OnScreen {
 
 const DIM_MIN_CONTRAST: f32 = 4.5;
 const PLACEHOLDER_MIN_CONTRAST: f32 = 4.0;
-/// A card this close to the page's colour needs a line around it.
-const CARD_MIN_CONTRAST: f32 = 1.07;
 const SWITCH_MIN_CONTRAST: f32 = 3.0;
 
 impl OnScreen {
@@ -1126,17 +1124,62 @@ pub fn card() -> Hsla {
     active().card_background
 }
 
-/// The edge of a card: none, or a hairline where its tone is too close to the page's.
-pub fn card_edge() -> Hsla {
-    let page = Hsla {
-        a: 1.,
-        ..list_background()
-    };
-    if contrast(over(card(), page), page) < CARD_MIN_CONTRAST {
-        border()
-    } else {
-        gpui::transparent_black()
+/// A card as it looks on the page, for what has to hide something behind it.
+pub fn solid_card() -> Hsla {
+    over(card(), list_background().alpha(1.))
+}
+
+pub fn card_fill() -> Background {
+    lit_from_above(card())
+}
+
+pub fn card_fill_hover() -> Background {
+    let toward = if is_light() { text() } else { gpui::white() };
+    lit_from_above(mix(card(), toward, 0.04))
+}
+
+/// On a light theme the card's shadow does this job.
+fn lit_from_above(fill: Hsla) -> Background {
+    if is_light() {
+        return fill.into();
     }
+    linear_gradient(
+        180.,
+        linear_color_stop(mix(fill, gpui::white(), 0.035), 0.),
+        linear_color_stop(fill, 1.),
+    )
+}
+
+pub fn card_shadow() -> Vec<BoxShadow> {
+    let (color, blur, inset) = match is_light() {
+        // The shadow is also drawn under the card, so it would show through this one.
+        true if card().a < 1. => return Vec::new(),
+        true => (gpui::black().opacity(0.07), 3., false),
+        false => (gpui::white().opacity(0.05), 0., true),
+    };
+    vec![BoxShadow {
+        color,
+        offset: point(px(0.), px(1.)),
+        blur_radius: px(blur),
+        spread_radius: px(0.),
+        inset,
+    }]
+}
+
+/// A little accent at the top of a page, gone at the bottom of its element.
+pub fn page_glow() -> Background {
+    let strength = if is_light() { 0.05 } else { 0.07 };
+    linear_gradient(
+        180.,
+        linear_color_stop(accent().opacity(strength), 0.),
+        linear_color_stop(accent().opacity(0.), 1.),
+    )
+}
+
+/// The tile of a host whose system is not known.
+pub fn neutral_tile() -> Hsla {
+    let amount = if is_light() { 0.55 } else { 0.3 };
+    mix(list_background().alpha(1.), text().alpha(1.), amount)
 }
 
 /// Divider and panel outline.
@@ -1171,7 +1214,7 @@ fn field_border_of(palette: &Palette) -> Hsla {
 }
 
 /// `a` at 0, `b` at 1.
-fn mix(a: Hsla, b: Hsla, amount: f32) -> Hsla {
+pub(crate) fn mix(a: Hsla, b: Hsla, amount: f32) -> Hsla {
     let (a, b) = (gpui::Rgba::from(a), gpui::Rgba::from(b));
     let channel = |a: f32, b: f32| a + (b - a) * amount;
     gpui::Rgba {
@@ -1589,7 +1632,6 @@ fn apply_theme(cx: &mut App) {
     t.primary_active     = p.accent_active;
     t.primary_foreground = p.accent_text;
 
-    // The primary button is near-white (dark) or near-black (light), not the accent.
     t.button_primary            = p.button_primary_background;
     t.button_primary_hover      = p.button_primary_hover;
     t.button_primary_active     = p.button_primary_active;
