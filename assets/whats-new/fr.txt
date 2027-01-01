@@ -1,3 +1,23 @@
+# 0.4.0
+
+Modifié
+- Nouvelle apparence
+- Le bouton des fichiers locaux s’appelle maintenant « Second volet »
+
+Nouveautés
+- Une disposition façon Termius, à activer dans les réglages d’apparence
+- Un onglet SFTP où plusieurs serveurs s’ouvrent côte à côte
+- Une notification quand une longue commande se termine
+- L’onglet montre comment une commande s’est terminée
+- La sortie du terminal reste après une reconnexion
+- Toutes les redirections de ports sur une seule page
+- Les identifiants, ports et clés des groupes sont importés de Termius
+- Une introduction plus courte au premier lancement
+
+Corrections
+- Une longue liste d’hôtes n’est plus lente
+- On peut toujours quitter un dossier qui ne s’est pas ouvert
+
 # 0.3.2
 
 Modifié

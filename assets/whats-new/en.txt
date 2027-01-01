@@ -1,3 +1,23 @@
+# 0.4.0
+
+Changed
+- New look
+- The button for local files is now called "Second pane"
+
+New
+- A layout like in Termius, turned on in the appearance settings
+- An SFTP tab where several servers can be open side by side
+- A notification when a long command ends
+- The tab shows how a command ended
+- Terminal output stays after a reconnect
+- All port forwards on one page
+- Logins, ports and keys of groups are imported from Termius
+- A shorter introduction on the first start
+
+Fixed
+- A long host list is no longer slow
+- You can always leave a folder that did not open
+
 # 0.3.2
 
 Changed

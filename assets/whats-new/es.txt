@@ -1,3 +1,23 @@
+# 0.4.0
+
+Cambios
+- Nuevo aspecto
+- El botón de archivos locales ahora se llama «Segundo panel»
+
+Novedades
+- Un diseño como en Termius, se activa en los ajustes de apariencia
+- Una pestaña SFTP donde se pueden abrir varios servidores a la vez
+- Un aviso cuando termina un comando largo
+- La pestaña muestra cómo terminó un comando
+- La salida del terminal se conserva al reconectar
+- Todas las redirecciones de puertos en una página
+- Se importan de Termius los usuarios, puertos y claves de los grupos
+- Una introducción más corta en el primer inicio
+
+Corregido
+- Una lista larga de hosts ya no va lenta
+- Siempre se puede salir de una carpeta que no se abrió
+
 # 0.3.2
 
 Cambios

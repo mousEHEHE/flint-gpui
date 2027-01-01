@@ -1,114 +1,114 @@
 {
-  "version": "0.3.2",
+  "version": "0.4.0",
   "languages": {
     "en": {
-      "title": "Up to 8 terminals in one tab",
-      "text": "Cmd+D opens one more beside the others, on Windows it is Ctrl+Shift+D.",
+      "title": "A layout like in Termius",
+      "text": "Tabs on top and hosts as cards, turned on in the appearance settings.",
       "items": [
-        "Files open on servers without SFTP too",
-        "You can connect to old servers and routers",
-        "Paused transfers stay after a restart",
-        "Sign in with an SSH certificate",
-        "Words you choose are highlighted in the terminal"
+        "New look",
+        "An SFTP tab where several servers can be open side by side",
+        "A notification when a long command ends",
+        "Terminal output stays after a reconnect",
+        "All port forwards on one page"
       ]
     },
     "ru": {
-      "title": "До 8 терминалов в одной вкладке",
-      "text": "Cmd+D открывает ещё один рядом, на Windows это Ctrl+Shift+D.",
+      "title": "Раскладка как в Termius",
+      "text": "Вкладки сверху, хосты карточками, включается в настройках внешнего вида.",
       "items": [
-        "Файлы открываются и на серверах без SFTP",
-        "Можно подключаться к старым серверам и роутерам",
-        "Передачи на паузе остаются после перезапуска",
-        "Вход по SSH-сертификату",
-        "Свои слова подсвечиваются в терминале"
+        "Новый внешний вид",
+        "Вкладка SFTP, в ней можно открыть несколько серверов рядом",
+        "Уведомление, когда закончилась долгая команда",
+        "Вывод терминала остаётся после переподключения",
+        "Все пробросы портов на одной странице"
       ]
     },
     "de": {
-      "title": "Bis zu 8 Terminals in einem Tab",
-      "text": "Cmd+D öffnet ein weiteres daneben, unter Windows ist es Ctrl+Shift+D.",
+      "title": "Ein Layout wie in Termius",
+      "text": "Tabs oben und Hosts als Karten, einschaltbar in den Einstellungen zur Darstellung.",
       "items": [
-        "Dateien öffnen sich auch auf Servern ohne SFTP",
-        "Verbindungen zu alten Servern und Routern sind möglich",
-        "Pausierte Übertragungen bleiben nach einem Neustart erhalten",
-        "Anmeldung mit SSH-Zertifikat",
-        "Eigene Wörter werden im Terminal hervorgehoben"
+        "Neues Aussehen",
+        "Ein SFTP-Tab, in dem mehrere Server nebeneinander offen sein können",
+        "Eine Mitteilung, wenn ein langer Befehl fertig ist",
+        "Die Terminal-Ausgabe bleibt nach erneutem Verbinden erhalten",
+        "Alle Portweiterleitungen auf einer Seite"
       ]
     },
     "es": {
-      "title": "Hasta 8 terminales en una pestaña",
-      "text": "Cmd+D abre otro al lado, en Windows es Ctrl+Shift+D.",
+      "title": "Un diseño como en Termius",
+      "text": "Pestañas arriba y hosts en tarjetas, se activa en los ajustes de apariencia.",
       "items": [
-        "Los archivos se abren también en servidores sin SFTP",
-        "Se puede conectar a servidores y routers antiguos",
-        "Las transferencias en pausa se conservan al reiniciar",
-        "Acceso con certificado SSH",
-        "Las palabras que elijas se resaltan en el terminal"
+        "Nuevo aspecto",
+        "Una pestaña SFTP donde se pueden abrir varios servidores a la vez",
+        "Un aviso cuando termina un comando largo",
+        "La salida del terminal se conserva al reconectar",
+        "Todas las redirecciones de puertos en una página"
       ]
     },
     "fr": {
-      "title": "Jusqu’à 8 terminaux dans un onglet",
-      "text": "Cmd+D en ouvre un autre à côté, sous Windows c’est Ctrl+Shift+D.",
+      "title": "Une disposition façon Termius",
+      "text": "Onglets en haut et hôtes en cartes, à activer dans les réglages d’apparence.",
       "items": [
-        "Les fichiers s’ouvrent aussi sur les serveurs sans SFTP",
-        "Connexion possible aux anciens serveurs et routeurs",
-        "Les transferts en pause restent après un redémarrage",
-        "Connexion avec un certificat SSH",
-        "Les mots de votre choix sont surlignés dans le terminal"
+        "Nouvelle apparence",
+        "Un onglet SFTP où plusieurs serveurs s’ouvrent côte à côte",
+        "Une notification quand une longue commande se termine",
+        "La sortie du terminal reste après une reconnexion",
+        "Toutes les redirections de ports sur une seule page"
       ]
     },
     "pt-BR": {
-      "title": "Até 8 terminais em uma aba",
-      "text": "Cmd+D abre mais um ao lado, no Windows é Ctrl+Shift+D.",
+      "title": "Um layout como no Termius",
+      "text": "Abas no topo e hosts em cartões, ativado nas configurações de aparência.",
       "items": [
-        "Os arquivos abrem também em servidores sem SFTP",
-        "Dá para se conectar a servidores e roteadores antigos",
-        "Transferências pausadas continuam lá depois de reiniciar",
-        "Acesso com certificado SSH",
-        "As palavras que você escolher ficam destacadas no terminal"
+        "Novo visual",
+        "Uma aba SFTP onde vários servidores ficam abertos lado a lado",
+        "Um aviso quando um comando demorado termina",
+        "A saída do terminal continua lá depois de reconectar",
+        "Todos os encaminhamentos de portas em uma página"
       ]
     },
     "hi": {
-      "title": "एक टैब में 8 तक टर्मिनल",
-      "text": "Cmd+D बगल में एक और खोलता है, Windows पर यह Ctrl+Shift+D है।",
+      "title": "Termius जैसा लेआउट",
+      "text": "ऊपर टैब और कार्ड में होस्ट, इसे दिखावट की सेटिंग में चालू करें।",
       "items": [
-        "बिना SFTP वाले सर्वर पर भी फ़ाइलें खुलती हैं",
-        "पुराने सर्वर और राउटर से कनेक्ट कर सकते हैं",
-        "रोके गए ट्रांसफ़र रीस्टार्ट के बाद भी बने रहते हैं",
-        "SSH सर्टिफ़िकेट से साइन-इन",
-        "आपके चुने हुए शब्द टर्मिनल में हाइलाइट होते हैं"
+        "नया रूप",
+        "SFTP टैब, जिसमें कई सर्वर साथ-साथ खुल सकते हैं",
+        "लंबी कमांड खत्म होने पर सूचना",
+        "दोबारा कनेक्ट होने के बाद भी टर्मिनल का आउटपुट बना रहता है",
+        "सभी पोर्ट फ़ॉरवर्ड एक ही पेज पर"
       ]
     },
     "zh-Hans": {
-      "title": "一个标签页最多 8 个终端",
-      "text": "按 Cmd+D 在旁边再打开一个，在 Windows 上是 Ctrl+Shift+D。",
+      "title": "类似 Termius 的布局",
+      "text": "标签页在顶部，主机以卡片显示，可在外观设置中开启。",
       "items": [
-        "没有 SFTP 的服务器也能打开文件",
-        "可以连接旧服务器和路由器",
-        "暂停的传输在重启后仍然保留",
-        "使用 SSH 证书登录",
-        "在终端中高亮你指定的词"
+        "全新外观",
+        "SFTP 标签页，可以并排打开多台服务器",
+        "耗时较长的命令结束时会有通知",
+        "重新连接后终端输出仍然保留",
+        "所有端口转发都在一个页面上"
       ]
     },
     "ja": {
-      "title": "1つのタブに最大8個のターミナル",
-      "text": "Cmd+D で隣にもう1つ開きます。Windows では Ctrl+Shift+D です。",
+      "title": "Termius風のレイアウト",
+      "text": "タブは上部、ホストはカード表示。外観の設定でオンにできます。",
       "items": [
-        "SFTP のないサーバーでもファイルを開ける",
-        "古いサーバーやルーターに接続できる",
-        "一時停止した転送が再起動後も残る",
-        "SSH 証明書でサインイン",
-        "指定した語をターミナルで強調表示"
+        "新しい外観",
+        "複数のサーバーを並べて開ける SFTP タブ",
+        "長いコマンドが終わると通知",
+        "再接続後もターミナルの出力が残る",
+        "すべてのポート転送を1つのページに"
       ]
     },
     "ko": {
-      "title": "탭 하나에 터미널 최대 8개",
-      "text": "Cmd+D로 옆에 하나 더 엽니다. Windows에서는 Ctrl+Shift+D입니다.",
+      "title": "Termius와 비슷한 레이아웃",
+      "text": "탭은 위에, 호스트는 카드로 표시되며 모양 설정에서 켤 수 있습니다.",
       "items": [
-        "SFTP가 없는 서버에서도 파일 열기",
-        "오래된 서버와 라우터에 연결 가능",
-        "일시 중지한 전송이 다시 시작한 뒤에도 유지",
-        "SSH 인증서로 로그인",
-        "지정한 단어를 터미널에서 강조 표시"
+        "새로운 모양",
+        "여러 서버를 나란히 열 수 있는 SFTP 탭",
+        "오래 걸리는 명령이 끝나면 알림",
+        "다시 연결한 뒤에도 터미널 출력 유지",
+        "모든 포트 포워딩을 한 페이지에"
       ]
     }
   }

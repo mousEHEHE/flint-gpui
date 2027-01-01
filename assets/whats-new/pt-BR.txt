@@ -1,3 +1,23 @@
+# 0.4.0
+
+Alterado
+- Novo visual
+- O botão de arquivos locais agora se chama “Segundo painel”
+
+Novidades
+- Um layout como no Termius, ativado nas configurações de aparência
+- Uma aba SFTP onde vários servidores ficam abertos lado a lado
+- Um aviso quando um comando demorado termina
+- A aba mostra como um comando terminou
+- A saída do terminal continua lá depois de reconectar
+- Todos os encaminhamentos de portas em uma página
+- Logins, portas e chaves dos grupos são importados do Termius
+- Uma introdução mais curta na primeira abertura
+
+Correções
+- Uma lista longa de hosts não fica mais lenta
+- Sempre dá para sair de uma pasta que não abriu
+
 # 0.3.2
 
 Alterado

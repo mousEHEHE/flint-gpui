@@ -1,3 +1,23 @@
+# 0.4.0
+
+Geändert
+- Neues Aussehen
+- Die Schaltfläche für lokale Dateien heißt jetzt „Zweiter Bereich“
+
+Neu
+- Ein Layout wie in Termius, einschaltbar in den Einstellungen zur Darstellung
+- Ein SFTP-Tab, in dem mehrere Server nebeneinander offen sein können
+- Eine Mitteilung, wenn ein langer Befehl fertig ist
+- Der Tab zeigt, wie ein Befehl geendet hat
+- Die Terminal-Ausgabe bleibt nach erneutem Verbinden erhalten
+- Alle Portweiterleitungen auf einer Seite
+- Logins, Ports und Schlüssel von Gruppen werden aus Termius übernommen
+- Eine kürzere Einführung beim ersten Start
+
+Behoben
+- Eine lange Hostliste ist nicht mehr langsam
+- Ein Ordner, der sich nicht öffnen ließ, lässt sich immer verlassen
+
 # 0.3.2
 
 Geändert
