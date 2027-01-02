@@ -1,6 +1,6 @@
 [package]
 name = "flint"
-version = "0.4.0"
+version = "0.3.3"
 edition = "2021"
 description = "SSH and SFTP client"
 license = "GPL-3.0-only"
